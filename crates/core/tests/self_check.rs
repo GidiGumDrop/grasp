@@ -13,11 +13,7 @@ fn copy_tree(src: &Path, dst: &Path) {
         let entry = entry.unwrap();
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if matches!(
-            name.as_ref(),
-            "target" | "tree-sitter-python" | "__pycache__"
-        ) || name.ends_with(".so")
-        {
+        if matches!(name.as_ref(), "target" | "__pycache__") || name.ends_with(".so") {
             continue;
         }
         let from = entry.path();

@@ -85,11 +85,6 @@ const SAME: &[(&str, &str)] = &[
     ("empty", ""),
     ("no-newline", "x = 1"),
     (
-        "type-defaults",
-        "class A[T = int, *Ts = *tuple[int], **P = [int]]:\n    pass\n\
-         def f[T: str = 'g(1)', U = h(2)]() -> T: pass\ntype X[T = int,] = list[T]\n",
-    ),
-    (
         "surrogates",
         "x = '\\ud800'\ny = {'\\udc80': '\\ud83d\\ude00'}\ndef f(a: '\\ud800'): pass\n",
     ),

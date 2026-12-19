@@ -3,6 +3,8 @@
 //! Known differences from CPython, each rare in real code:
 //! - A source encoding that is neither UTF-8 nor a single-byte codec (`coding: shift_jis`,
 //!   `coding: utf-16`): the file does not parse. See codecs.rs.
+//! - Type parameter defaults (PEP 696, e.g. `class A[T = int]`) are not yet supported by
+//!   upstream `tree-sitter-python` 0.25.
 //! - CPython refuses more than tree-sitter's grammar does. check.rs and the lowering refuse
 //!   known invalid forms.
 

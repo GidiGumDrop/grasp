@@ -20,8 +20,7 @@ shows the case, and say so when you finish.
 ```
 crates/      Rust workspace: ir (the IR), syntax (shared tree-sitter helpers), python, rust,
              typescript and go (tree-sitter extractors), link (linker and facts, one linker per
-             language), engine (rule engine), core (the grasp binary, server, init, lock, scip),
-             tree-sitter-python (vendored grammar)
+             language), engine (rule engine), core (the grasp binary, server, init, lock, scip)
 crates/core/tests/
              integration test suite; self_check.rs plants a violation of every .grasp rule
 .grasp/      rules for this repository, with good/bad examples in .grasp/fixtures/<rule>/

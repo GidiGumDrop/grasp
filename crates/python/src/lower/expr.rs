@@ -305,12 +305,6 @@ impl<'s> Lower<'s> {
             "generic_type" => {
                 let cs = named(n);
                 let params = named(cs[1]);
-                if let Some(d) = params.iter().find(|t| t.kind() == "type_default") {
-                    return Err(format!(
-                        "line {}: invalid syntax",
-                        d.start_position().row + 1
-                    ));
-                }
                 let comma = all(cs[1]).iter().any(|c| c.kind() == ",");
                 let slice = match params.as_slice() {
                     [t] if !comma && !starred(*t) => self.expr(*t)?,

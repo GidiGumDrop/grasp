@@ -94,7 +94,7 @@ config. See [.claude/settings.json](.claude/settings.json) for the Claude Code h
 grasp is developed under its own rules: [.grasp/](.grasp) holds 11 rules covering pure extractors,
 quiet library crates, determinism, function/file size, dead and duplicated code, regression tests,
 and tests that may not be deleted, skipped or weakened. They check `crates/*.rs` directly (excluding
-generated tables and the vendored grammar).
+generated tables).
 
 - After every edit an agent hook runs `target/release/grasp check --errors-only`.
 - Before committing or finishing, [scripts/gate](scripts/gate) must pass: `rustfmt`, `clippy`,
@@ -158,6 +158,7 @@ What was left out, and why: [examples/polar/README.md](examples/polar/README.md)
 - Name resolution is flow-insensitive. Multiple types for one name are merged.
 - `no-dead-code` goes by name: one mention anywhere counts as a use.
 - Cross-language symbol strings share one namespace (join through `module(M, _, Lang)` when two languages share a crate/package name).
+- `tree-sitter-python` 0.25 does not yet support PEP 696 type parameter defaults (`class A[T = int]`).
 - `tree-sitter-typescript` 0.23 rejects TypeScript `in`/`out` variance modifiers on interface type parameters (4 files in Zod, 2 in tRPC).
 - Run the enforcing check where the agent cannot write the rules, baseline, grasp or its cache (`--profile strict` verifies `rules.sha256`).
 
@@ -168,7 +169,5 @@ It is free to use, modify, and distribute for individuals, nonprofits, and small
 100 total individuals and less than $1,000,000 USD in annual revenue (adjusted for inflation from 2019).
 Larger organizations require a separate commercial license from the copyright holder.
 
-The vendored grammar in `crates/tree-sitter-python` is licensed separately under the MIT License
-([crates/tree-sitter-python/LICENSE](crates/tree-sitter-python/LICENSE)).
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the contributor license grant (which keeps future relicensing
 options, such as MIT or Apache-2.0, open).

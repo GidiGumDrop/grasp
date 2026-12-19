@@ -3,7 +3,3 @@ Required Notice: Copyright 2026 Gideon Weiss <gweiss@iafrica.com>
 Commercial licensing for organizations above the PolyForm Small Business License 1.0.0
 limits (100 total individuals or $1,000,000 USD annual revenue, adjusted for inflation
 from 2019) is available from Gideon Weiss <gweiss@iafrica.com>.
-
-Third-party components:
-- crates/tree-sitter-python: tree-sitter-python 0.25.0 with PEP 696 type parameter defaults,
-  licensed under the MIT License (see crates/tree-sitter-python/LICENSE).

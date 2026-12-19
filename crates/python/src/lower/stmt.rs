@@ -247,56 +247,18 @@ impl<'s> Lower<'s> {
         })
     }
 
-    /// Whether CPython's grammar takes `d` for a type parameter's default: an expression, but
-    /// no bare `:=`, and `*x` only for `*Ts`, with no operator looser than `|` in `x`.
-    fn default_ok(&self, d: Node, star: bool) -> bool {
-        match d.kind() {
-            "named_expression" => false,
-            "splat_type" => star && !self.text(d).starts_with("**"),
-            "list_splat" => {
-                star && named(d).first().is_some_and(|x| {
-                    !matches!(
-                        x.kind(),
-                        "boolean_operator"
-                            | "not_operator"
-                            | "comparison_operator"
-                            | "conditional_expression"
-                            | "lambda"
-                            | "named_expression"
-                    )
-                })
-            }
-            _ => true,
-        }
-    }
-
     pub(super) fn type_params(&self, n: Option<Node>) -> Res<Vec<TypeParam>> {
         let Some(n) = n else { return Ok(vec![]) };
         let mut out = vec![];
         for t in named(n) {
-            // `T = int` (PEP 696): only `*Ts` takes a starred default.
-            let (t, default) = match t.kind() {
-                "type_default" => (req(t, "name")?, Some(req(t, "value")?)),
-                _ => (t, None),
-            };
             let inner = named(t).into_iter().next().unwrap_or(t);
             let bound = match inner.kind() {
                 "constrained_type" => named(inner).get(1).map(|b| self.expr(*b)).transpose()?,
                 _ => None,
             };
-            let star = inner.kind() == "splat_type" && !self.text(inner).starts_with("**");
-            if default
-                .map(unwrap_type)
-                .is_some_and(|d| !self.default_ok(d, star))
-            {
-                return Err(format!(
-                    "line {}: invalid syntax",
-                    t.start_position().row + 1
-                ));
-            }
             out.push(TypeParam {
                 bound,
-                default: default.map(|d| self.expr(d)).transpose()?,
+                default: None,
             });
         }
         Ok(out)
