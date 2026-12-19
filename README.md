@@ -1,5 +1,7 @@
 # grasp
 
+[![CI](https://github.com/GidiGumDrop/grasp/actions/workflows/ci.yml/badge.svg)](https://github.com/GidiGumDrop/grasp/actions/workflows/ci.yml)
+
 Skill files (`.md`) ask a coding agent to follow rules. grasp replaces them with `.lp` files that are
 both the instructions the agent reads and the check it has to pass.
 
@@ -8,7 +10,16 @@ can live beside them as `advice(Id).`, which `grasp spec` displays under *Not ch
 
 ## Install & quickstart
 
-Building requires a Rust toolchain (edition 2024).
+Install with Cargo (Rust edition 2024):
+
+```bash
+cargo install --git https://github.com/GidiGumDrop/grasp grasp-core
+```
+
+Prebuilt Linux and macOS archives (`x86_64` and `aarch64`) are published on the
+[Releases](https://github.com/GidiGumDrop/grasp/releases) page for tagged versions.
+
+Or build from a local checkout:
 
 ```bash
 cargo build --release --bin grasp
@@ -25,17 +36,19 @@ grasp test                         # verify every rule flags its bad fixtures an
 grasp baseline                     # accept existing findings; only new ones fail
 ```
 
-A minimal rule in `.grasp/no_eval.lp`:
+A cross-file rule in `.grasp/caddy_modules.lp` (from `examples/caddy`):
 
 ```prolog
-rule("no-eval", error).
-title("no-eval", "Do not call eval()").
-why("no-eval", "eval executes arbitrary code.").
-fix("no-eval", "Parse structured input instead (e.g., json.loads or ast.literal_eval).").
-applies("no-eval", "python").
+rule("module-registers-in-init", error).
+title("module-registers-in-init", "Caddy modules must be registered in init()").
+why("module-registers-in-init", "Everything is a module registered via caddy.RegisterModule() inside func init().").
+fix("module-registers-in-init", "Add func init() { caddy.RegisterModule(MyModule{}) } in the same package.").
+applies("module-registers-in-init", "*.go").
 
-scope("no-eval", S) :- call(S, _, _, _).
-violation("no-eval", F, S) :- call(S, F, _, _), target(S, "eval").
+is_caddy_module(M, Parent) :- module(M, _, go), def(F, method, M, _), named(F, "CaddyModule"), member(F, Parent).
+pkg_registers(M) :- module(M, _, go), def(Init, function, M, _), named(Init, "init"), call(_, Init, _, "RegisterModule").
+scope("module-registers-in-init", Parent) :- is_caddy_module(_, Parent).
+violation("module-registers-in-init", Parent, At) :- is_caddy_module(M, Parent), def(Parent, _, M, At), not pkg_registers(M).
 ```
 
 Other commands:
