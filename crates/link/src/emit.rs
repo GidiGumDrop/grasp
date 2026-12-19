@@ -448,20 +448,7 @@ fn call_facts(lk: &mut Linker, o: &mut Out, ir: &Ir) {
                 }
             }
             if need_recv {
-                let rr = lk.ev(recv, scope);
-                if let Some(rs) = lk.text(rr.sym) {
-                    o.push("on", &[site, A::Q(&rs)]);
-                } else if ir.lang == "typescript"
-                    && let Expr::Name(n) = recv.as_ref()
-                    && !matches!(n.as_str(), "this" | "super")
-                {
-                    o.push("on", &[site, A::Q(n)]);
-                }
-                for &(k, t) in rr.types.iter() {
-                    if matches!(k, Kind::Inst | Kind::Cls) {
-                        o.push("receiver", &[site, A::Q(&lk.name(t))]);
-                    }
-                }
+                emit_recv(lk, o, ir.lang, recv, scope, site);
             }
         }
         if need_arg {
@@ -474,6 +461,23 @@ fn call_facts(lk: &mut Linker, o: &mut Out, ir: &Ir) {
                     o.push("arg", &[site, A::R(&k), A::R(&v)]);
                 }
             }
+        }
+    }
+}
+
+fn emit_recv(lk: &mut Linker, o: &mut Out, lang: &str, recv: &Expr, scope: Id, site: A<'_>) {
+    let rr = lk.ev(recv, scope);
+    if let Some(rs) = lk.text(rr.sym) {
+        o.push("on", &[site, A::Q(&rs)]);
+    } else if lang == "typescript"
+        && let Expr::Name(n) = recv
+        && !matches!(n.as_str(), "this" | "super")
+    {
+        o.push("on", &[site, A::Q(n)]);
+    }
+    for &(k, t) in rr.types.iter() {
+        if matches!(k, Kind::Inst | Kind::Cls) {
+            o.push("receiver", &[site, A::Q(&lk.name(t))]);
         }
     }
 }

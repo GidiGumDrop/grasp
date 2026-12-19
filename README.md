@@ -112,9 +112,24 @@ Rule packs in [examples/](examples/) are derived directly from each repository's
 |---|---|---:|---:|---:|---:|---:|---:|
 | [caddyserver/caddy](https://github.com/caddyserver/caddy) (`examples/caddy`) | Go | 429 | 7 | 5 / 7 | 139 | 1.11s | 59.5 MB |
 | [colinhacks/zod](https://github.com/colinhacks/zod) (`examples/zod`) | TypeScript | 515 | 4 | 3 / 4 | 522 | 0.84s | 56.5 MB |
-| [astral-sh/uv](https://github.com/astral-sh/uv) (`examples/uv`) | Rust | 789 | 6 | 5 / 6 | 1,028 | 8.02s | 278.8 MB |
+| [astral-sh/uv](https://github.com/astral-sh/uv) (`examples/uv`) | Rust | 789 | 6 | 6 / 6 | 1,033 | 8.02s | 278.8 MB |
 | [trpc/trpc](https://github.com/trpc/trpc) (`examples/trpc`) | TypeScript | 1,333 | 5 | 3 / 5 | 375 | 1.00s | 59.2 MB |
 | [polarsource/polar](https://github.com/polarsource/polar) (`examples/polar`, `server/`) | Python | 2,471 | 41 | 29 / 41 | 1,806 | 12.68s | 425.1 MB |
+
+Rules that live only in prose leak even in active repositories, while machine-enforced rules stay clean
+(e.g., tRPC's `oxlint`-enforced `no-test-hooks`: 0 / 655 vs. prose-only `no-internal-optional-params`:
+24 / 692). Repo-specific cross-file invariants include Caddy's `module-registers-in-init` and
+`no-context-in-struct`, Zod's `no-branch-on-schema-type`, tRPC's `no-internal-optional-params`, and
+Polar's `endpoint-auth` and `no-session-commit`.
+
+### Recent PR precision (15 merged PRs, `HEAD` vs `HEAD~1`)
+
+Checked 3 latest merged code PRs per repository using the rule packs above:
+
+- **11 / 15 PRs** introduced `0` findings and `0` false alarms.
+- **2 / 15 PRs** (uv `#24115`, `#24105`) moved existing `.expect(...)` or nested `use` lines (`introduced == fixed`).
+- **Zod `#6836`** (`4c2fdb5`): caught a real newly introduced `def.type === "nullable"` branch in `packages/zod/src/v4/core/compile.ts:454` (and 1 false alarm from `tests-assert` on a local `differential(...)` helper).
+- **Polar `#18417`** (`f127190`): caught a real duplicate `get_sql_clause` method in `polar/meter/aggregation.py:148`, 2 moved lines, and 7 `queries-in-repository` hits in `polar/reducer/bucket_repository.py` (rule-glob gap: checks `repository.py`, not `*_repository.py`).
 
 ## Evidence so far
 
@@ -123,12 +138,13 @@ Target: [polarsource/polar](https://github.com/polarsource/polar) at `5c34d7c`, 
 and ADRs, with 164 good/bad/unknown fixtures. Polar's source code is **not** included in this repository.
 What was left out, and why: [examples/polar/README.md](examples/polar/README.md).
 
-- `endpoint-auth` vs the live FastAPI app: of 626 endpoints 65 are open; grasp
-  flags 62, reports the other 3 as unknown, no false alarms. The rule was tuned against this oracle.
-- Seeded changes, 53 violations: 49 caught, 2 unknown, 2 missed. 9 benign edits, none flagged.
-- Semgrep on the 22 violations it has comparable rules for: 9 caught; grasp 19 plus 2 unknown.
-- Rust engine vs clingo on Polar (2.4M facts): identical on all 274,228 conclusions, and again with every seeded edit
-  applied. First load 10s against 60s.
+- Earlier Polar study (evaluation harness scripts are not included in this repository):
+  - `endpoint-auth` vs the live FastAPI app: of 626 endpoints 65 are open; grasp
+    flags 62, reports the other 3 as unknown, no false alarms. The rule was tuned against this oracle.
+  - Seeded changes, 53 violations: 49 caught, 2 unknown, 2 missed. 9 benign edits, none flagged.
+  - Semgrep on the 22 violations it has comparable rules for: 9 caught; grasp 19 plus 2 unknown.
+  - Rust engine vs clingo on Polar (2.4M facts): identical on all 274,228 conclusions, and again with every seeded edit
+    applied. First load 10s against 60s.
 - Performance of the current Rust binary:
   - Polar `server/` (47 rules, 1,794,320 facts): **12.29s / 436 MB** cold CLI (`--no-server`, two-phase
     streaming; `parse 5.8s · link 4.6s · rules 0.4s`), **194–201 ms** warm `grasp serve` repeat check.

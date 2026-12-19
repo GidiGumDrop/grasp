@@ -20,7 +20,7 @@ fn attr_name(a: Node, src: &[u8]) -> String {
     t.strip_prefix("#[")
         .and_then(|r| r.strip_suffix(']'))
         .unwrap_or(t)
-        .split('(')
+        .split(['(', '='])
         .next()
         .unwrap_or("")
         .trim()
@@ -201,7 +201,9 @@ impl Semantics<'_> {
         };
         let sym = format!("{}.{}", self.owner, name);
         let names: Vec<String> = attrs.iter().map(|a| attr_name(*a, self.src)).collect();
-        if names.iter().any(|a| a == "test") && names.iter().any(|a| a == "ignore") {
+        if names.iter().any(|a| a == "test" || a.ends_with("::test"))
+            && names.iter().any(|a| a == "ignore")
+        {
             self.ir.skipped.push((sym.clone(), "ignore"));
         }
         if names.iter().any(|a| a == "pyfunction" || a == "pymodule") {

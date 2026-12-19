@@ -102,6 +102,10 @@ impl Engine {
 #[test]
 #[ignore]
 fn slow() { assert_eq!(1, 1); }
+
+#[tokio::test]
+#[ignore = \"needs prompt\"]
+async fn interactive() { assert_eq!(1, 1); }
 ",
         ),
     ];
@@ -122,6 +126,7 @@ fn slow() { assert_eq!(1, 1); }
     assert!(facts.contains(r#"binding("Engine","demo.Engine",ffi)"#));
     assert!(facts.contains(r#"binding("Engine.update","demo.Engine.update",ffi)"#));
     assert!(facts.contains(r#"skipped("demo.slow",ignore)"#));
+    assert!(facts.contains(r#"skipped("demo.interactive",ignore)"#));
 }
 
 #[test]
