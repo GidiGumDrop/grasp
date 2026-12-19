@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Claude Code Stop hook: the agent may not finish while scripts/gate fails.
+# After 5 blocked attempts in one session it lets go and tells the human instead.
+session=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("session_id","none"))' 2>/dev/null || echo none)
+root=$(git rev-parse --show-toplevel) || exit 0
+counter="$(git rev-parse --git-path grasp-gate)/$session"
+mkdir -p "$(dirname "$counter")"
+out=$("$root/scripts/gate" 2>&1) && { rm -f "$counter"; exit 0; }
+n=$(( $(cat "$counter" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$counter"
+if [ "$n" -ge 5 ]; then
+  printf '{"systemMessage": "scripts/gate still fails after %s attempts; the agent was allowed to stop."}\n' "$n"
+  exit 0
+fi
+printf 'scripts/gate failed. Fix the code, never the rules or the baseline:\n%s\n' "$out" >&2
+exit 2

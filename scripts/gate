@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Everything that must pass before work counts as done. Run by the agent's Stop hook,
+# by git's pre-commit hook, and by hand: scripts/gate
+set -uo pipefail
+cd "$(git rev-parse --show-toplevel)" || exit 2
+grasp=target/release/grasp
+# Compare with where this branch left main, so rules about change see the whole branch.
+base=$(git merge-base HEAD main 2>/dev/null || git rev-parse HEAD)
+failed=0
+
+step() {
+  local name=$1; shift
+  local out
+  if ! out=$("$@" 2>&1); then
+    printf '\n== %s failed: %s\n%s\n' "$name" "$*" "$(tail -n 60 <<<"$out")"
+    failed=1
+  fi
+}
+
+baseline_kept() {
+  # New baseline entries hide new violations. Only a human may add them.
+  local added
+  added=$(comm -13 <(git show "$base:.grasp/baseline.lp" 2>/dev/null | sort) <(sort .grasp/baseline.lp 2>/dev/null))
+  [ -z "$added" ] || { printf 'entries added to .grasp/baseline.lp since %s:\n%s\n' "$base" "$added"; return 1; }
+}
+
+stale() {
+  [ -z "$1" ] || [ ! -e "$1" ] || [ -n "$(find crates Cargo.toml Cargo.lock -name target -prune -o -newer "$1" -print 2>/dev/null)" ]
+}
+
+if stale "$grasp" || ! git diff --quiet "$base" -- crates Cargo.toml; then
+  step "rustfmt" cargo fmt --all --check
+  step "clippy" cargo clippy --workspace --all-targets -q -- -D warnings
+  step "cargo test" cargo test --workspace -q
+  if stale "$grasp"; then step "build binary" cargo build --release --bin grasp -q; fi
+fi
+step "grasp check" "$grasp" check --no-server --base "$base"
+step "grasp test" "$grasp" test
+step "baseline" baseline_kept
+exit $failed

@@ -1,0 +1,10 @@
+[package]
+name = "grasp-engine"
+description = "Incremental evaluation of stratified .lp rules"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+hashbrown.workspace = true
+rustc-hash.workspace = true

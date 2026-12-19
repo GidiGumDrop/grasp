@@ -1,0 +1,158 @@
+# grasp
+
+Skill files (`.md`) ask a coding agent to follow rules. grasp replaces them with `.lp` files that are
+both the instructions the agent reads and the check it has to pass.
+
+Scope: rules about code and changes to code. Procedures and judgement calls that cannot be checked
+can live beside them as `advice(Id).`, which `grasp spec` displays under *Not checked by grasp*.
+
+## Install & quickstart
+
+Building requires a Rust toolchain (edition 2024).
+
+```bash
+cargo build --release --bin grasp
+export PATH="$PWD/target/release:$PATH"
+```
+
+Bootstrap a repository and write your first rule:
+
+```bash
+grasp init                         # create .grasp/ from detected languages and AGENTS.md/CLAUDE.md
+grasp spec  --path path/to/file.py # what an agent reads before editing a file
+grasp check --base HEAD            # verify (exit 0 pass, 1 violation, 2 broken rules, 3 undecided)
+grasp test                         # verify every rule flags its bad fixtures and passes its good ones
+grasp baseline                     # accept existing findings; only new ones fail
+```
+
+A minimal rule in `.grasp/no_eval.lp`:
+
+```prolog
+rule("no-eval", error).
+title("no-eval", "Do not call eval()").
+why("no-eval", "eval executes arbitrary code.").
+fix("no-eval", "Parse structured input instead (e.g., json.loads or ast.literal_eval).").
+applies("no-eval", "python").
+
+scope("no-eval", S) :- call(S, _, _, _).
+violation("no-eval", F, S) :- call(S, F, _, _), target(S, "eval").
+```
+
+Other commands:
+
+```bash
+grasp check --profile strict       # enforce rules.sha256, block on unknowns, fail on baseline
+grasp lock                         # write .grasp/rules.sha256 for tamper detection
+grasp scip index.scip --out f.jsonl # convert a .scip index to external JSONL facts
+```
+
+The compiled Rust binary (`target/release/grasp`) is the primary CLI and reads **Python**, **Rust**,
+**TypeScript/JavaScript**, and **Go** via tree-sitter, with one incremental linker per language.
+`check` and `spec` talk to a per-repository background server (`grasp serve`) that keeps sessions warm
+and enforces a memory cap (`GRASP_MAX_MEMORY_MB`, default `3500`). Use `--no-server` (or
+`GRASP_NO_SERVER=1`) for one-shot runs.
+
+CLI profiles (`--profile fast|balanced|strict`) control defaults for `--baseline-mode`
+(`warn`, `error`, `ignore`, `ratchet`), `--max-memory-mb`, unknown blocking, and `--verify-rules`.
+External facts declared with `external(Pred, Arity).` are loaded via `--facts FILE` (JSONL with an
+optional `{"commit": "<sha>"}` header); missing or stale external facts exit `3` (undecided).
+
+Rules live in `.grasp/` at the root of a repository, found the way git finds `.git`; `--rules DIR`
+points elsewhere. A rules file can leave paths out of the codebase with `exclude("generated/*").`
+See [FACTS.md](FACTS.md) for the schema, [docs/schema.md](docs/schema.md) for the
+multi-language model, and [examples/polar](examples/polar) for real rules.
+
+## Agent hooks
+
+To enforce rules while an agent edits code, wire [scripts/hook-edit](scripts/hook-edit) (post-edit
+feedback) and [scripts/hook-stop](scripts/hook-stop) (full gate before finishing) into your agent
+config. See [.claude/settings.json](.claude/settings.json) for the Claude Code hook layout:
+
+```json
+{
+  "permissions": {
+    "deny": ["Edit(**/.grasp/baseline.lp)", "Write(**/.grasp/baseline.lp)"]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [{ "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/hook-edit", "timeout": 60 }]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [{ "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/hook-stop", "timeout": 900 }]
+      }
+    ]
+  }
+}
+```
+
+## grasp checks itself
+
+grasp is developed under its own rules: [.grasp/](.grasp) holds 11 rules covering pure extractors,
+quiet library crates, determinism, function/file size, dead and duplicated code, regression tests,
+and tests that may not be deleted, skipped or weakened. They check `crates/*.rs` directly (excluding
+generated tables and the vendored grammar).
+
+- After every edit an agent hook runs `target/release/grasp check --errors-only`.
+- Before committing or finishing, [scripts/gate](scripts/gate) must pass: `rustfmt`, `clippy`,
+  `cargo test`, `target/release/grasp check`, `target/release/grasp test`, and the baseline growth
+  check.
+- [crates/core/tests/self_check.rs](crates/core/tests/self_check.rs) plants a violation of every
+  rule in grasp's own code and checks that grasp catches it.
+
+### Existing violations found across 5 repositories
+
+Rule packs in [examples/](examples/) are derived directly from each repository's own `AGENTS.md`
+(and `.agents/skills/` for tRPC). No target source code is included in this repository.
+
+| Repository | Lang | Source files | Rules in scope | Rules violated | Findings | Cold wall | Peak RSS |
+|---|---|---:|---:|---:|---:|---:|---:|
+| [caddyserver/caddy](https://github.com/caddyserver/caddy) (`examples/caddy`) | Go | 429 | 7 | 5 / 7 | 139 | 1.11s | 59.5 MB |
+| [colinhacks/zod](https://github.com/colinhacks/zod) (`examples/zod`) | TypeScript | 515 | 4 | 3 / 4 | 522 | 0.84s | 56.5 MB |
+| [astral-sh/uv](https://github.com/astral-sh/uv) (`examples/uv`) | Rust | 789 | 6 | 5 / 6 | 1,028 | 8.02s | 278.8 MB |
+| [trpc/trpc](https://github.com/trpc/trpc) (`examples/trpc`) | TypeScript | 1,333 | 5 | 3 / 5 | 375 | 1.00s | 59.2 MB |
+| [polarsource/polar](https://github.com/polarsource/polar) (`examples/polar`, `server/`) | Python | 2,471 | 41 | 29 / 41 | 1,806 | 12.68s | 425.1 MB |
+
+## Evidence so far
+
+Target: [polarsource/polar](https://github.com/polarsource/polar) at `5c34d7c`, `server/` (2,238 Python files,
+1,794,320 facts). [examples/polar](examples/polar) holds 47 rules derived from its `AGENTS.md`, review skills
+and ADRs, with 164 good/bad/unknown fixtures. Polar's source code is **not** included in this repository.
+What was left out, and why: [examples/polar/README.md](examples/polar/README.md).
+
+- `endpoint-auth` vs the live FastAPI app: of 626 endpoints 65 are open; grasp
+  flags 62, reports the other 3 as unknown, no false alarms. The rule was tuned against this oracle.
+- Seeded changes, 53 violations: 49 caught, 2 unknown, 2 missed. 9 benign edits, none flagged.
+- Semgrep on the 22 violations it has comparable rules for: 9 caught; grasp 19 plus 2 unknown.
+- Rust engine vs clingo on Polar (2.4M facts): identical on all 274,228 conclusions, and again with every seeded edit
+  applied. First load 10s against 60s.
+- Performance of the current Rust binary:
+  - Polar `server/` (47 rules, 1,794,320 facts): **12.29s / 436 MB** cold CLI (`--no-server`, two-phase
+    streaming; `parse 5.8s · link 4.6s · rules 0.4s`), **194–201 ms** warm `grasp serve` repeat check.
+  - CPython stdlib 1-rule `module/3` (572 facts): **0.64s / 37 MB** cold.
+  - `grasp` self-check (`--base HEAD~5`, ~67k facts): **0.55s / 51 MB** cold.
+
+## Known holes
+
+- Missed: an edited expected value in a test, a write on a read session through an untyped helper.
+- `endpoint-auth` proves an authenticator is reached, not that it rejects anonymous users or checks the right scope.
+- Name resolution is flow-insensitive. Multiple types for one name are merged.
+- `no-dead-code` goes by name: one mention anywhere counts as a use.
+- Cross-language symbol strings share one namespace (join through `module(M, _, Lang)` when two languages share a crate/package name).
+- `tree-sitter-typescript` 0.23 rejects TypeScript `in`/`out` variance modifiers on interface type parameters (4 files in Zod, 2 in tRPC).
+- Run the enforcing check where the agent cannot write the rules, baseline, grasp or its cache (`--profile strict` verifies `rules.sha256`).
+
+## License
+
+grasp is **source-available** under the [PolyForm Small Business License 1.0.0](LICENSE) (see [NOTICE](NOTICE)).
+It is free to use, modify, and distribute for individuals, nonprofits, and small businesses with fewer than
+100 total individuals and less than $1,000,000 USD in annual revenue (adjusted for inflation from 2019).
+Larger organizations require a separate commercial license from the copyright holder.
+
+The vendored grammar in `crates/tree-sitter-python` is licensed separately under the MIT License
+([crates/tree-sitter-python/LICENSE](crates/tree-sitter-python/LICENSE)).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the contributor license grant (which keeps future relicensing
+options, such as MIT or Apache-2.0, open).

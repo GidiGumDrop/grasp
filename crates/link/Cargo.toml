@@ -1,0 +1,10 @@
+[package]
+name = "grasp-link"
+description = "Resolve names across files and turn each file's IR into facts"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+grasp-ir.workspace = true
+rustc-hash.workspace = true

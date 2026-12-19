@@ -1,0 +1,375 @@
+//! A long-running process per repository: it keeps each session (trees, IRs, links, facts,
+//! derived conclusions) in memory, so a check costs what changed since the last one.
+//!
+//! `grasp check` and `grasp spec` ask the server over a Unix socket. When none is running they
+//! start one and answer this time in-process, so no call waits for a server to warm up. A
+//! server answers only clients built from the same binary and stops when the binary changes,
+//! after an idle hour, or when its socket is taken away.
+
+use crate::check::Session;
+use crate::cli::{self, Args, Failure};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::io::{Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime};
+
+const IDLE: Duration = Duration::from_secs(3600);
+const MAX_SESSIONS: usize = 2;
+const DEFAULT_MAX_MEMORY_MB: usize = 3500;
+
+fn max_memory_mb() -> usize {
+    std::env::var("GRASP_MAX_MEMORY_MB")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(DEFAULT_MAX_MEMORY_MB)
+}
+
+/// What a reply carries: exit code, standard output, standard error.
+pub type Reply = (i32, Vec<u8>, Vec<u8>);
+
+/// Which build this is: a server and its clients must agree.
+fn build() -> String {
+    let exe = std::env::current_exe().ok();
+    let m = exe.as_ref().and_then(|e| std::fs::metadata(e).ok());
+    let t = m
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
+    format!(
+        "{}:{}:{}",
+        env!("CARGO_PKG_VERSION"),
+        m.map_or(0, |m| m.len()),
+        t.map_or(0, |t| t.as_nanos())
+    )
+}
+
+fn socket(root: &Path, rules: &Path) -> PathBuf {
+    let mut h = DefaultHasher::new();
+    (root, rules).hash(&mut h);
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("grasp");
+    dir.join(format!("{:016x}.sock", h.finish()))
+}
+
+/// The command line with every path absolute, as the server will run it.
+fn absolute(a: &Args) -> Result<(Args, PathBuf), Failure> {
+    let mut a = a.clone();
+    a.root = std::fs::canonicalize(&a.root)?;
+    let rules = std::fs::canonicalize(cli::rules_dir(&a)?)?;
+    a.rules = Some(rules.clone());
+    if let Some(b) = &a.baseline {
+        a.baseline = Some(std::path::absolute(b)?);
+    }
+    Ok((a, rules))
+}
+
+fn encode(a: &Args) -> Vec<u8> {
+    let opt = |x: &Option<String>| x.clone().unwrap_or_default();
+    let path = |x: &Option<PathBuf>| {
+        x.as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
+    };
+    let flag = |b: bool| if b { "1" } else { "" }.to_string();
+    let fields = [
+        build(),
+        a.cmd.clone(),
+        a.root.display().to_string(),
+        path(&a.rules),
+        opt(&a.base),
+        path(&a.baseline),
+        flag(a.json),
+        flag(a.verbose),
+        flag(a.errors_only),
+        opt(&a.path),
+        flag(a.no_examples),
+    ];
+    fields.join("\0").into_bytes()
+}
+
+fn decode(raw: &[u8]) -> Option<(String, Args)> {
+    let text = String::from_utf8(raw.to_vec()).ok()?;
+    let f: Vec<&str> = text.split('\0').collect();
+    let [
+        build,
+        cmd,
+        root,
+        rules,
+        base,
+        baseline,
+        json,
+        verbose,
+        errors_only,
+        path,
+        no_examples,
+    ] = f[..]
+    else {
+        return None;
+    };
+    let some = |s: &str| (!s.is_empty()).then(|| s.to_string());
+    let a = Args {
+        cmd: cmd.into(),
+        root: root.into(),
+        rules: some(rules).map(PathBuf::from),
+        base: some(base),
+        baseline: some(baseline).map(PathBuf::from),
+        json: !json.is_empty(),
+        verbose: !verbose.is_empty(),
+        errors_only: !errors_only.is_empty(),
+        path: some(path),
+        no_examples: !no_examples.is_empty(),
+        no_server: true,
+        ..Default::default()
+    };
+    Some((build.into(), a))
+}
+
+fn request(sock: &Path, a: &Args) -> Option<Reply> {
+    let mut s = UnixStream::connect(sock).ok()?;
+    s.write_all(&encode(a)).ok()?;
+    s.shutdown(std::net::Shutdown::Write).ok()?;
+    let mut raw = vec![];
+    s.read_to_end(&mut raw).ok()?;
+    let nl = raw.iter().position(|&b| b == b'\n')?;
+    let head = String::from_utf8_lossy(&raw[..nl]).into_owned();
+    let (code, len) = head.split_once(' ')?;
+    let (code, len): (i32, usize) = (code.parse().ok()?, len.parse().ok()?);
+    let body = raw.get(nl + 1..)?;
+    Some((code, body.get(..len)?.to_vec(), body.get(len..)?.to_vec()))
+}
+
+/// The server's answer, starting a server when none is running, or None when no server could
+/// be reached: then the caller answers itself.
+pub fn ask(a: &Args) -> Option<Reply> {
+    let (a, rules) = absolute(a).ok()?;
+    let sock = socket(&a.root, &rules);
+    for attempt in 0..2 {
+        match request(&sock, &a) {
+            // A server from another build answers -1 and stops: start this build's.
+            Some((-1, ..)) => wait(|| !sock.exists()),
+            Some(r) => return Some(r),
+            None => {}
+        }
+        if attempt == 0 {
+            start(&a.root, &rules);
+            wait(|| sock.exists());
+        }
+    }
+    None
+}
+
+/// Until `done`, for at most three seconds.
+fn wait(done: impl Fn() -> bool) {
+    let t = Instant::now();
+    while !done() && t.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn start(root: &Path, rules: &Path) {
+    use std::os::unix::process::CommandExt;
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let _ = std::process::Command::new(exe)
+        .arg("serve")
+        .arg(root)
+        .arg("--rules")
+        .arg(rules)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        // Its own process group: a hook that is stopped must not stop the server with it.
+        .process_group(0)
+        .spawn();
+}
+
+/// When each rule file last changed: rules are reloaded when this does.
+fn rules_stamp(dir: &Path) -> Vec<(PathBuf, Option<SystemTime>, u64)> {
+    fn walk(d: &Path, out: &mut Vec<(PathBuf, Option<SystemTime>, u64)>) {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "lp") {
+                let m = e.metadata().ok();
+                out.push((
+                    p,
+                    m.as_ref().and_then(|m| m.modified().ok()),
+                    m.map_or(0, |m| m.len()),
+                ));
+            }
+        }
+    }
+    let mut out = vec![];
+    walk(dir, &mut out);
+    out.sort();
+    out
+}
+
+fn commit(root: &Path, rev: &str) -> Result<String, String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--verify", &format!("{rev}^{{commit}}")])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!("unknown revision {rev}"));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+struct Server {
+    root: PathBuf,
+    rules: PathBuf,
+    stamp: Vec<(PathBuf, Option<SystemTime>, u64)>,
+    /// Base commit ("" for none) -> its session, most recently used last.
+    sessions: Vec<(String, Session)>,
+}
+
+impl Server {
+    fn answer(&mut self, a: &Args) -> Reply {
+        let (mut out, mut err) = (vec![], vec![]);
+        let code = match self.run(a, &mut out) {
+            Ok(code) => code,
+            Err(f) => report(f, &mut err),
+        };
+        (code, out, err)
+    }
+
+    fn run(&mut self, a: &Args, out: &mut Vec<u8>) -> Result<i32, Failure> {
+        let stamp = rules_stamp(&self.rules);
+        if stamp != self.stamp {
+            self.sessions.clear();
+            self.stamp = stamp;
+        }
+        let base = match &a.base {
+            Some(rev) => commit(&self.root, rev).map_err(Failure::Other)?,
+            None => String::new(),
+        };
+        if crate::guard::rss_mb().is_some_and(|m| m > max_memory_mb()) && self.sessions.len() > 1 {
+            self.sessions.remove(0);
+        }
+        let i = match self.sessions.iter().position(|(b, _)| *b == base) {
+            Some(i) => i,
+            None => {
+                let rules = cli::load(&self.rules)?;
+                let s = Session::new(
+                    rules,
+                    &self.root,
+                    (!base.is_empty()).then_some(base.as_str()),
+                )
+                .map_err(Failure::Other)?;
+                if self.sessions.len() >= MAX_SESSIONS {
+                    self.sessions.remove(0);
+                }
+                self.sessions.push((base.clone(), s));
+                self.sessions.len() - 1
+            }
+        };
+        let entry = self.sessions.remove(i);
+        self.sessions.push(entry);
+        let s = &mut self.sessions.last_mut().expect("just pushed").1;
+        cli::run(a, out, Some(s))
+    }
+}
+
+/// How main reports a failure: the message, and the exit code.
+pub fn report(f: Failure, err: &mut dyn Write) -> i32 {
+    let _ = match f {
+        Failure::Usage(m) if m.is_empty() => writeln!(err, "{}", cli::USAGE),
+        Failure::Usage(m) => writeln!(err, "{}\ngrasp: error: {m}", cli::USAGE),
+        Failure::Rules(m) => writeln!(err, "invalid rules:\n{m}"),
+        Failure::Other(m) => writeln!(err, "error: {m}"),
+    };
+    2
+}
+
+/// Answer clients until idle, replaced, or built anew.
+pub fn serve(a: &Args) -> Result<i32, Failure> {
+    let (a, rules) = absolute(a)?;
+    let sock = socket(&a.root, &rules);
+    std::fs::create_dir_all(sock.parent().expect("a socket has a directory"))?;
+    if UnixStream::connect(&sock).is_ok() {
+        return Ok(0); // one is running already
+    }
+    let _ = std::fs::remove_file(&sock);
+    let listener = UnixListener::bind(&sock)?;
+    let me = build();
+    let mut server = Server {
+        root: a.root.clone(),
+        rules: rules.clone(),
+        stamp: rules_stamp(&rules),
+        sessions: vec![],
+    };
+    let start = Instant::now();
+    let last = Arc::new(AtomicU64::new(0));
+    watchdog(sock.clone(), me.clone(), start, last.clone());
+    for conn in listener.incoming() {
+        let Ok(mut conn) = conn else { continue };
+        last.store(start.elapsed().as_secs(), Ordering::Relaxed);
+        if !answer(&mut conn, &mut server, &me) {
+            break;
+        }
+        last.store(start.elapsed().as_secs(), Ordering::Relaxed);
+    }
+    let _ = std::fs::remove_file(&sock);
+    Ok(0)
+}
+
+fn inode(p: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(p).map(|m| m.ino()).ok()
+}
+
+/// Ends the server when it has been idle too long, when another server took its socket's name
+/// (then this one is unreachable), or when the binary was rebuilt.
+fn watchdog(sock: PathBuf, me: String, start: Instant, last: Arc<AtomicU64>) {
+    let mine = inode(&sock);
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let idle = start.elapsed().as_secs() - last.load(Ordering::Relaxed);
+            let taken = inode(&sock) != mine;
+            if idle > IDLE.as_secs()
+                || taken
+                || build() != me
+                || crate::guard::rss_mb().is_some_and(|m| m > max_memory_mb())
+            {
+                if !taken {
+                    let _ = std::fs::remove_file(&sock);
+                }
+                std::process::exit(0);
+            }
+        }
+    });
+}
+
+/// Answers one request. False when the client was built differently: then this server is out
+/// of date and stops.
+fn answer(conn: &mut UnixStream, server: &mut Server, me: &str) -> bool {
+    let mut raw = vec![];
+    if conn.read_to_end(&mut raw).is_err() {
+        return true;
+    }
+    let Some((build, req)) = decode(&raw) else {
+        return true;
+    };
+    if build != me {
+        let _ = conn.write_all(b"-1 0\n");
+        return false;
+    }
+    let (code, out, err) = server.answer(&req);
+    let _ = conn.write_all(format!("{code} {}\n", out.len()).as_bytes());
+    let _ = conn.write_all(&out);
+    let _ = conn.write_all(&err);
+    true
+}

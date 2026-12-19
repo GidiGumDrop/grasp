@@ -1,0 +1,11 @@
+import pytest
+
+
+class TestThing:
+    @pytest.mark.skip
+    def test_total(self):
+        total = 2 + 2
+        assert total == 4
+
+    def test_name(self):
+        assert "a".upper() == "A"

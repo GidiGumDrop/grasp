@@ -1,0 +1,21 @@
+[package]
+name = "grasp-core"
+description = "Rules about code that are both what an agent reads and the check it must pass"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "grasp"
+path = "src/main.rs"
+
+[dependencies]
+grasp-engine.workspace = true
+grasp-go.workspace = true
+grasp-ir.workspace = true
+grasp-link.workspace = true
+grasp-python.workspace = true
+grasp-rust.workspace = true
+grasp-typescript.workspace = true
+rustc-hash.workspace = true
+sha2.workspace = true

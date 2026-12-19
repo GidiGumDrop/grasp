@@ -1,0 +1,13 @@
+[package]
+name = "grasp-rust"
+description = "Rust source to grasp IR, with tree-sitter"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+grasp-ir.workspace = true
+grasp-syntax.workspace = true
+sha2.workspace = true
+tree-sitter.workspace = true
+tree-sitter-rust = "0.24"

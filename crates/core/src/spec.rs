@@ -1,0 +1,260 @@
+//! `grasp spec`, what an agent reads instead of a skill file, and `grasp test`, every rule
+//! against its own good and bad examples.
+
+use crate::check::Session;
+use crate::cli::{Args, Failure, load, outcome, rules_dir};
+use crate::rules::RuleSet;
+use crate::source::{self, Files, glob};
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+const EXCERPT_LINES: usize = 14;
+
+/// Source of the definition at `line`, decorators included.
+fn excerpt(root: &Path, files: &Files, path: &str, line: i64) -> Vec<String> {
+    let owned;
+    let src: &[u8] = if let Some(s) = files.get(path) {
+        s
+    } else if let Ok(b) = std::fs::read(root.join(path)) {
+        owned = b;
+        &owned
+    } else {
+        return vec![];
+    };
+    let Some((start, end)) = usize::try_from(line).ok().and_then(|l| {
+        if path.ends_with(".rs") {
+            grasp_rust::definition(src, l)
+        } else if path.ends_with(".go") {
+            grasp_go::definition(src, l)
+        } else if grasp_typescript::is_source(path) {
+            grasp_typescript::definition(src, path, l)
+        } else {
+            grasp_python::definition(src, l)
+        }
+    }) else {
+        return vec![];
+    };
+    let text = String::from_utf8_lossy(src);
+    text.lines()
+        .skip(start - 1)
+        .take(end + 1 - start)
+        .map(str::to_string)
+        .collect()
+}
+
+/// How many leading directories two paths share.
+fn shared(a: &str, b: &str) -> usize {
+    a.split('/')
+        .zip(b.split('/'))
+        .take_while(|(x, y)| x == y)
+        .count()
+}
+
+/// Compliant code from this repo, so the example is never stale: prefer one that fits, then the
+/// nearest to the file being edited, then the shortest.
+fn example(
+    root: &Path,
+    files: &Files,
+    locations: &HashMap<String, (String, i64)>,
+    found: &[String],
+    here: &str,
+) -> (String, i64) {
+    let mut near: Vec<&String> = found.iter().collect();
+    near.sort_by_key(|s| std::cmp::Reverse(shared(&locations[*s].0, here)));
+    near.truncate(40);
+    let rank = |s: &String| {
+        let (p, line) = &locations[s];
+        let n = excerpt(root, files, p, *line).len();
+        (
+            n > EXCERPT_LINES,
+            std::cmp::Reverse(shared(p, here)),
+            n,
+            s.clone(),
+        )
+    };
+    let best = near
+        .into_iter()
+        .min_by_key(|s| rank(s))
+        .expect("found is not empty");
+    locations[best].clone()
+}
+
+pub fn spec(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Result<i32, Failure> {
+    let (res, files) = match session {
+        Some(s) => {
+            let res = s.check(true).map_err(Failure::Other)?;
+            (res, s.files().clone())
+        }
+        None => {
+            let (res, _) = outcome(a, None, true)?;
+            let rules = load(&rules_dir(a)?)?;
+            (res, source::from_dir(&a.root, &rules.exclude))
+        }
+    };
+    let here = a.path.as_deref().unwrap_or("");
+    let here = here.rsplit_once('/').map_or(here, |(d, _)| d);
+    for (rid, m) in &res.meta {
+        if let Some(p) = &a.path
+            && !m.applies.iter().any(|g| glob(g, p))
+        {
+            continue;
+        }
+        writeln!(
+            out,
+            "## {rid} ({})\n{}\nWhy: {}\nDo: {}",
+            m.severity, m.title, m.why, m.fix
+        )?;
+        let found: Vec<String> = res
+            .exemplars
+            .get(rid)
+            .map(|xs| {
+                xs.iter()
+                    .filter(|s| res.locations.contains_key(*s))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !found.is_empty() && !a.no_examples {
+            let (p, line) = example(&a.root, &files, &res.locations, &found, here);
+            let code = excerpt(&a.root, &files, &p, line);
+            let lang = if p.ends_with(".rs") {
+                "rust"
+            } else if p.ends_with(".go") {
+                "go"
+            } else if grasp_typescript::is_source(&p) {
+                "typescript"
+            } else {
+                "python"
+            };
+            writeln!(out, "Like {p}:{line}:\n```{lang}")?;
+            for l in code.iter().take(EXCERPT_LINES) {
+                writeln!(out, "{l}")?;
+            }
+            if code.len() > EXCERPT_LINES {
+                writeln!(out, "    ...")?;
+            }
+            writeln!(out, "```")?;
+        }
+        writeln!(out)?;
+    }
+    let advice: Vec<&(String, crate::check::Meta)> = res
+        .advice
+        .iter()
+        .filter(|(_, m)| match &a.path {
+            Some(p) => m.applies.iter().any(|g| glob(g, p)),
+            None => true,
+        })
+        .collect();
+    if !advice.is_empty() {
+        writeln!(out, "### Not checked by grasp\n")?;
+        for (id, m) in advice {
+            writeln!(
+                out,
+                "## {id} (advice)\n{}\nWhy: {}\nDo: {}\n",
+                m.title, m.why, m.fix
+            )?;
+        }
+    }
+    Ok(0)
+}
+
+fn dirs(p: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(p)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    out.sort();
+    out
+}
+
+/// Every rule must flag its bad fixtures and pass its good ones.
+pub fn test(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
+    let dir = rules_dir(a)?;
+    let rules = load(&dir)?;
+    let root = dir.join("fixtures");
+    let common = if root.join("_common").is_dir() {
+        source::from_dir(&root.join("_common"), &[])
+    } else {
+        Files::new()
+    };
+    let (mut failed, mut seen) = (0, HashMap::<String, Vec<String>>::new());
+    for rule_dir in dirs(&root)
+        .into_iter()
+        .filter(|d| d.file_name().is_some_and(|n| n != "_common"))
+    {
+        let rid = rule_dir.file_name().unwrap().to_string_lossy().into_owned();
+        for case in dirs(&rule_dir) {
+            let name = case.file_name().unwrap().to_string_lossy().into_owned();
+            let want = name.split('-').next().unwrap_or("").to_string();
+            let got = fixture(&rules, &common, &rid, &case)?;
+            let ok = got == want;
+            failed += usize::from(!ok);
+            seen.entry(rid.clone()).or_default().push(want.clone());
+            if ok {
+                writeln!(out, "ok   {rid}/{name}")?;
+            } else {
+                writeln!(out, "FAIL {rid}/{name}: expected {want}, got {got}")?;
+            }
+        }
+    }
+    for line in rules.text.lines() {
+        let Some(rid) = line
+            .strip_prefix("rule(\"")
+            .and_then(|r| r.split_once('"'))
+            .map(|(id, _)| id)
+        else {
+            continue;
+        };
+        for need in ["bad", "good"] {
+            if !seen.get(rid).is_some_and(|w| w.iter().any(|x| x == need)) {
+                failed += 1;
+                writeln!(out, "FAIL {rid}: has no {need} fixture")?;
+            }
+        }
+    }
+    Ok(i32::from(failed > 0))
+}
+
+/// What rule `rid` makes of one example: "bad", "unknown" or "good". An example is a directory
+/// of files, or `head/` and `base/` for rules about change; `common` files are added to both.
+fn fixture(
+    rules: &RuleSet,
+    common: &Files,
+    rid: &str,
+    case: &Path,
+) -> Result<&'static str, Failure> {
+    let two = case.join("head").is_dir();
+    let own_head = source::from_dir(&if two { case.join("head") } else { case.into() }, &[]);
+    let own_base = if two {
+        source::from_dir(&case.join("base"), &[])
+    } else {
+        Files::new()
+    };
+    let mut head = common.clone();
+    head.extend(own_head.clone());
+    let base = two.then(|| {
+        let mut b = common.clone();
+        b.extend(own_base.clone());
+        b
+    });
+    let mut s = Session::with_files(rules.clone(), case, base).map_err(Failure::Other)?;
+    let res = s.check_files(head, false).map_err(Failure::Other)?;
+    // findings in the shared stubs do not count
+    let mine = |p: &str| own_head.contains_key(p) || own_base.contains_key(p);
+    let bad = res
+        .violations
+        .iter()
+        .any(|f| f.rule == rid && mine(&f.path));
+    let unk = res.unknowns.iter().any(|f| f.rule == rid && mine(&f.path));
+    Ok(if bad {
+        "bad"
+    } else if unk {
+        "unknown"
+    } else {
+        "good"
+    })
+}

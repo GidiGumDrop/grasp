@@ -1,0 +1,11 @@
+from fastapi import APIRouter, Depends, FastAPI
+
+from polar.backoffice.dependencies import get_admin
+from polar.postgres import AsyncSession, get_db_session
+from polar.thing import auth
+
+router = APIRouter()
+
+
+@router.get("/")
+async def get(auth_subject: auth.ThingRead): ...
