@@ -2,46 +2,66 @@
 
 [![CI](https://github.com/GidiGumDrop/grasp/actions/workflows/ci.yml/badge.svg)](https://github.com/GidiGumDrop/grasp/actions/workflows/ci.yml)
 
-Skill files (`.md`) ask a coding agent to follow rules. grasp replaces them with `.lp` files that are
-both the instructions the agent reads and the check it has to pass.
+**Turn your `AGENTS.md` code rules into fast, deterministic checks coding agents have to pass.**
 
-Scope: rules about code and changes to code. Procedures and judgement calls that cannot be checked
-can live beside them as `advice(Id).`, which `grasp spec` displays under *Not checked by grasp*.
+Prose rules drift because they have no exit code. **grasp** replaces them with `.lp` files that do two
+jobs from one source: tell the agent what applies before it edits (`grasp spec`), and block it if it
+breaks a rule (`grasp check`). Pure Rust, covering **Python**, **Rust**, **TypeScript/JavaScript**,
+and **Go**.
 
-## Install & quickstart
+Judgement calls and workflows that cannot be checked automatically stay beside them as `advice(Id).`,
+which `grasp spec` displays under *Not checked by grasp*.
 
-Install with Cargo (Rust edition 2024):
+## Install (10 seconds)
+
+Linux / macOS (`x86_64` and `aarch64`):
+
+```bash
+TAG=$(curl -fsSL https://api.github.com/repos/GidiGumDrop/grasp/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p') && \
+  case "$(uname -s)-$(uname -m)" in Linux-x86_64) T=x86_64-unknown-linux-gnu;; Linux-aarch64|Linux-arm64) T=aarch64-unknown-linux-gnu;; Darwin-arm64) T=aarch64-apple-darwin;; Darwin-x86_64) T=x86_64-apple-darwin;; esac && \
+  mkdir -p ~/.local/bin && \
+  curl -fsSL "https://github.com/GidiGumDrop/grasp/releases/download/${TAG}/grasp-${TAG}-${T}.tar.gz" | tar -xz -C ~/.local/bin --strip-components=1 "grasp-${TAG}-${T}/grasp"
+```
+
+Or via Cargo / Releases:
 
 ```bash
 cargo install --git https://github.com/GidiGumDrop/grasp grasp-core
+# or download an archive directly from https://github.com/GidiGumDrop/grasp/releases
 ```
 
-Prebuilt Linux and macOS archives (`x86_64` and `aarch64`) are published on the
-[Releases](https://github.com/GidiGumDrop/grasp/releases) page for tagged versions.
+## Quickstart (no need to write `.lp` by hand)
 
-Or build from a local checkout:
-
-```bash
-cargo build --release --bin grasp
-export PATH="$PWD/target/release:$PATH"
-```
-
-Bootstrap a repository and write your first rule:
+1. Bootstrap `.grasp/` in your repo:
 
 ```bash
 grasp init                         # create .grasp/ from detected languages and AGENTS.md/CLAUDE.md
-grasp spec  --path path/to/file.py # what an agent reads before editing a file
-grasp check --base HEAD            # verify (exit 0 pass, 1 violation, 2 broken rules, 3 undecided)
-grasp test                         # verify every rule flags its bad fixtures and passes its good ones
-grasp baseline                     # accept existing findings; only new ones fail
+grasp baseline                     # accept existing findings so only new violations fail
 ```
 
-A cross-file rule in `.grasp/caddy_modules.lp` (from `examples/caddy`):
+2. Hand this prompt to Claude Code or Codex:
+
+> Read `AGENTS.md` and `FACTS.md`. Turn 3 repo-specific code rules into `.grasp/*.lp` files, add one
+> good and one bad fixture per rule under `.grasp/fixtures/<rule>/`, run `grasp test`, and keep
+> anything that cannot be checked statically as `advice(Id).`.
+
+3. Run it in your workflow (or wire up the hooks below):
+
+```bash
+grasp spec  --path path/to/file.py # what an agent reads before editing a file
+grasp check --base HEAD            # verify (exit 0 pass, 1 violation, 2 broken rules, 3 undecided)
+grasp test                         # verify every rule catches its bad fixtures and passes its good ones
+```
+
+## What a rule looks like
+
+Read `:-` as "if" and `.` as the end of the rule. Here is a cross-file rule from `examples/caddy`:
+every Caddy module must be registered inside `func init()` in the same package.
 
 ```prolog
 rule("module-registers-in-init", error).
 title("module-registers-in-init", "Caddy modules must be registered in init()").
-why("module-registers-in-init", "Everything is a module registered via caddy.RegisterModule() inside func init().").
+why("module-registers-in-init", "Every module must call caddy.RegisterModule() inside func init().").
 fix("module-registers-in-init", "Add func init() { caddy.RegisterModule(MyModule{}) } in the same package.").
 applies("module-registers-in-init", "*.go").
 
@@ -59,8 +79,8 @@ grasp lock                         # write .grasp/rules.sha256 for tamper detect
 grasp scip index.scip --out f.jsonl # convert a .scip index to external JSONL facts
 ```
 
-The compiled Rust binary (`target/release/grasp`) is the primary CLI and reads **Python**, **Rust**,
-**TypeScript/JavaScript**, and **Go** via tree-sitter, with one incremental linker per language.
+The Rust binary reads **Python**, **Rust**, **TypeScript/JavaScript**, and **Go** via tree-sitter,
+with one incremental linker per language.
 `check` and `spec` talk to a per-repository background server (`grasp serve`) that keeps sessions warm
 and enforces a memory cap (`GRASP_MAX_MEMORY_MB`, default `3500`). Use `--no-server` (or
 `GRASP_NO_SERVER=1`) for one-shot runs.
