@@ -212,14 +212,18 @@ fn lock_verify_and_init() {
         "AGENTS.md",
         "# Guide\n- Always run the full test suite before committing.\n",
     );
-    tmp.write("app.py", "def test_ok():\n    assert 1 == 1\n");
+    tmp.write(
+        "app_test.py",
+        "def run():\n    return 1\n\ndef test_ok():\n    assert run() == 1\n",
+    );
     let root = tmp.path().to_str().unwrap();
     let rules_dir = tmp.path().join(".grasp");
     let rules = rules_dir.to_str().unwrap();
 
     let init = run_grasp(&["init", root]);
     assert_eq!(init.status.code(), Some(0));
-    assert!(rules_dir.join("quality.lp").is_file());
+    assert!(rules_dir.join("hygiene.lp").is_file());
+    assert!(rules_dir.join("tests.lp").is_file());
     assert!(rules_dir.join("advice.lp").is_file());
 
     let t = run_grasp(&["test", "--rules", rules, root]);
@@ -242,7 +246,7 @@ fn lock_verify_and_init() {
         String::from_utf8_lossy(&ok.stderr)
     );
 
-    let qpath = rules_dir.join("quality.lp");
+    let qpath = rules_dir.join("hygiene.lp");
     let prev = std::fs::read_to_string(&qpath).unwrap();
     std::fs::write(&qpath, format!("{prev}\n% tampered\n")).unwrap();
     let bad = run_grasp(&["check", "--no-server", "--profile", "strict", root]);

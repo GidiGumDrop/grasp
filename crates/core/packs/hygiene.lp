@@ -26,5 +26,5 @@ fix("no-duplicate-functions", "Reuse the existing function or extract a shared h
 applies("no-duplicate-functions", "*").
 
 sizable(F, H) :- body(F, H, N), N >= 6, def(F, _, _, _).
-scope("no-duplicate-functions", F) :- sizable(F, _).
+scope("no-duplicate-functions", F) :- body(F, _, _).
 violation("no-duplicate-functions", F, At) :- sizable(F, H), sizable(G, H), F > G, def(F, _, _, At).
