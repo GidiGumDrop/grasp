@@ -272,14 +272,12 @@ pub fn stage_streamed(
             continue;
         }
         lang_files.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut lk = Linker::one_shot(lang);
         let (pt, lt) = stage_lang(
             lang,
             lang_files,
             &manifests,
             want,
             do_link,
-            &mut lk,
             &mut st,
             &mut broken,
         )?;

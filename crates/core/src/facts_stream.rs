@@ -35,10 +35,10 @@ pub(crate) fn stage_lang(
     manifests: &crate::program::Manifests,
     want: Want,
     do_link: bool,
-    lk: &mut Linker,
     st: &mut Stream<'_>,
     broken: &mut Vec<String>,
 ) -> Result<(f64, f64), String> {
+    let mut lk = Linker::one_shot(lang);
     const CHUNK: usize = 256;
     let (mut parse_t, mut link_t) = (0.0f64, 0.0f64);
     let empty_wanted: FxHashSet<&'static str> = FxHashSet::default();
@@ -72,7 +72,7 @@ pub(crate) fn stage_lang(
             if !do_link && let Some(e) = &ir.error {
                 broken.push(format!("{}: {e}", ir.path));
             }
-            st.emit(lk, ir)?;
+            st.emit(&mut lk, ir)?;
         }
         link_t += t.elapsed().as_secs_f64();
     }

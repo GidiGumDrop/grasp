@@ -141,7 +141,8 @@ pub fn read_all(root: &Path, exclude: &[String]) -> Vec<(String, Vec<u8>)> {
         .map_or(1, |n| n.get())
         .min(listed.len());
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let done: Vec<Vec<(usize, (String, Vec<u8>))>> = std::thread::scope(|s| {
+    type FileEntry = (String, Vec<u8>);
+    let done: Vec<Vec<(usize, FileEntry)>> = std::thread::scope(|s| {
         let workers: Vec<_> = (0..threads)
             .map(|_| {
                 s.spawn(|| {
