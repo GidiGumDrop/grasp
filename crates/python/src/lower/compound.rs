@@ -122,9 +122,10 @@ impl<'s> Lower<'s> {
                 .filter(|x| x.kind() == "case_pattern")
                 .map(|x| self.pattern(x))
                 .collect();
-            let pattern = match pats.len() {
-                1 => pats.into_iter().next().unwrap(),
-                _ => Pattern::Other(pats),
+            let pattern = if pats.len() == 1 {
+                pats.into_iter().next().expect("checked len == 1")
+            } else {
+                Pattern::Other(pats)
             };
             let guard = match c.child_by_field_name("guard") {
                 Some(g) => self.opt_child(g)?,

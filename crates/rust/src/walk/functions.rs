@@ -2,18 +2,25 @@
 
 use super::*;
 
+pub(super) struct FnSpec<'a, 't> {
+    pub sym: &'a str,
+    pub kind: &'static str,
+    pub cls: Option<&'a str>,
+    pub member: &'a str,
+    pub attrs: &'a [Node<'t>],
+    pub vis: &'static str,
+}
+
 impl Walk {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn function(
-        &mut self,
-        n: Node,
-        sym: &str,
-        kind: &'static str,
-        cls: Option<&str>,
-        member: &str,
-        attrs: &[Node],
-        vis: &'static str,
-    ) {
+    pub(super) fn function(&mut self, n: Node, spec: FnSpec<'_, '_>) {
+        let FnSpec {
+            sym,
+            kind,
+            cls,
+            member,
+            attrs,
+            vis,
+        } = spec;
         let m = self.module.clone();
         let name = sym.rsplit('.').next().unwrap_or(sym).to_string();
         self.def(n, sym, kind, member);

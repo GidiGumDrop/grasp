@@ -8,6 +8,13 @@ fn text<'a>(n: Node, src: &'a [u8]) -> &'a str {
 
 pub(super) fn is_err_pattern(p: Node, src: &[u8]) -> bool {
     match p.kind() {
+        "match_pattern" | "parenthesized_pattern" => p
+            .named_child(0)
+            .is_some_and(|inner| is_err_pattern(inner, src)),
+        "or_pattern" => {
+            let mut c = p.walk();
+            p.named_children(&mut c).any(|k| is_err_pattern(k, src))
+        }
         "tuple_struct_pattern" => p.child_by_field_name("type").is_some_and(|t| {
             let s = text(t, src);
             s == "Err" || s.ends_with("::Err")

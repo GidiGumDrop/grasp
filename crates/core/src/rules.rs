@@ -308,7 +308,8 @@ pub fn validate(sources: Vec<(String, String)>) -> Result<RuleSet, String> {
         // unsafe variables and unstratified negation, across files
         let msg = match e.strip_prefix("line ").and_then(|r| r.split_once(": ")) {
             Some((n, rest)) if n.parse::<usize>().is_ok() => {
-                format!("{}: {rest}", place(&files, &sizes, n.parse().unwrap()))
+                let idx = n.parse::<usize>().expect("checked ok above");
+                format!("{}: {rest}", place(&files, &sizes, idx))
             }
             _ => e,
         };

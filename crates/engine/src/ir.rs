@@ -162,7 +162,12 @@ fn context(body: &[Lit]) -> Vec<Lit> {
 fn rename(args: &[Ast], vars: &[Ast]) -> Vec<Ast> {
     args.iter()
         .map(|a| match a {
-            Ast::Var(_) => Ast::Var(format!("V{}", vars.iter().position(|v| v == a).unwrap())),
+            Ast::Var(_) => Ast::Var(format!(
+                "V{}",
+                vars.iter()
+                    .position(|v| v == a)
+                    .expect("variable is present in vars")
+            )),
             Ast::Fun(f, xs) => Ast::Fun(f.clone(), rename(xs, vars)),
             a => a.clone(),
         })

@@ -56,7 +56,9 @@ pub fn decode(raw_text: &str, p: Prefix) -> Result<PyStr, String> {
         let digits = |n: usize, radix: u32, it: &mut std::iter::Peekable<std::str::Chars>| {
             let mut s = String::new();
             while s.len() < n && it.peek().is_some_and(|d| d.is_digit(radix)) {
-                s.push(it.next().unwrap());
+                if let Some(ch) = it.next() {
+                    s.push(ch);
+                }
             }
             s
         };

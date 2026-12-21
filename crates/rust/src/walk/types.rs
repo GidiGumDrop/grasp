@@ -233,7 +233,17 @@ impl Walk {
                     let sym = format!("{cls}.{name}");
                     let own = self.visibility(item);
                     let v = if own == "private" { vis } else { own };
-                    self.function(item, &sym, "method", Some(cls), cls, &attrs, v);
+                    self.function(
+                        item,
+                        FnSpec {
+                            sym: &sym,
+                            kind: "method",
+                            cls: Some(cls),
+                            member: cls,
+                            attrs: &attrs,
+                            vis: v,
+                        },
+                    );
                 }
                 "const_item" => {
                     let name = self.field(item, "name").unwrap_or_default();

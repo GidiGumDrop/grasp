@@ -243,6 +243,43 @@ pub struct Loaded {
 
 pub type Parsed = (Vec<String>, Vec<String>, Option<String>);
 
+fn parse_provides(
+    label: &str,
+    line_no: usize,
+    prov: &Val,
+    declared: &BTreeMap<String, usize>,
+    preds: &mut Vec<String>,
+) -> Result<(), String> {
+    let names: Vec<&str> = match prov {
+        Val::Str(p) => vec![p.as_str()],
+        Val::Arr(xs) => xs
+            .iter()
+            .map(|x| match x {
+                Val::Str(p) => Ok(p.as_str()),
+                _ => Err(format!(
+                    "{label}:{line_no}: \"provides\" entries must be strings"
+                )),
+            })
+            .collect::<Result<_, _>>()?,
+        _ => {
+            return Err(format!(
+                "{label}:{line_no}: \"provides\" must be a string or array of strings"
+            ));
+        }
+    };
+    for p in names {
+        if !declared.contains_key(p) {
+            return Err(format!(
+                "{label}:{line_no}: undeclared external predicate `{p}`"
+            ));
+        }
+        if !preds.iter().any(|x| x == p) {
+            preds.push(p.to_string());
+        }
+    }
+    Ok(())
+}
+
 pub fn load_jsonl(
     label: &str,
     text: &str,
@@ -278,9 +315,13 @@ pub fn load_jsonl(
             }
             continue;
         }
+        if let Some(prov) = map.get("provides") {
+            parse_provides(label, idx + 1, prov, declared, &mut preds)?;
+            continue;
+        }
         let Some(Val::Str(pred)) = map.get("fact") else {
             return Err(format!(
-                "{label}:{}: missing \"fact\" or \"commit\"",
+                "{label}:{}: missing \"fact\", \"provides\", or \"commit\"",
                 idx + 1
             ));
         };

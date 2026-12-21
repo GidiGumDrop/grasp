@@ -13,6 +13,7 @@ use tree_sitter::Node;
 mod body;
 mod exprs;
 mod functions;
+use functions::FnSpec;
 mod items;
 mod types;
 

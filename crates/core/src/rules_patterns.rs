@@ -49,8 +49,11 @@ fn constant_alts(t: &Ast) -> Vec<Option<String>> {
                 let mut next = Vec::with_capacity(parts.len() * alts.len());
                 for p in &parts {
                     for a in &alts {
+                        let Some(val) = a else {
+                            return vec![None];
+                        };
                         let mut np = p.clone();
-                        np.push(a.clone().unwrap());
+                        np.push(val.clone());
                         next.push(np);
                     }
                 }

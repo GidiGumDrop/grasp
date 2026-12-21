@@ -1,0 +1,2 @@
+{"provides": "vuln"}
+{"fact": "vuln", "args": ["sha2", "RUSTSEC-TEST-0001", "high"]}

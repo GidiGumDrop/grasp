@@ -146,7 +146,7 @@ Run `grasp mcp` as a stdio MCP server in Claude Code, Codex, Cursor, or OpenCode
 In CI, use the included [action.yml](action.yml) to check PRs and upload SARIF 2.1.0 annotations:
 
 ```yaml
-- uses: GidiGumDrop/grasp@v0.0.4
+- uses: GidiGumDrop/grasp@v0.1.0
   with:
     base: origin/main
     sarif-file: grasp.sarif

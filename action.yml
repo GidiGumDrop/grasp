@@ -6,7 +6,7 @@ branding:
 
 inputs:
   version:
-    description: grasp release tag to install (e.g. v0.0.4, or latest)
+    description: grasp release tag to install (e.g. v0.1.0, or latest)
     required: false
     default: latest
   rules:

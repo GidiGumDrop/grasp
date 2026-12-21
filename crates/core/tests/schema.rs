@@ -203,6 +203,25 @@ fn external_facts_and_stale_commit_blocks() {
         root,
     ]);
     assert_eq!(ok.status.code(), Some(0));
+
+    // Empty scan marked via `provides` satisfies external predicate with zero facts.
+    tmp.write(
+        ".grasp/r.lp",
+        "external(vuln, 3).\n\
+         rule(\"nv\", error). title(\"nv\", \"No vulns\"). why(\"nv\", \"w\"). fix(\"nv\", \"f\"). applies(\"nv\", \"*\").\n\
+         scope(\"nv\", M) :- module(M, _, _).\n\
+         violation(\"nv\", P, at(F, 1, 0)) :- vuln(P, _, _), module(M, F, _), imports(M, P, _, _).\n",
+    );
+    tmp.write("empty_ok.jsonl", "{\"provides\": \"vuln\"}\n");
+    let empty_p = tmp.path().join("empty_ok.jsonl");
+    let eok = run_grasp(&[
+        "check",
+        "--no-server",
+        "--facts",
+        empty_p.to_str().unwrap(),
+        root,
+    ]);
+    assert_eq!(eok.status.code(), Some(0));
 }
 
 #[test]

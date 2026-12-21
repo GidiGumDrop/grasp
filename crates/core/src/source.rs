@@ -157,13 +157,13 @@ pub fn read_all(root: &Path, exclude: &[String]) -> Vec<(String, Vec<u8>)> {
                 })
             })
             .collect();
-        workers.into_iter().map(|w| w.join().unwrap()).collect()
+        workers.into_iter().filter_map(|w| w.join().ok()).collect()
     });
     let mut out: Vec<Option<(String, Vec<u8>)>> = (0..listed.len()).map(|_| None).collect();
     for (i, item) in done.into_iter().flatten() {
         out[i] = Some(item);
     }
-    out.into_iter().map(Option::unwrap).collect()
+    out.into_iter().flatten().collect()
 }
 
 pub fn from_dir(root: &Path, exclude: &[String]) -> Files {

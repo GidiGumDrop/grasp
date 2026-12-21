@@ -44,3 +44,15 @@ applies("file-size", "crates/*.rs").
 max_lines(500).
 scope("file-size", M) :- lines(M,_), lib(M).
 violation("file-size", M, at(P,1,0)) :- lines(M,N), max_lines(X), N > X, lib(M), module(M,P,_).
+
+rule("no-too-many-params", warn).
+title("no-too-many-params", "Library functions take at most 7 parameters").
+why("no-too-many-params", "Functions with many positional parameters are hard to read and easy to call with swapped arguments.").
+fix("no-too-many-params", "Group related parameters into a config or context struct.").
+applies("no-too-many-params", "crates/*.rs").
+
+max_params(7).
+scope("no-too-many-params", F) :- body(F,_,_), def(F,_,M,_), lib(M).
+violation("no-too-many-params", F, At) :-
+    body(F,_,_), def(F,_,M,At), lib(M), max_params(X),
+    #count{ I : param(F,I,_) } > X.

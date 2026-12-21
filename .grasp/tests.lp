@@ -50,3 +50,12 @@ reaches(T,F) :- reaches(T,G), call(S,G,_,_), target(S,F), body(G,_,_).
 covered(F) :- changed(F), reaches(_,F).
 scope("regression-test", F) :- body(F,_,_), def(F,_,M,_), lib(M).
 violation("regression-test", F, At) :- changed(F), not covered(F), def(F,_,_,At).
+
+rule("no-ignored-tests", error).
+title("no-ignored-tests", "Tests are not marked #[ignore]").
+why("no-ignored-tests", "Ignored tests rot silently and give false confidence that a scenario is still covered.").
+fix("no-ignored-tests", "Fix the test so it runs in CI, or delete it with an explicit explanation if the behavior is gone.").
+applies("no-ignored-tests", "crates/*.rs").
+
+scope("no-ignored-tests", T) :- test(T).
+violation("no-ignored-tests", T, At) :- test(T), decorated(T,"ignore"), def(T,_,_,At).

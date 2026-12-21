@@ -186,9 +186,16 @@ pub fn test(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
         .into_iter()
         .filter(|d| d.file_name().is_some_and(|n| n != "_common"))
     {
-        let rid = rule_dir.file_name().unwrap().to_string_lossy().into_owned();
+        let Some(rid) = rule_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+        else {
+            continue;
+        };
         for case in dirs(&rule_dir) {
-            let name = case.file_name().unwrap().to_string_lossy().into_owned();
+            let Some(name) = case.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                continue;
+            };
             let want = name.split('-').next().unwrap_or("").to_string();
             let got = fixture(&rules, &common, &rid, &case)?;
             let ok = got == want;

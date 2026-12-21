@@ -83,7 +83,8 @@ impl Semantics<'_> {
             "impl_item" => self.impl_item(n, &[]),
             "use_declaration" => self.use_decl(n),
             "unsafe_block" => {
-                self.ir.dynamic.push((self.line(n), 0, "unsafe"));
+                let s = grasp_syntax::site(&mut self.sites, n);
+                self.ir.dynamic.push((self.line(n), s, "unsafe"));
                 self.children(n);
             }
             "macro_invocation" => {
@@ -228,7 +229,8 @@ impl Semantics<'_> {
             .children(&mut n.walk())
             .any(|k| k.kind() == "function_modifiers" && text(k, self.src).contains("unsafe"));
         if is_unsafe {
-            self.ir.dynamic.push((self.line(n), 0, "unsafe"));
+            let s = grasp_syntax::site(&mut self.sites, n);
+            self.ir.dynamic.push((self.line(n), s, "unsafe"));
         }
         let prev = std::mem::replace(&mut self.owner, sym);
         if let Some(params) = n.child_by_field_name("parameters") {

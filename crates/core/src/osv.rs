@@ -199,6 +199,7 @@ pub fn to_jsonl(vulns: &[Vuln], commit: Option<&str>) -> String {
             crate::json::escape_str(c)
         ));
     }
+    out.push_str("{\"provides\": \"vuln\"}\n");
     for v in vulns {
         out.push_str(&format!(
             "{{\"fact\": \"vuln\", \"args\": [\"{}\", \"{}\", \"{}\"]}}\n",

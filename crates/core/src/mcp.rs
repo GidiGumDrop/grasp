@@ -229,7 +229,7 @@ pub fn handle_line(base_args: &Args, line: &str) -> Option<String> {
     if id.is_none() || method.starts_with("notifications/") {
         return None;
     }
-    let id = id.unwrap();
+    let id = id?;
     let resp = match method {
         "initialize" => ok_resp(
             id,

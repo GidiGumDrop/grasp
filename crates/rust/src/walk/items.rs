@@ -158,7 +158,17 @@ impl Walk {
                 let sym = format!("{}.{name}", self.scope);
                 let scope = self.scope.clone();
                 let vis = self.visibility(n);
-                self.function(n, &sym, "function", None, &scope, attrs, vis);
+                self.function(
+                    n,
+                    FnSpec {
+                        sym: &sym,
+                        kind: "function",
+                        cls: None,
+                        member: &scope,
+                        attrs,
+                        vis,
+                    },
+                );
             }
             "struct_item" | "union_item" => self.structure(n, attrs),
             "enum_item" => self.enumeration(n, attrs),

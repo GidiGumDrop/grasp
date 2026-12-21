@@ -31,4 +31,4 @@ jobs:
       - name: Run grasp self-checks
         run: |
           ./target/release/grasp test
-          ./target/release/grasp check --no-server
+          ./target/release/grasp check --no-server --facts .grasp/vulns.jsonl

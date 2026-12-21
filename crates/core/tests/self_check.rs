@@ -84,16 +84,102 @@ fn planted() -> Vec<(&'static str, &'static str, Option<&'static str>, String)> 
             Some("128 * 1024"),
             "256 * 1024".to_string(),
         ),
+        (
+            "no-layer-inversion-engine",
+            "crates/engine/src/lib.rs",
+            None,
+            "\nuse grasp_core::cli;\nfn _inv() { let _ = cli::main; }\n".to_string(),
+        ),
+        (
+            "no-cross-extractor-imports",
+            "crates/rust/src/lib.rs",
+            None,
+            "\nuse grasp_python::parse;\nfn _cross() { let _ = parse; }\n".to_string(),
+        ),
+        (
+            "no-io-in-engine",
+            "crates/engine/src/lib.rs",
+            None,
+            "\nuse std::fs;\nfn _io() { let _ = fs::read_to_string(\"x\"); }\n".to_string(),
+        ),
+        (
+            "no-shell-in-lib",
+            "crates/link/src/lib.rs",
+            None,
+            "\nuse std::process::Command;\nfn _sh() { let _ = Command::new(\"sh\"); }\n".to_string(),
+        ),
+        (
+            "no-unsafe",
+            "crates/link/src/lib.rs",
+            None,
+            "\nfn _u(p: *const i32) -> i32 { unsafe { *p } }\n".to_string(),
+        ),
+        (
+            "no-unwrap-in-lib",
+            "crates/link/src/lib.rs",
+            None,
+            "\nfn _unw(x: Option<i32>) -> i32 { x.unwrap() }\n".to_string(),
+        ),
+        (
+            "no-panic-in-lib",
+            "crates/link/src/lib.rs",
+            None,
+            "\nfn _pan() { panic!(\"boom\"); }\n".to_string(),
+        ),
+        (
+            "no-swallowed-err-arm",
+            "crates/link/src/lib.rs",
+            None,
+            "\nfn _sw(r: Result<i32, &str>) { match r { Ok(_) => {}, Err(_) => {} } }\n".to_string(),
+        ),
+        (
+            "no-blocking-sleep-in-lib",
+            "crates/link/src/lib.rs",
+            None,
+            "\nfn _sl() { std::thread::sleep(std::time::Duration::from_millis(1)); }\n".to_string(),
+        ),
+        (
+            "no-system-clock-in-logic",
+            "crates/link/src/lib.rs",
+            None,
+            "\nfn _clk() { let _ = std::time::SystemTime::now(); }\n".to_string(),
+        ),
+        (
+            "no-temp-dir-in-lib",
+            "crates/link/src/lib.rs",
+            None,
+            "\nfn _td() { let _ = std::env::temp_dir(); }\n".to_string(),
+        ),
+        (
+            "no-weak-hash",
+            "crates/link/src/lib.rs",
+            None,
+            "\nuse md5::compute;\nfn _wh() { let _ = compute(b\"x\"); }\n".to_string(),
+        ),
+        (
+            "no-ignored-tests",
+            "crates/syntax/src/lib.rs",
+            Some("    #[test]\n    fn par_map_keeps_the_order() {"),
+            "    #[test]\n    #[ignore]\n    fn par_map_keeps_the_order() {".to_string(),
+        ),
+        (
+            "no-too-many-params",
+            "crates/link/src/lib.rs",
+            None,
+            "\nfn _many(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: i32) -> i32 { a + b + c + d + e + f + g + h }\n".to_string(),
+        ),
     ]
 }
 
-fn check_rules(root: &Path) -> (BTreeSet<String>, i32, bool) {
+fn check_rules(root: &Path, facts: &Path) -> (BTreeSet<String>, i32, bool) {
     let out = run_grasp(&[
         "check",
         "--no-server",
         "--json",
         "--base",
         "HEAD",
+        "--facts",
+        facts.to_str().unwrap(),
         root.to_str().unwrap(),
     ]);
     let text = String::from_utf8_lossy(&out.stdout);
@@ -138,13 +224,15 @@ fn every_rule_has_a_planted_violation() {
     let mut covered: BTreeSet<String> =
         planted().into_iter().map(|(r, ..)| r.to_string()).collect();
     covered.insert("no-duplicate-functions".to_string());
+    covered.insert("no-reachable-vuln".to_string());
     assert_eq!(rules, covered);
 }
 
 #[test]
 fn codebase_passes_and_catches_every_planted_violation() {
     let repo = make_repo();
-    let (clean, code, vacuous) = check_rules(repo.path());
+    let clean_facts = repo.path().join(".grasp/vulns.jsonl");
+    let (clean, code, vacuous) = check_rules(repo.path(), &clean_facts);
     assert!(
         clean.is_empty() && code == 0 && !vacuous,
         "clean={clean:?} code={code} vacuous={vacuous}"
@@ -161,10 +249,20 @@ fn codebase_passes_and_catches_every_planted_violation() {
             }
         };
         std::fs::write(&file, edited).unwrap();
-        let (found, _, _) = check_rules(repo.path());
+        let (found, _, _) = check_rules(repo.path(), &clean_facts);
         std::fs::write(&file, original).unwrap();
         assert!(found.contains(rule), "expected {rule} in {found:?}");
     }
+
+    let vuln_facts = repo.path().join("vuln-test.jsonl");
+    std::fs::write(
+        &vuln_facts,
+        "{\"provides\": \"vuln\"}\n{\"fact\": \"vuln\", \"args\": [\"sha2\", \"RUSTSEC-TEST-0001\", \"high\"]}\n",
+    )
+    .unwrap();
+    let (found, _, _) = check_rules(repo.path(), &vuln_facts);
+    let _ = std::fs::remove_file(&vuln_facts);
+    assert!(found.contains("no-reachable-vuln"), "got {found:?}");
 
     let syntax = std::fs::read_to_string(repo.path().join("crates/syntax/src/lib.rs")).unwrap();
     let start = syntax.find("pub fn par_map<").unwrap();
@@ -173,7 +271,7 @@ fn codebase_passes_and_catches_every_planted_violation() {
     let link_path = repo.path().join("crates/link/src/lib.rs");
     let link_orig = std::fs::read_to_string(&link_path).unwrap();
     std::fs::write(&link_path, format!("{link_orig}\n\n{dup}")).unwrap();
-    let (found, _, _) = check_rules(repo.path());
+    let (found, _, _) = check_rules(repo.path(), &clean_facts);
     std::fs::write(&link_path, link_orig).unwrap();
     assert!(found.contains("no-duplicate-functions"), "got {found:?}");
 }

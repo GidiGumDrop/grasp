@@ -34,7 +34,7 @@ if stale "$grasp" || ! git diff --quiet "$base" -- crates Cargo.toml; then
   step "cargo test" cargo test --workspace -q
   if stale "$grasp"; then step "build binary" cargo build --release --bin grasp -q; fi
 fi
-step "grasp check" "$grasp" check --no-server --base "$base"
+step "grasp check" "$grasp" check --no-server --base "$base" --facts .grasp/vulns.jsonl
 step "grasp test" "$grasp" test
 step "baseline" baseline_kept
 exit $failed

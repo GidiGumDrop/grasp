@@ -186,7 +186,9 @@ fn resolve_call(lk: &mut Linker, o: &mut Out, c: &grasp_ir::Call, scope: Id, sit
         } else if let Some(prev) = &single {
             if *prev != s {
                 let mut set = BTreeSet::new();
-                set.insert(single.take().unwrap());
+                if let Some(first) = single.take() {
+                    set.insert(first);
+                }
                 set.insert(s);
                 multi = Some(set);
             }
