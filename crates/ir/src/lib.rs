@@ -82,7 +82,9 @@ impl Want {
                 "compares" => Self::COMPARES | Self::LINK,
                 "access" => Self::ACCESS,
                 "body" => Self::BODIES,
-                "mentioned" | "word" | "last_word" | "split" | "private" => Self::NAMES,
+                "mentioned" | "word" | "last_word" | "split" | "private" => {
+                    Self::NAMES | Self::DEFS
+                }
                 "test" | "asserts" => Self::TESTS,
                 "decorated" => Self::DECORATORS | Self::LINK,
                 "def" | "named" | "member" | "visibility" => Self::DEFS,
@@ -407,6 +409,7 @@ impl Ir {
         }
         if !want.has(Want::NAMES) {
             self.mentioned = BTreeSet::new();
+            self.names = BTreeSet::new();
         }
         if !want.has(Want::TESTS) {
             self.tests = Vec::new();

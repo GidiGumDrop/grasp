@@ -1,9 +1,10 @@
 //! The facts some rule literal could match, kept in step with a changing program.
 
+use crate::facts_stream::{emit_filter, stage_lang};
 use grasp_engine::store::Id;
 use grasp_engine::{Engine, read};
 use grasp_ir::{Ir, Want};
-use grasp_link::{A, Fact, Linker, Path, SCHEMA, clean_str, name_facts, name_facts_into, q};
+use grasp_link::{A, EmitFilter, Fact, Linker, Path, SCHEMA, clean_str, name_facts_into, q};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
 
@@ -94,6 +95,12 @@ fn matches_args(tests: &Patterns, pred: &str, args: &[A]) -> bool {
 }
 
 fn intern_raw(terms: &mut grasp_engine::store::Terms, s: &str) -> Result<Id, String> {
+    if let Some(inner) = s.strip_prefix("str(\"").and_then(|r| r.strip_suffix("\")"))
+        && inner.bytes().all(|b| b != b'\\' && b != b'"')
+    {
+        let inner_id = terms.intern_str(inner);
+        return Ok(terms.intern_fun("str", &[inner_id]));
+    }
     if !s.is_empty()
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'\'')
@@ -120,9 +127,10 @@ fn intern_arg(terms: &mut grasp_engine::store::Terms, a: &A, path_id: Id) -> Res
     }
 }
 
-struct Stream<'a> {
+pub(crate) struct Stream<'a> {
     tests: &'a Patterns,
-    wanted: FxHashSet<&'static str>,
+    filter: EmitFilter,
+    pub(crate) wanted: FxHashSet<&'static str>,
     wants_names: bool,
     is_was: bool,
     engine: &'a mut Engine,
@@ -131,7 +139,7 @@ struct Stream<'a> {
 }
 
 impl Stream<'_> {
-    fn emit(&mut self, lk: &mut Linker, ir: &Ir) -> Result<(), String> {
+    pub(crate) fn emit(&mut self, lk: &mut Linker, ir: &Ir) -> Result<(), String> {
         let path_id = self.engine.terms.intern_str(&clean_str(&ir.path));
         let mut err: Option<String> = None;
         let tests = self.tests;
@@ -168,7 +176,7 @@ impl Stream<'_> {
             }
             engine.insert_rel(rel, ids);
         };
-        lk.stream_ir_facts(ir, &self.wanted, &mut push);
+        lk.stream_ir_facts_filtered(ir, &self.wanted, &self.filter, &mut push);
         if self.wants_names {
             name_facts_into(ir, &self.wanted, &mut push);
         }
@@ -197,8 +205,10 @@ pub fn stage_into(
         let i = LANGUAGES.iter().position(|l| *l == ir.lang).unwrap_or(0);
         by_lang[i].push(ir);
     }
+    let filter = emit_filter(tests);
     let mut st = Stream {
         tests,
+        filter,
         wanted,
         wants_names,
         is_was,
@@ -231,7 +241,6 @@ pub fn stage_streamed(
     is_was: bool,
     engine: &mut Engine,
 ) -> Result<(Vec<String>, f64, f64), String> {
-    const CHUNK: usize = 256;
     let manifests = crate::program::Manifests::from_files(&files);
     let wanted: FxHashSet<&'static str> = tests.keys().copied().collect();
     let wants_names = NAME_PREDS.iter().any(|p| wanted.contains(p));
@@ -245,8 +254,10 @@ pub fn stage_streamed(
         let i = LANGUAGES.iter().position(|l| *l == lang).unwrap_or(0);
         by_lang[i].push((p, s));
     }
+    let filter = emit_filter(tests);
     let mut st = Stream {
         tests,
+        filter,
         wanted,
         wants_names,
         is_was,
@@ -256,47 +267,24 @@ pub fn stage_streamed(
     };
     let mut broken = vec![];
     let (mut parse_t, mut link_t) = (0.0f64, 0.0f64);
-    let empty_wanted: FxHashSet<&'static str> = FxHashSet::default();
-    let emit_want = Want(want.0 & !Want::LINK);
     for (lang, mut lang_files) in LANGUAGES.iter().zip(by_lang) {
         if lang_files.is_empty() {
             continue;
         }
         lang_files.sort_by(|a, b| a.0.cmp(&b.0));
         let mut lk = Linker::one_shot(lang);
-        if do_link {
-            let index_want = if *lang == "rust" {
-                Want(Want::LINK | Want::DEFS)
-            } else {
-                Want(Want::LINK)
-            };
-            for chunk in lang_files.chunks(CHUNK) {
-                let t = std::time::Instant::now();
-                let mut irs = manifests.parse_batch(lang, chunk, index_want);
-                parse_t += t.elapsed().as_secs_f64();
-                let t = std::time::Instant::now();
-                for ir in &irs {
-                    if let Some(e) = &ir.error {
-                        broken.push(format!("{}: {e}", ir.path));
-                    }
-                }
-                lk.add_one_shot(&mut irs, &empty_wanted);
-                link_t += t.elapsed().as_secs_f64();
-            }
-        }
-        for chunk in lang_files.chunks(CHUNK) {
-            let t = std::time::Instant::now();
-            let irs = manifests.parse_batch(lang, chunk, emit_want);
-            parse_t += t.elapsed().as_secs_f64();
-            let t = std::time::Instant::now();
-            for ir in &irs {
-                if !do_link && let Some(e) = &ir.error {
-                    broken.push(format!("{}: {e}", ir.path));
-                }
-                st.emit(&mut lk, ir)?;
-            }
-            link_t += t.elapsed().as_secs_f64();
-        }
+        let (pt, lt) = stage_lang(
+            lang,
+            lang_files,
+            &manifests,
+            want,
+            do_link,
+            &mut lk,
+            &mut st,
+            &mut broken,
+        )?;
+        parse_t += pt;
+        link_t += lt;
     }
     Ok((broken, parse_t, link_t))
 }
@@ -344,10 +332,6 @@ impl Facts {
         redo
     }
 
-    fn linker_of(&mut self, path: &str) -> Option<&mut Linker> {
-        self.linkers.iter_mut().find(|l| l.file(path).is_some())
-    }
-
     fn change(
         &mut self,
         irs: Vec<Rc<Ir>>,
@@ -365,13 +349,19 @@ impl Facts {
             let old = self.parts.remove(p).unwrap_or_default();
             let mut new = FxHashSet::default();
             if redo.contains(p) {
-                let wanted = self.wanted.clone();
+                let wanted = &self.wanted;
                 let wants_names = self.wants_names;
-                let lk = self.linker_of(p).expect("a file to redo is loaded");
-                let mut facts = lk.file_facts(p, &wanted);
+                let lk = self
+                    .linkers
+                    .iter_mut()
+                    .find(|l| l.file(p).is_some())
+                    .expect("a file to redo is loaded");
+                let mut facts = lk.file_facts(p, wanted);
                 if wants_names {
-                    let ir = lk.file(p).expect("a file to redo is loaded").clone();
-                    facts.extend(name_facts(&ir));
+                    let ir = lk.file(p).expect("a file to redo is loaded");
+                    name_facts_into(ir, wanted, &mut |pred, args| {
+                        facts.push(Fact::new(pred, args));
+                    });
                 }
                 for f in &facts {
                     if matches(&self.tests, f) {

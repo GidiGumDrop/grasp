@@ -5,6 +5,7 @@ use crate::tables::{DIGIT, UNPRINTABLE};
 use crate::{A, Fact};
 use grasp_ir::Ir;
 use rustc_hash::FxHashSet;
+use std::collections::BTreeSet;
 use std::fmt::Write;
 
 fn within(table: &[(u32, u32)], c: char) -> bool {
@@ -154,7 +155,7 @@ pub fn name_facts_into(
             .defs
             .iter()
             .map(|d| d.sym.rsplit('.').next().unwrap_or(&d.sym));
-        let all: FxHashSet<&str> = ir.names.iter().map(String::as_str).chain(defined).collect();
+        let all: BTreeSet<&str> = ir.names.iter().map(String::as_str).chain(defined).collect();
         for n in all {
             split_name_into(n, wanted, sink);
         }

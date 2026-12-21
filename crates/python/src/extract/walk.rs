@@ -22,14 +22,21 @@ impl<'a> Parser<'a> {
                 self.import_from(module.as_deref(), names, *level, n.pos.line)
             }
             S::Assign(targets, value) => {
-                for t in targets {
-                    self.assign(t, Some(value), None, n);
+                let last = targets.len().saturating_sub(1);
+                for (i, t) in targets.iter().enumerate() {
+                    self.assign(t, Some(value), None, n, i == last);
                 }
             }
-            S::AnnAssign(t, a, v) => self.assign(t, v.as_ref(), Some(a), n),
-            S::TypeAlias(name, _, value) => self.assign(name, Some(value), None, n),
+            S::AnnAssign(t, a, v) => self.assign(t, v.as_ref(), Some(a), n, true),
+            S::TypeAlias(name, type_params, value) => {
+                self.type_params(type_params, &self.scope.clone());
+                self.assign(name, Some(value), None, n, true);
+            }
             S::For(t, iter, body, orelse) => {
                 self.bind_target(t, None, None, VarKind::Var);
+                if !matches!(t.kind, E::Name(_)) {
+                    self.expr(t);
+                }
                 self.expr(iter);
                 self.body(body);
                 self.body(orelse);
@@ -43,6 +50,9 @@ impl<'a> Parser<'a> {
                             .has(ir::Want::LINK)
                             .then(|| self.conv(&i.context, false));
                         self.bind_target(v, value, None, VarKind::Ctx);
+                        if !matches!(v.kind, E::Name(_)) {
+                            self.expr(v);
+                        }
                     }
                 }
                 self.body(body);
@@ -95,7 +105,11 @@ impl<'a> Parser<'a> {
                 self.ir.stars.push(base.clone());
                 self.record_import(&base.clone(), line, "*", &base.clone());
             } else {
-                let target = format!("{base}.{}", a.name);
+                let target = if base.is_empty() {
+                    a.name.clone()
+                } else {
+                    format!("{base}.{}", a.name)
+                };
                 let local = a.asname.clone().unwrap_or_else(|| a.name.clone());
                 self.record_import(&target, line, &local, &base.clone());
                 self.bind(&local, Binding::Import(target), None);
@@ -158,6 +172,7 @@ impl<'a> Parser<'a> {
         value: Option<&Expr>,
         ann: Option<&Expr>,
         node: &Stmt,
+        visit_value: bool,
     ) {
         if let (
             Some(Expr {
@@ -183,6 +198,13 @@ impl<'a> Parser<'a> {
                     .insert(sym.clone(), (self.scope.clone(), vec![base]));
                 let scope = self.scope.clone();
                 self.new_scope(&sym, ScopeKind::Class, &scope);
+                if visit_value {
+                    self.expr(f);
+                    args.iter().for_each(|x| self.expr(x));
+                }
+                if let Some(a) = ann {
+                    self.expr(a);
+                }
                 return;
             }
         }
@@ -198,7 +220,11 @@ impl<'a> Parser<'a> {
         };
         let sym = self.bind_target(target, value_ir, ann_ir, VarKind::Var);
         let kind = self.scope_kind();
-        let parts: Vec<&Expr> = value.into_iter().chain(ann).collect();
+        let parts: Vec<&Expr> = value
+            .filter(|_| visit_value)
+            .into_iter()
+            .chain(ann)
+            .collect();
         match sym {
             Some(sym) if kind != ScopeKind::Function => {
                 self.def(&sym, "variable", node.pos.line);

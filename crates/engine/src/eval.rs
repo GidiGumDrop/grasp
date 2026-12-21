@@ -78,6 +78,7 @@ impl Engine {
             given: tuple,
             view,
             env,
+            trail: Vec::with_capacity(r.names.len()),
             out: vec![],
             count: 0,
             once,

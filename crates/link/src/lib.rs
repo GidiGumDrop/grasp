@@ -10,6 +10,7 @@
 
 mod annotations;
 mod emit;
+mod emit_calls;
 mod index;
 mod memo;
 mod names;
@@ -19,6 +20,7 @@ mod schema;
 mod tables;
 mod values;
 
+pub use emit::EmitFilter;
 pub use index::needs_link;
 pub use names::{clean_str, name_facts, name_facts_into, q, q_into};
 pub use schema::{CALL_FACTS, SCHEMA};
@@ -315,16 +317,17 @@ impl Linker {
         }
     }
 
-    /// Stream wanted facts for one already-indexed IR directly to `sink` without tracking reads.
-    pub fn stream_ir_facts(
+    /// Stream wanted facts using optional constant-position pre-filters.
+    pub fn stream_ir_facts_filtered(
         &mut self,
         ir: &Ir,
         wanted: &FxHashSet<&str>,
+        filter: &EmitFilter,
         sink: &mut dyn FnMut(&'static str, &[A]),
     ) {
         self.local.clear();
         self.cur = Frame::default();
-        emit::file_facts(self, ir, wanted, sink);
+        emit::file_facts_filtered(self, ir, wanted, filter, sink);
     }
 
     /// Stream every wanted fact one file gives directly to `sink`, recording what it depends on

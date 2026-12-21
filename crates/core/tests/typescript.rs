@@ -106,6 +106,85 @@ fn typescript_semantic_facts_and_tests() {
 }
 
 #[test]
+fn typescript_body_catch_new_function_and_chains() {
+    let files: &[(&str, &str)] = &[(
+        "src/checks.ts",
+        "import crypto from 'crypto';
+export function expectDenied(r: any) {
+    expect(r.ok).toBe(false);
+}
+export function risky(code: string) {
+    const fn = new Function(code);
+    const h = crypto.createHash('md5').update(code).digest('hex');
+    const ci = process.env.CI;
+    try { return fn(h, ci); } catch (e) { /* ignored */ }
+    try { return 1; } catch { /* do not throw */ return 2; }
+    try { return 1; } catch (e) { throw e; }
+}
+test('moved', () => {
+    expect(1).toBe(1);
+});
+test.only('focused', () => {
+    expect(1).toBe(1);
+});
+",
+    )];
+    let facts = link_all(files);
+    assert!(
+        facts
+            .iter()
+            .any(|f| f.starts_with(r#"body("src/checks.test_moved","#)),
+        "TS test should emit body hash"
+    );
+    assert!(
+        facts.contains(r#"skipped("src/checks.test_focused",only)"#),
+        "test.only should emit skipped(..., only)"
+    );
+    assert!(
+        facts.contains(r#"asserts("src/checks.expectDenied",strong,1)"#)
+            && !facts.contains(r#"test("src/checks.expectDenied")"#),
+        "assertion helper should emit asserts with collected=false"
+    );
+    assert!(
+        facts
+            .iter()
+            .any(|f| f.starts_with("dynamic(") && f.ends_with(",eval)")),
+        "new Function() should emit dynamic(..., eval)"
+    );
+    assert!(
+        facts
+            .iter()
+            .any(|f| f.starts_with("call(") && f.contains("createHash")),
+        "chained call crypto.createHash(...).update(...) should emit createHash"
+    );
+    assert!(
+        facts
+            .contains(r#"access("src/checks.risky","CI","env","process",at("src/checks.ts",8,0))"#),
+        "process.env.CI should emit access fact"
+    );
+    assert!(
+        facts.contains(r#"catches("src/checks.risky","Error",at("src/checks.ts",9,0),swallows)"#),
+        "comment-only catch should be swallows"
+    );
+    assert!(
+        facts.contains(r#"catches("src/checks.risky","Error",at("src/checks.ts",10,0),handles)"#),
+        "catch mentioning throw in a comment should be handles"
+    );
+    assert!(
+        facts.contains(r#"catches("src/checks.risky","Error",at("src/checks.ts",11,0),reraises)"#),
+        "catch with throw statement should be reraises"
+    );
+    assert!(
+        facts.contains(r#"within("src/checks","src")"#),
+        "TS within/2 should split on '/'"
+    );
+    assert!(
+        facts.contains(r#"segment("src/checks","src")"#),
+        "TS segment/2 should split on '/'"
+    );
+}
+
+#[test]
 fn typescript_incremental_matches_fresh() {
     let paths = ["src/a.ts", "src/b.ts", "src/c/index.ts"];
     let bodies = [

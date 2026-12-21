@@ -212,8 +212,11 @@ fn explain(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
         rendered.push_str(&rest[..i]);
         if digits.is_empty() {
             rendered.push_str("line ");
+        } else if let Ok(n) = digits.parse::<usize>() {
+            rendered.push_str(&s.rules.place(n));
         } else {
-            rendered.push_str(&s.rules.place(digits.parse().unwrap()));
+            rendered.push_str("line ");
+            rendered.push_str(&digits);
         }
         rest = &rest[i + 5 + digits.len()..];
     }
@@ -299,8 +302,18 @@ pub fn outcome(
 fn needs_base(rules: &Path, rule: &str) -> bool {
     fn lp(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = e.file_name();
+            if name == "fixtures" || name == "baseline.lp" {
+                continue;
+            }
+            let Ok(ft) = e.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
             let p = e.path();
-            if p.is_dir() {
+            if ft.is_dir() {
                 lp(&p, out);
             } else if p.extension().is_some_and(|x| x == "lp") {
                 out.push(p);
@@ -342,27 +355,27 @@ fn verdict(
         .baseline
         .clone()
         .unwrap_or_else(|| dir.join("baseline.lp"));
-    let (known, known_unknown) = match std::fs::read_to_string(&bpath) {
-        Ok(t) => baseline::read_baseline(&t).map_err(Failure::Rules)?,
-        Err(_) => Default::default(),
+    let (known, known_unknown) = if mode == BaselineMode::Ignore {
+        Default::default()
+    } else {
+        match std::fs::read_to_string(&bpath) {
+            Ok(t) => baseline::read_baseline(&t).map_err(Failure::Rules)?,
+            Err(_) => Default::default(),
+        }
     };
     let (new, accepted, fixed) = match mode {
-        BaselineMode::Error => (res.violations.clone(), 0, 0),
-        BaselineMode::Ignore => {
-            let (n, _, f) = baseline::ratchet(&res.violations, &known);
-            (n, 0, f)
-        }
+        BaselineMode::Error | BaselineMode::Ignore => (res.violations.clone(), 0, 0),
         BaselineMode::Warn | BaselineMode::Ratchet => baseline::ratchet(&res.violations, &known),
     };
     res.unknowns = match mode {
-        BaselineMode::Error => res.unknowns.clone(),
+        BaselineMode::Error | BaselineMode::Ignore => res.unknowns.clone(),
         _ => baseline::ratchet(&res.unknowns, &known_unknown).0,
     };
     let (differential, vacuous): (Vec<String>, Vec<String>) = res
         .vacuous()
         .into_iter()
         .partition(|r| a.base.is_none() && needs_base(dir, r));
-    let ratchet_failed = mode == BaselineMode::Ratchet && fixed < 0;
+    let ratchet_failed = mode == BaselineMode::Ratchet && !report::errors(res, &new).is_empty();
     let code = if !vacuous.is_empty() || !res.parse_errors.is_empty() {
         2
     } else if !res.missing_externals.is_empty() {

@@ -126,9 +126,11 @@ impl<'a> Parser<'a> {
             self.i += 1;
         }
         let text = std::str::from_utf8(&self.s[start..self.i]).map_err(|_| "bad number")?;
+        if text.contains(['.', 'e', 'E']) {
+            return Err(format!("external fact number must be an integer: `{text}`"));
+        }
         text.parse::<i64>()
-            .or_else(|_| text.parse::<f64>().map(|f| f as i64))
-            .map_err(|_| format!("invalid number `{text}`"))
+            .map_err(|_| format!("invalid integer `{text}`"))
     }
 
     fn val(&mut self) -> Result<Val, String> {
@@ -203,7 +205,11 @@ pub fn parse_json(text: &str) -> Result<Val, String> {
 
 fn render_arg(v: &Val) -> Result<String, String> {
     match v {
-        Val::Int(n) => Ok(n.to_string()),
+        Val::Int(n) => {
+            i32::try_from(*n)
+                .map_err(|_| format!("external fact integer {n} out of 32-bit range"))?;
+            Ok(n.to_string())
+        }
         Val::Bool(b) => Ok(if *b { "1" } else { "0" }.into()),
         Val::Null => Ok("none".into()),
         Val::Str(s) => {
@@ -255,7 +261,12 @@ pub fn load_jsonl(
             return Err(format!("{label}:{}: expected JSON object", idx + 1));
         };
         if let Some(Val::Str(commit)) = map.get("commit") {
-            if head.is_some_and(|h| !h.starts_with(commit) && !commit.starts_with(h)) {
+            let valid_commit = !commit.is_empty()
+                && commit.len() >= 7
+                && commit.bytes().all(|b| b.is_ascii_hexdigit());
+            let matches = valid_commit
+                && head.is_some_and(|h| h.starts_with(commit) || commit.starts_with(h));
+            if !matches {
                 return Ok((
                     vec![],
                     vec![],

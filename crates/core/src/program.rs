@@ -98,13 +98,13 @@ impl Program {
             }
         }
         if !todo.ts.is_empty() {
-            let irs = grasp_typescript::parse_many(&todo.ts);
+            let irs = grasp_typescript::parse_many_with(&todo.ts, self.want);
             for (((p, _), h), ir) in todo.ts.into_iter().zip(todo.ts_meta).zip(irs) {
                 self.files.insert(p, (h, "\0".into(), Rc::new(ir)));
             }
         }
         if !todo.go.is_empty() {
-            let irs = grasp_go::parse_many(&todo.go);
+            let irs = grasp_go::parse_many_with(&todo.go, self.want);
             for (((p, _, _), (h, key)), ir) in todo.go.into_iter().zip(todo.go_meta).zip(irs) {
                 self.files.insert(p, (h, key, Rc::new(ir)));
             }
@@ -203,9 +203,9 @@ impl Manifests {
                         (p.clone(), m, s.clone())
                     })
                     .collect();
-                grasp_go::parse_many(&items)
+                grasp_go::parse_many_with(&items, want)
             }
-            "typescript" => grasp_typescript::parse_many(batch),
+            "typescript" => grasp_typescript::parse_many_with(batch, want),
             _ => grasp_python::parse_many_with(batch, want),
         }
     }
@@ -242,11 +242,11 @@ pub fn parse_all(files: Vec<(String, Vec<u8>)>, want: Want) -> Vec<Ir> {
         drop(todo.rust);
     }
     if !todo.ts.is_empty() {
-        out.extend(grasp_typescript::parse_many(&todo.ts));
+        out.extend(grasp_typescript::parse_many_with(&todo.ts, want));
         drop(todo.ts);
     }
     if !todo.go.is_empty() {
-        out.extend(grasp_go::parse_many(&todo.go));
+        out.extend(grasp_go::parse_many_with(&todo.go, want));
         drop(todo.go);
     }
     out

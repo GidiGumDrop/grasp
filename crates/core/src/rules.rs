@@ -1,8 +1,9 @@
 //! Load and statically validate .lp rule files before anything is solved.
 
+use crate::rules_patterns::{constant_one as constant, expand_pattern};
 use grasp_engine::read;
 use grasp_engine::syntax::{Ast, Lit, Rule};
-use grasp_link::{SCHEMA, q};
+use grasp_link::SCHEMA;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -78,8 +79,14 @@ fn sources(dir: &Path) -> Result<Vec<(String, String)>, String> {
             let name = e.file_name().to_string_lossy().into_owned();
             let mut parts = rel.to_vec();
             parts.push(name.clone());
+            let Ok(ft) = e.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
             let p = e.path();
-            if p.is_dir() {
+            if ft.is_dir() {
                 walk(&p, &parts, out);
             } else if name.ends_with(".lp") {
                 out.push((parts, p));
@@ -111,15 +118,6 @@ pub fn load(dir: &Path) -> Result<RuleSet, String> {
 }
 
 /// A simple constant as facts render it, else None.
-fn constant(t: &Ast) -> Option<String> {
-    match t {
-        Ast::Str(s) => Some(q(s)),
-        Ast::Int(n) => Some(n.to_string()),
-        Ast::Const(c) => Some(c.clone()),
-        _ => None,
-    }
-}
-
 fn vars(args: &[Ast], out: &mut BTreeSet<String>) {
     for t in args {
         match t {
@@ -403,9 +401,10 @@ fn schema_uses(prog: &mut Program) -> (Uses, Uses) {
         let name = pred.strip_prefix("was ").unwrap_or(pred);
         if arity(name) == Some(args.len()) {
             let into = if old { &mut used_base } else { &mut used };
-            into.entry(name.to_string())
-                .or_default()
-                .insert(args.iter().map(constant).collect());
+            let slot = into.entry(name.to_string()).or_default();
+            for pat in expand_pattern(args) {
+                slot.insert(pat);
+            }
         } else if old {
             prog.errors.push(format!(
                 "{place}: was(...) must wrap a schema fact, got {name}/{}",

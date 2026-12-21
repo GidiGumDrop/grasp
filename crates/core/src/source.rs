@@ -129,6 +129,42 @@ fn walk(root: &Path, exclude: &[String]) -> Vec<(String, std::path::PathBuf)> {
     out
 }
 
+pub fn read_all(root: &Path, exclude: &[String]) -> Vec<(String, Vec<u8>)> {
+    let listed = walk(root, exclude);
+    if listed.len() < 64 {
+        return listed
+            .into_iter()
+            .map(|(p, full)| (p, std::fs::read(full).unwrap_or_default()))
+            .collect();
+    }
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(listed.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done: Vec<Vec<(usize, (String, Vec<u8>))>> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut mine = vec![];
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some((p, full)) = listed.get(i) else {
+                            return mine;
+                        };
+                        mine.push((i, (p.clone(), std::fs::read(full).unwrap_or_default())));
+                    }
+                })
+            })
+            .collect();
+        workers.into_iter().map(|w| w.join().unwrap()).collect()
+    });
+    let mut out: Vec<Option<(String, Vec<u8>)>> = (0..listed.len()).map(|_| None).collect();
+    for (i, item) in done.into_iter().flatten() {
+        out[i] = Some(item);
+    }
+    out.into_iter().map(Option::unwrap).collect()
+}
+
 pub fn from_dir(root: &Path, exclude: &[String]) -> Files {
     walk(root, exclude)
         .into_iter()
@@ -221,7 +257,8 @@ pub fn from_git(root: &Path, rev: &str, exclude: &[String]) -> Result<Files, Str
     let raw = git(root, &["cat-file", "--batch"], Some(&ask))?;
     let mut i = 0;
     for (path, _) in entries {
-        let end = i + raw[i..]
+        let tail = raw.get(i..).ok_or("git cat-file: short output")?;
+        let end = i + tail
             .iter()
             .position(|&b| b == b'\n')
             .ok_or("git cat-file: short output")?;
@@ -231,8 +268,11 @@ pub fn from_git(root: &Path, rev: &str, exclude: &[String]) -> Result<Files, Str
             .nth(2)
             .and_then(|s| s.parse().ok())
             .ok_or("git cat-file: bad header")?;
-        out.insert(path, raw[end + 1..end + 1 + size].to_vec());
-        i = end + 2 + size;
+        let start = end.checked_add(1).ok_or("git cat-file: overflow")?;
+        let stop = start.checked_add(size).ok_or("git cat-file: overflow")?;
+        let slice = raw.get(start..stop).ok_or("git cat-file: short output")?;
+        out.insert(path, slice.to_vec());
+        i = stop.checked_add(1).ok_or("git cat-file: overflow")?;
     }
     Ok(out)
 }

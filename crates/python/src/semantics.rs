@@ -10,10 +10,34 @@ fn text<'a>(n: Node, src: &'a [u8]) -> &'a str {
 }
 
 fn unquote(s: &str) -> Option<&str> {
-    let s = s.strip_prefix(['b', 'r', 'u', 'f']).unwrap_or(s);
-    s.strip_prefix('"')
-        .and_then(|r| r.strip_suffix('"'))
-        .or_else(|| s.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')))
+    let s = s.trim_start_matches(['b', 'B', 'r', 'R', 'u', 'U', 'f', 'F', 't', 'T']);
+    if let Some(inner) = s.strip_prefix('"').and_then(|r| r.strip_suffix('"'))
+        && !inner.contains('"')
+    {
+        return Some(inner);
+    }
+    if let Some(inner) = s.strip_prefix('\'').and_then(|r| r.strip_suffix('\''))
+        && !inner.contains('\'')
+    {
+        return Some(inner);
+    }
+    None
+}
+
+fn has_raise_stmt(n: Node) -> bool {
+    let mut c = n.walk();
+    for k in n.named_children(&mut c) {
+        match k.kind() {
+            "raise_statement" => return true,
+            "comment" | "string" | "function_definition" | "class_definition" | "lambda" => {}
+            _ => {
+                if has_raise_stmt(k) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn http_method(name: &str) -> Option<&'static str> {
@@ -110,7 +134,7 @@ impl Semantics<'_> {
             "function_definition" => self.function(n, &[]),
             "assignment" => self.assignment(n),
             "return_statement" => self.ret_stmt(n),
-            "except_clause" => self.except_clause(n),
+            "except_clause" | "except_group_clause" => self.except_clause(n),
             "call" => self.call(n),
             "import_from_statement" if self.ir.path.ends_with("__init__.py") => {
                 self.reexport(n);
@@ -129,6 +153,7 @@ impl Semantics<'_> {
         for k in n.named_children(&mut c) {
             if k.kind() == "decorator" {
                 decs.push(k);
+                self.walk(k);
             } else if k.kind() == "function_definition" {
                 self.function(k, &decs);
             } else if k.kind() == "class_definition" {
@@ -215,21 +240,23 @@ impl Semantics<'_> {
         );
         if let Some(params) = n.child_by_field_name("parameters") {
             let mut c = params.walk();
-            for (i, p) in params.named_children(&mut c).enumerate() {
+            let mut idx = 0usize;
+            for p in params.named_children(&mut c) {
                 let pname = match p.kind() {
                     "identifier" => text(p, self.src),
                     "typed_parameter" | "default_parameter" | "typed_default_parameter" => p
                         .child_by_field_name("name")
-                        .or_else(|| p.named_child(0))
+                        .or_else(|| grasp_syntax::first_non_comment(p))
                         .map(|x| text(x, self.src))
                         .unwrap_or(""),
                     _ => continue,
                 };
                 if !pname.is_empty() && pname != "self" && pname != "cls" {
-                    let from = format!("param({},{i})", quote(&self.owner));
+                    let from = format!("param({},{idx})", quote(&self.owner));
                     let to = self.local(pname);
                     self.flow(from, to, "copy");
                 }
+                idx += 1;
             }
         }
         if let Some(body) = n.child_by_field_name("body") {
@@ -262,6 +289,12 @@ impl Semantics<'_> {
                     .unwrap_or("");
                 vec![(format!("field(\"any\",{})", quote(name)), "copy")]
             }
+            "assignment" => n
+                .child_by_field_name("right")
+                .map_or_else(Vec::new, |r| self.sources(r)),
+            "keyword_argument" => n
+                .child_by_field_name("value")
+                .map_or_else(Vec::new, |v| self.sources(v)),
             _ => vec![],
         }
     }
@@ -284,6 +317,8 @@ impl Semantics<'_> {
                 for (src, kind) in rhs {
                     self.flow(src, dst.clone(), kind);
                 }
+            } else {
+                self.walk(l);
             }
             self.walk(r);
         }
@@ -305,22 +340,29 @@ impl Semantics<'_> {
         let mut how = "handles";
         for k in n.named_children(&mut c) {
             if k.kind() == "block" {
-                let body = text(k, self.src);
-                if body.contains("raise") {
+                if has_raise_stmt(k) {
                     how = "reraises";
                 } else {
                     let mut bc = k.walk();
-                    let stmts: Vec<Node> = k.named_children(&mut bc).collect();
-                    let empty = stmts.iter().all(|s| {
-                        matches!(s.kind(), "pass_statement" | "expression_statement")
-                            && matches!(text(*s, self.src).trim(), "pass" | "...")
-                    });
+                    let empty = k
+                        .named_children(&mut bc)
+                        .filter(|s| s.kind() != "comment")
+                        .all(|s| {
+                            matches!(s.kind(), "pass_statement" | "expression_statement")
+                                && matches!(text(s, self.src).trim(), "pass" | "...")
+                        });
                     if empty {
                         how = "swallows";
                     }
                 }
                 self.walk(k);
-            } else if k.kind() != "as_pattern" {
+            } else if k.kind() == "comment" {
+                continue;
+            } else if k.kind() == "as_pattern" {
+                if let Some(t) = grasp_syntax::first_non_comment(k) {
+                    exc = Expr::Name(text(t, self.src).to_string());
+                }
+            } else {
                 exc = Expr::Name(text(k, self.src).to_string());
             }
         }
@@ -362,6 +404,7 @@ impl Semantics<'_> {
                     .requests
                     .push((line, site, method.into(), canonical_path(raw)));
             }
+            self.walk(f);
         }
         if let Some(args) = n.child_by_field_name("arguments") {
             let mut c = args.walk();

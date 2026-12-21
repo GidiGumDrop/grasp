@@ -27,8 +27,8 @@ impl<'a> P<'a> {
                 self.i += 1;
             }
             if self.s[self.i..].starts_with(b"%*") {
-                match self.s[self.i..].windows(2).position(|w| w == b"*%") {
-                    Some(n) => self.i += n + 2,
+                match self.s[self.i + 2..].windows(2).position(|w| w == b"*%") {
+                    Some(n) => self.i += n + 4,
                     None => return self.err("unterminated comment"),
                 }
             } else if self.s.get(self.i) == Some(&b'%') {
@@ -422,6 +422,8 @@ pub fn fact(text: &str, terms: &mut Terms, args: &mut Vec<Id>) -> Res<String> {
     }
     if base && p.s.get(p.i) == Some(&b')') {
         p.i += 1;
+    } else if base {
+        return Err(format!("not a ground fact: {text}"));
     }
     if p.i != p.s.len() || name.is_empty() {
         return Err(format!("not a ground fact: {text}"));

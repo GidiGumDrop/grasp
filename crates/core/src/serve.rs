@@ -195,8 +195,17 @@ fn start(root: &Path, rules: &Path) {
 fn rules_stamp(dir: &Path) -> Vec<(PathBuf, Option<SystemTime>, u64)> {
     fn walk(d: &Path, out: &mut Vec<(PathBuf, Option<SystemTime>, u64)>) {
         for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            if e.file_name() == "fixtures" {
+                continue;
+            }
+            let Ok(ft) = e.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
             let p = e.path();
-            if p.is_dir() {
+            if ft.is_dir() {
                 walk(&p, out);
             } else if p.extension().is_some_and(|x| x == "lp") {
                 let m = e.metadata().ok();
@@ -356,6 +365,7 @@ fn watchdog(sock: PathBuf, me: String, start: Instant, last: Arc<AtomicU64>) {
 /// Answers one request. False when the client was built differently: then this server is out
 /// of date and stops.
 fn answer(conn: &mut UnixStream, server: &mut Server, me: &str) -> bool {
+    let _ = conn.set_read_timeout(Some(Duration::from_secs(30)));
     let mut raw = vec![];
     if conn.read_to_end(&mut raw).is_err() {
         return true;

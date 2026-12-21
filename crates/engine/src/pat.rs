@@ -193,6 +193,14 @@ pub fn arith(op: Arith, a: i64, b: i64) -> Option<i64> {
         Arith::Mod if b == 0 => return None,
         Arith::Mod => a.wrapping_rem(b),
         Arith::Pow if b < 0 && a == 0 => return None,
+        Arith::Pow if b < 0 && a == 1 => 1,
+        Arith::Pow if b < 0 && a == -1 => {
+            if b.rem_euclid(2) == 0 {
+                1
+            } else {
+                -1
+            }
+        }
         Arith::Pow if b < 0 => 0,
         Arith::Pow => a.wrapping_pow(b as u32),
     };

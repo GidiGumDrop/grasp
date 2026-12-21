@@ -267,11 +267,7 @@ impl Session {
         engine: &mut Engine,
     ) -> Result<(Vec<String>, f64, f64), String> {
         let t = Instant::now();
-        let stamps = source::stamps(root, exclude);
-        let files: Vec<(String, Vec<u8>)> = stamps
-            .keys()
-            .map(|p| (p.clone(), source::read(root, p)))
-            .collect();
+        let files = source::read_all(root, exclude);
         if files.len() >= 256 {
             return facts::stage_streamed(files, head_want, now, false, engine);
         }

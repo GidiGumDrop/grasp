@@ -7,17 +7,43 @@ use tree_sitter::Node;
 
 /// Quote a string for use inside pre-rendered ASP node terms (`local("f","x")`).
 pub fn quote(s: &str) -> String {
-    let mut out = String::from('"');
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
     for c in s.chars() {
         match c {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
             '\n' => out.push_str("\\n"),
+            c if c.is_control() => out.push_str(&format!("<U+{:04X}>", c as u32)),
             c => out.push(c),
         }
     }
     out.push('"');
     out
+}
+
+/// First 8 bytes of a digest rendered as 16 lowercase hex chars (one allocation).
+pub fn hex8(digest: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut buf = [0u8; 16];
+    for (i, &b) in digest.iter().take(8).enumerate() {
+        buf[i * 2] = HEX[(b >> 4) as usize];
+        buf[i * 2 + 1] = HEX[(b & 0x0f) as usize];
+    }
+    String::from_utf8(buf.to_vec()).expect("hex is ASCII")
+}
+
+/// First named child of `n` that is not a comment.
+pub fn first_non_comment(n: Node) -> Option<Node> {
+    nth_non_comment(n, 0)
+}
+
+/// `idx`-th named child of `n` skipping comment nodes.
+pub fn nth_non_comment(n: Node, idx: usize) -> Option<Node> {
+    let mut c = n.walk();
+    n.named_children(&mut c)
+        .filter(|k| k.kind() != "comment")
+        .nth(idx)
 }
 
 /// Ensure a scope entry exists in `ir.scopes`.
@@ -58,7 +84,7 @@ pub fn record_discarded(
     n: Node,
     call_kind: &str,
 ) {
-    if let Some(inner) = n.named_child(0)
+    if let Some(inner) = first_non_comment(n)
         && inner.kind() == call_kind
     {
         let s = site(sites, inner);

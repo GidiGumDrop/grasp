@@ -74,7 +74,8 @@ impl<'a> Parser<'a> {
         let params = self.params(n, &sym, &outer, in_class, &deco);
         self.type_params(&n.type_params, &sym);
         if let Some(r) = &n.returns {
-            self.within_expr(r, &sym, "header", None);
+            let r = self.unquote(r);
+            self.within_expr(&r, &sym, "header", None);
         }
         if self.want.has(ir::Want::LINK) || self.want.has(ir::Want::PARAMS) {
             let prop = deco

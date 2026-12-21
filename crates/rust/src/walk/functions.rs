@@ -162,7 +162,7 @@ impl Walk {
         let mut todo = vec![p];
         while let Some(n) = todo.pop() {
             match n.kind() {
-                "identifier" => {
+                "identifier" | "shorthand_field_identifier" => {
                     let t = self.text(n);
                     // `None` or `Red` in a pattern is a variant, not a new name.
                     if t.chars()

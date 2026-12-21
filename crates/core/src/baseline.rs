@@ -42,7 +42,7 @@ pub fn read_baseline(text: &str) -> Result<(Counter, Counter), String> {
         };
         match r.head.args.as_slice() {
             [Ast::Str(a), Ast::Str(b), Ast::Str(c), Ast::Int(n)] if r.body.is_empty() => {
-                into.insert((a.clone(), b.clone(), c.clone()), *n);
+                *into.entry((a.clone(), b.clone(), c.clone())).or_insert(0) += *n;
             }
             _ => return Err(bad()),
         }

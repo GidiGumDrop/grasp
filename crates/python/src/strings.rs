@@ -22,8 +22,7 @@ impl Prefix {
                 'b' => p.bytes = true,
                 'f' => p.f = true,
                 't' => p.t = true,
-                'u' if start.len() - start.trim_start_matches(['u', 'U']).len()
-                    == start.len() - 1 => {}
+                'u' if start.trim_end_matches(['"', '\'']).len() == 1 => {}
                 _ => return Err(format!("unsupported string prefix `{start}`")),
             }
         }

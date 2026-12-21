@@ -133,11 +133,11 @@ impl Terms {
         {
             return self.intern_at(p, l, s);
         }
-        if let Some(id) = self.find(&t) {
+        let h = hash(&t);
+        if let Some(&id) = self.table.find(h, |&i| self.list[i as usize] == t) {
             return id;
         }
         let id = Id::try_from(self.list.len()).expect("too many terms");
-        let h = hash(&t);
         self.list.push(t);
         let list = &self.list;
         self.table

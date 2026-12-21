@@ -13,6 +13,55 @@ fn unquote(s: &str) -> Option<&str> {
     s.strip_prefix('"').and_then(|r| r.strip_suffix('"'))
 }
 
+fn is_err_pattern(p: Node, src: &[u8]) -> bool {
+    match p.kind() {
+        "tuple_struct_pattern" => p.child_by_field_name("type").is_some_and(|t| {
+            let s = text(t, src);
+            s == "Err" || s.ends_with("::Err")
+        }),
+        _ => false,
+    }
+}
+
+fn err_arm_how(v: Node, src: &[u8]) -> &'static str {
+    let is_empty_block = v.kind() == "block" && {
+        let mut c = v.walk();
+        !v.named_children(&mut c)
+            .any(|k| !matches!(k.kind(), "line_comment" | "block_comment"))
+    };
+    if is_empty_block || v.kind() == "unit_expression" {
+        "swallows"
+    } else if has_err_reraise(v, src) {
+        "reraises"
+    } else {
+        "handles"
+    }
+}
+
+fn has_err_reraise(n: Node, src: &[u8]) -> bool {
+    if n.kind() == "return_expression" && text(n, src).contains("Err") {
+        return true;
+    }
+    if n.kind() == "macro_invocation"
+        && n.child_by_field_name("macro")
+            .is_some_and(|m| text(m, src) == "panic")
+    {
+        return true;
+    }
+    if matches!(
+        n.kind(),
+        "line_comment"
+            | "block_comment"
+            | "string_literal"
+            | "raw_string_literal"
+            | "closure_expression"
+    ) {
+        return false;
+    }
+    let mut c = n.walk();
+    n.named_children(&mut c).any(|k| has_err_reraise(k, src))
+}
+
 use grasp_syntax::{for_each_child, quote};
 
 fn attr_name(a: Node, src: &[u8]) -> String {
@@ -63,6 +112,18 @@ impl Semantics<'_> {
         match n.kind() {
             "source_file" | "declaration_list" => self.items(n),
             "mod_item" => self.mod_item(n),
+            "trait_item" => {
+                if let Some(nm) = n.child_by_field_name("name") {
+                    let prev = std::mem::replace(
+                        &mut self.owner,
+                        format!("{}.{}", self.module, text(nm, self.src)),
+                    );
+                    if let Some(body) = n.child_by_field_name("body") {
+                        self.items(body);
+                    }
+                    self.owner = prev;
+                }
+            }
             "struct_item" => self.struct_item(n, &[]),
             "function_item" => self.function(n, &[]),
             "impl_item" => self.impl_item(n, &[]),
@@ -209,9 +270,10 @@ impl Semantics<'_> {
         if names.iter().any(|a| a == "pyfunction" || a == "pymodule") {
             self.ir.bindings.push((name.clone(), sym.clone(), "ffi"));
         }
-        if text(n, self.src).trim_start().starts_with("unsafe ")
-            || text(n, self.src).contains(" unsafe fn ")
-        {
+        let is_unsafe = n
+            .children(&mut n.walk())
+            .any(|k| k.kind() == "function_modifiers" && text(k, self.src).contains("unsafe"));
+        if is_unsafe {
             self.ir.dynamic.push((self.line(n), 0, "unsafe"));
         }
         let prev = std::mem::replace(&mut self.owner, sym);
@@ -249,22 +311,13 @@ impl Semantics<'_> {
     }
 
     fn match_arm(&mut self, n: Node) {
-        let pat = n
+        let is_err = n
             .child_by_field_name("pattern")
-            .map(|p| text(p, self.src))
-            .unwrap_or("");
-        if pat.contains("Err(") {
-            let body = n
+            .is_some_and(|p| is_err_pattern(p, self.src));
+        if is_err {
+            let how = n
                 .child_by_field_name("value")
-                .map(|v| text(v, self.src).trim())
-                .unwrap_or("");
-            let how = if body.contains("return Err") || body.contains("panic!") {
-                "reraises"
-            } else if body == "{}" || body == "()" {
-                "swallows"
-            } else {
-                "handles"
-            };
+                .map_or("handles", |v| err_arm_how(v, self.src));
             self.ir.catches.push(Catch {
                 owner: self.owner.clone(),
                 line: self.line(n),
@@ -299,7 +352,7 @@ impl Semantics<'_> {
                     "copy",
                 )]
             }
-            "binary_expression" | "macro_invocation" => {
+            "binary_expression" => {
                 let mut out = vec![];
                 let mut c = n.walk();
                 for k in n.named_children(&mut c) {
@@ -308,6 +361,20 @@ impl Semantics<'_> {
                     }
                 }
                 out
+            }
+            "macro_invocation" => {
+                if let Some(tt) = n.child_by_field_name("token_tree") {
+                    let mut out = vec![];
+                    let mut c = tt.walk();
+                    for k in tt.named_children(&mut c) {
+                        for (src, _) in self.sources(k) {
+                            out.push((src, "derived"));
+                        }
+                    }
+                    out
+                } else {
+                    vec![]
+                }
             }
             _ => vec![],
         }
@@ -327,6 +394,9 @@ impl Semantics<'_> {
             }
             self.walk(v);
         }
+        if let Some(alt) = n.child_by_field_name("alternative") {
+            self.walk(alt);
+        }
     }
 
     fn ret_expr(&mut self, n: Node) {
@@ -336,6 +406,9 @@ impl Semantics<'_> {
                 self.flow(src, to.clone(), kind);
             }
             self.walk(v);
+        }
+        if let Some(alt) = n.child_by_field_name("alternative") {
+            self.walk(alt);
         }
     }
 
@@ -384,6 +457,7 @@ impl Semantics<'_> {
                     .requests
                     .push((line, site, method.into(), canonical_path(raw)));
             }
+            self.walk(f);
         }
         if let Some(args) = n.child_by_field_name("arguments") {
             let mut c = args.walk();

@@ -2,7 +2,7 @@
 
 mod walk;
 
-use grasp_ir::Ir;
+use grasp_ir::{Ir, Want};
 use tree_sitter::{Node, Parser};
 
 thread_local! {
@@ -54,6 +54,10 @@ fn tree(path: &str, source: &[u8]) -> Result<tree_sitter::Tree, String> {
 }
 
 pub fn parse(path: &str, source: &[u8]) -> Ir {
+    parse_with(path, source, Want::ALL)
+}
+
+pub fn parse_with(path: &str, source: &[u8], want: Want) -> Ir {
     let module = module_name(path);
     let fail = |e: String| Ir {
         path: path.into(),
@@ -62,9 +66,9 @@ pub fn parse(path: &str, source: &[u8]) -> Ir {
         lang: "typescript",
         ..Default::default()
     };
-    if std::str::from_utf8(source).is_err() {
+    let Ok(text) = std::str::from_utf8(source) else {
         return fail("SyntaxError: the file is not UTF-8".into());
-    }
+    };
     let t = match tree(path, source) {
         Ok(t) => t,
         Err(e) => return fail(e),
@@ -75,14 +79,18 @@ pub fn parse(path: &str, source: &[u8]) -> Ir {
             grasp_syntax::first_error(t.root_node())
         ));
     }
-    let mut ir = grasp_syntax::deep(|| walk::Walk::run(path, &module, source, t.root_node()));
+    let mut ir = grasp_syntax::deep(|| walk::Walk::run(path, &module, text, t.root_node(), want));
     let newlines = source.iter().filter(|&&c| c == b'\n').count();
     ir.lines = (newlines + usize::from(!source.is_empty() && !source.ends_with(b"\n"))) as u32;
     ir
 }
 
 pub fn parse_many(files: &[(String, Vec<u8>)]) -> Vec<Ir> {
-    grasp_syntax::par_map(files, |(p, s)| parse(p, s))
+    parse_many_with(files, Want::ALL)
+}
+
+pub fn parse_many_with(files: &[(String, Vec<u8>)], want: Want) -> Vec<Ir> {
+    grasp_syntax::par_map(files, |(p, s)| parse_with(p, s, want))
 }
 
 pub fn definition(source: &[u8], path: &str, line: usize) -> Option<(usize, usize)> {
@@ -102,7 +110,7 @@ pub fn definition(source: &[u8], path: &str, line: usize) -> Option<(usize, usiz
         if item && n.start_position().row + 1 == line {
             return Some((line, n.end_position().row + 1));
         }
-        if n.start_position().row < line {
+        if n.start_position().row < line && n.end_position().row + 1 >= line {
             let kids: Vec<Node> = n.children(&mut c).collect();
             todo.extend(kids.into_iter().rev());
         }

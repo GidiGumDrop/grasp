@@ -104,14 +104,17 @@ fn decode_occurrence(buf: &[u8], path: &str) -> Result<Occurrence, String> {
                     i: 0,
                 };
                 if packed.i < packed.b.len() && !have_line {
-                    line = (packed.varint()? as u32).saturating_add(1);
+                    let raw = packed.varint()?;
+                    let v = u32::try_from(raw).map_err(|_| "scip line overflow")?;
+                    line = v.checked_add(1).ok_or("scip line overflow")?;
                     have_line = true;
                 }
             }
             (1, 0) => {
-                let v = w.varint()?;
+                let raw = w.varint()?;
                 if !have_line {
-                    line = (v as u32).saturating_add(1);
+                    let v = u32::try_from(raw).map_err(|_| "scip line overflow")?;
+                    line = v.checked_add(1).ok_or("scip line overflow")?;
                     have_line = true;
                 }
             }
@@ -208,6 +211,7 @@ fn escape(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
             c => out.push(c),
         }
     }

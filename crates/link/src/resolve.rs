@@ -83,24 +83,30 @@ impl Linker {
     }
 
     pub(crate) fn canon_now(&mut self, dotted: Id) -> Res {
-        let text = self.name(dotted);
-        let parts: Vec<&str> = text.split('.').collect();
-        for i in (1..=parts.len()).rev() {
-            let m = self.sym(&parts[..i].join("."));
-            if !self.is_module(m) {
-                continue;
+        let text: String = self.name(dotted).to_string();
+        let mut end = text.len();
+        loop {
+            let prefix = &text[..end];
+            if let Some(&m) = self.strings.ids.get(prefix)
+                && self.is_module(m)
+            {
+                let rest = &text[end..];
+                if rest.is_empty() {
+                    return Res::of(m, Kind::Mod);
+                }
+                let mut parts = rest.trim_start_matches('.').split('.');
+                let first = self.sym(parts.next().unwrap_or(""));
+                let mut r = self.module_attr(m, first);
+                for a in parts {
+                    let a = self.sym(a);
+                    r = self.attr(&r, a);
+                }
+                return r;
             }
-            let rest = &parts[i..];
-            if rest.is_empty() {
-                return Res::of(m, Kind::Mod);
-            }
-            let first = self.sym(rest[0]);
-            let mut r = self.module_attr(m, first);
-            for a in &rest[1..] {
-                let a = self.sym(a);
-                r = self.attr(&r, a);
-            }
-            return r;
+            let Some(pos) = prefix.rfind('.') else {
+                break;
+            };
+            end = pos;
         }
         let kind = if self.index.pkgs.contains(&dotted) {
             Kind::Mod
@@ -115,12 +121,22 @@ impl Linker {
             .res()
     }
 
+    fn dotted_existing(&self, a: Id, b: Id) -> Option<Id> {
+        let mut s =
+            String::with_capacity(self.strings.name(a).len() + 1 + self.strings.name(b).len());
+        s.push_str(self.strings.name(a));
+        s.push('.');
+        s.push_str(self.strings.name(b));
+        self.strings.ids.get(s.as_str()).copied()
+    }
+
     fn dotted(&mut self, a: Id, b: Id) -> Id {
         let s = format!("{}.{}", self.strings.name(a), self.strings.name(b));
         self.sym(&s)
     }
 
     pub(crate) fn module_attr_now(&mut self, m: Id, name: Id) -> Res {
+        let mut ext_fallback: Option<Id> = None;
         if self.is_module(m) {
             if self.bound(m, name).is_some() {
                 return self.bindings(m, name);
@@ -133,19 +149,22 @@ impl Linker {
                         if r.found() {
                             return r;
                         }
-                    } else {
-                        let d = self.dotted(star, name);
-                        return self.canon(d);
+                    } else if ext_fallback.is_none() {
+                        ext_fallback = Some(star);
                     }
                 }
             }
         }
-        let sub = self.dotted(m, name);
-        if self.is_module(sub) || self.index.pkgs.contains(&sub) {
-            self.canon(sub)
-        } else {
-            Res::nothing()
+        if let Some(sub) = self.dotted_existing(m, name)
+            && (self.is_module(sub) || self.index.pkgs.contains(&sub))
+        {
+            return self.canon(sub);
         }
+        if let Some(star) = ext_fallback {
+            let d = self.dotted(star, name);
+            return self.canon(d);
+        }
+        Res::nothing()
     }
 
     pub(crate) fn lookup(&mut self, name: Id, scope: Id) -> Res {

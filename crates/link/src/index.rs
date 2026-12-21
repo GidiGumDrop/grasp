@@ -244,6 +244,7 @@ impl Index {
         for (k, f) in funcs {
             self.funcs.insert(strings.get(&k), Rc::new(f));
         }
+        let mut cleared: FxHashSet<Id> = FxHashSet::default();
         let bases = if wanted.contains("base") {
             ir.bases.clone()
         } else {
@@ -252,7 +253,7 @@ impl Index {
         for (k, b) in bases {
             let id = strings.get(&k);
             let list = self.bases.entry(id).or_default();
-            if !merge {
+            if !merge && cleared.insert(id) {
                 list.clear();
             }
             list.push(Rc::new(b));
@@ -265,7 +266,7 @@ impl Index {
         for (ty, scope, trait_) in impls {
             let id = strings.get(&ty);
             let list = self.bases.entry(id).or_default();
-            if !merge {
+            if !merge && cleared.insert(id) {
                 list.clear();
             }
             list.push(Rc::new((scope, vec![trait_])));

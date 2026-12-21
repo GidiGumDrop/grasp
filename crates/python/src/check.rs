@@ -77,7 +77,11 @@ pub fn source(tree: &Tree, src: &[u8]) -> Result<(), String> {
             // `{**rest}` comes once, and last.
             "dict_pattern" => {
                 let mut c = n.walk();
-                let kinds: Vec<&str> = n.named_children(&mut c).map(|k| k.kind()).collect();
+                let kinds: Vec<&str> = n
+                    .named_children(&mut c)
+                    .map(|k| k.kind())
+                    .filter(|k| !matches!(*k, "comment" | "line_continuation"))
+                    .collect();
                 let splats = kinds.iter().filter(|k| **k == "splat_pattern").count();
                 if splats > 1 || (splats == 1 && kinds.last() != Some(&"splat_pattern")) {
                     return Err(format!(

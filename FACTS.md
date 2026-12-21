@@ -13,7 +13,7 @@ belongs to its type, whichever file the `impl` is in.
 | `module(M, Path, Lang)` | a source file of module M, in language Lang (`python`, `rust`, `typescript`, `go`) |
 | `lines(M, N)` | M has N lines |
 | `within(M, Pkg)` | M is Pkg or inside it |
-| `segment(M, S)` | S is one dotted component of M |
+| `segment(M, S)` | S is one component of M (`.` for Python/Rust, `/` for TypeScript/Go) |
 | `parse_error(Path)` | file could not be read (also fails the run) |
 | `def(S, Kind, M, At)` | `class`, `function`, `method`, `variable`; Rust adds `struct`, `enum`, `union`, `interface` (a trait), `type`, `constant`, `field`, `variant`, `macro`. M is the module the definition is written in |
 | `implements(T, I)` | type T implements trait I (Rust `impl I for T`) |

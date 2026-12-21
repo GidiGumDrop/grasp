@@ -287,7 +287,9 @@ impl Walk {
                 (c.kind() == "binary_expression"
                     && c.child_by_field_name("operator")
                         .is_some_and(|o| matches!(self.text(o), "==" | "!=")))
-                    || (c.kind() == "macro_invocation" && self.text(*c).starts_with("matches"))
+                    || (c.kind() == "macro_invocation"
+                        && c.child_by_field_name("macro")
+                            .is_some_and(|m| self.text(m) == "matches"))
             })),
             _ => None,
         };

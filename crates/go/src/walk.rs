@@ -2,9 +2,9 @@
 
 use grasp_ir::{
     ArgKey, Binding, Body, Call, Catch, Def, Expr, Flow, Func, Import, Ir, Param, Raise, ScopeKind,
-    Test, canonical_path, is_generated,
+    Test, Want, canonical_path, is_generated,
 };
-use grasp_syntax::{for_each_child, quote};
+use grasp_syntax::{first_non_comment, for_each_child, hex8, quote};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use tree_sitter::Node;
@@ -19,15 +19,44 @@ fn unquote(s: &str) -> &str {
 }
 
 fn go_vis(name: &str) -> &'static str {
-    if name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+    if name.chars().next().is_some_and(char::is_uppercase) {
         "public"
     } else {
         "package"
     }
 }
 
+fn parse_int(raw: &str) -> Option<i128> {
+    let s = raw.replace('_', "");
+    if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        i128::from_str_radix(h, 16).ok()
+    } else if let Some(b) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B")) {
+        i128::from_str_radix(b, 2).ok()
+    } else if let Some(o) = s.strip_prefix("0o").or_else(|| s.strip_prefix("0O")) {
+        i128::from_str_radix(o, 8).ok()
+    } else {
+        s.parse::<i128>().ok()
+    }
+}
+
+fn recv_type_name(mut n: Node, src: &str) -> Option<String> {
+    loop {
+        match n.kind() {
+            "pointer_type" => {
+                n = first_non_comment(n)?;
+            }
+            "generic_type" => {
+                n = n.child_by_field_name("type")?;
+            }
+            "type_identifier" | "qualified_type" => return Some(src[n.byte_range()].to_string()),
+            _ => return first_non_comment(n).and_then(|k| recv_type_name(k, src)),
+        }
+    }
+}
+
 pub(crate) struct Walk<'a> {
-    src: &'a [u8],
+    src: &'a str,
+    want: Want,
     ir: Ir,
     module: String,
     scope: String,
@@ -38,14 +67,15 @@ pub(crate) struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    pub fn run(path: &str, module: &str, src: &'a [u8], root: Node) -> Ir {
+    pub fn run(path: &str, module: &str, src: &'a str, root: Node, want: Want) -> Ir {
         let mut w = Walk {
             src,
+            want,
             ir: Ir {
                 path: path.into(),
                 module: module.into(),
                 lang: "go",
-                generated: is_generated(src),
+                generated: want.has(Want::GENERATED) && is_generated(src.as_bytes()),
                 ..Default::default()
             },
             module: module.into(),
@@ -61,7 +91,7 @@ impl<'a> Walk<'a> {
     }
 
     fn text(&self, n: Node) -> &str {
-        n.utf8_text(self.src).unwrap_or("")
+        &self.src[n.byte_range()]
     }
 
     fn line(&self, n: Node) -> u32 {
@@ -97,10 +127,7 @@ impl<'a> Walk<'a> {
             "interpreted_string_literal" | "raw_string_literal" => {
                 Expr::Str(grasp_ir::PyStr::from_utf8(unquote(self.text(n))))
             }
-            "int_literal" => self
-                .text(n)
-                .parse::<i128>()
-                .map_or(Expr::Unknown, Expr::Int),
+            "int_literal" => parse_int(self.text(n)).map_or(Expr::Unknown, Expr::Int),
             _ => Expr::Unknown,
         }
     }
@@ -116,7 +143,7 @@ impl<'a> Walk<'a> {
     fn node(&mut self, n: Node) {
         match n.kind() {
             "import_spec" => self.import_spec(n),
-            "type_spec" => self.type_spec(n),
+            "type_spec" | "type_alias" => self.type_spec(n),
             "function_declaration" => self.func_decl(n, None),
             "method_declaration" => self.method_decl(n),
             "const_spec" => self.val_spec(n, "constant"),
@@ -182,50 +209,59 @@ impl<'a> Walk<'a> {
 
     fn struct_fields(&mut self, st: Node, sym: &str) {
         grasp_syntax::new_scope(&mut self.ir, sym, ScopeKind::Class, Some(&self.module));
-        let mut stack = vec![st];
         let mut c = st.walk();
-        while let Some(x) = stack.pop() {
-            if x.kind() == "field_declaration"
-                && let (Some(fnm), Some(ft)) =
-                    (x.child_by_field_name("name"), x.child_by_field_name("type"))
-            {
-                let fname = self.text(fnm).to_string();
-                self.def(x, &format!("{sym}.{fname}"), &fname, "field", sym);
-                self.ir.field_types.push((
-                    sym.to_string(),
-                    fname,
-                    Expr::Name(self.text(ft).trim().to_string()),
-                    self.module.clone(),
-                ));
+        for list in st.named_children(&mut c) {
+            if list.kind() != "field_declaration_list" {
+                continue;
             }
-            for k in x.named_children(&mut c) {
-                stack.push(k);
+            let mut lc = list.walk();
+            for x in list.named_children(&mut lc) {
+                if x.kind() != "field_declaration" {
+                    continue;
+                }
+                let Some(ft) = x.child_by_field_name("type") else {
+                    continue;
+                };
+                let ft_expr = Expr::Name(self.text(ft).trim().to_string());
+                let mut fc = x.walk();
+                for fnm in x.children_by_field_name("name", &mut fc) {
+                    let fname = self.text(fnm).to_string();
+                    self.def(x, &format!("{sym}.{fname}"), &fname, "field", sym);
+                    self.ir.field_types.push((
+                        sym.to_string(),
+                        fname,
+                        ft_expr.clone(),
+                        self.module.clone(),
+                    ));
+                }
             }
         }
     }
 
     fn val_spec(&mut self, n: Node, kind: &'static str) {
-        if self.scope != self.module {
-            return;
+        if self.scope == self.module {
+            let mut c = n.walk();
+            let names: Vec<String> = n
+                .children_by_field_name("name", &mut c)
+                .map(|nm| self.text(nm).to_string())
+                .collect();
+            for name in names {
+                let sym = format!("{}.{name}", self.module);
+                self.def(n, &sym, &name, kind, &self.module.clone());
+                grasp_syntax::bind(&mut self.ir, &self.module, &name, Binding::Def(sym));
+            }
         }
-        if let Some(nm) = n.child_by_field_name("name") {
-            let name = self.text(nm).to_string();
-            let sym = format!("{}.{name}", self.module);
-            self.def(n, &sym, &name, kind, &self.module.clone());
-            grasp_syntax::bind(&mut self.ir, &self.module, &name, Binding::Def(sym));
+        if let Some(val) = n.child_by_field_name("value") {
+            self.visit(val);
         }
     }
 
     fn method_decl(&mut self, n: Node) {
-        let recv = n.child_by_field_name("receiver").and_then(|r| {
-            let t = self.text(r);
-            t.split_whitespace().last().map(|s| {
-                s.trim_start_matches('(')
-                    .trim_end_matches(')')
-                    .trim_start_matches('*')
-                    .to_string()
-            })
-        });
+        let recv = n
+            .child_by_field_name("receiver")
+            .and_then(first_non_comment)
+            .and_then(|p| p.child_by_field_name("type"))
+            .and_then(|t| recv_type_name(t, self.src));
         self.func_decl(n, recv.as_deref());
     }
 
@@ -233,28 +269,35 @@ impl<'a> Walk<'a> {
         let mut params = vec![];
         if let Some(ps) = n.child_by_field_name("parameters") {
             let mut c = ps.walk();
-            for (i, p) in ps.named_children(&mut c).enumerate() {
-                let pname = p
-                    .child_by_field_name("name")
-                    .map(|x| self.text(x).to_string())
-                    .unwrap_or_default();
-                if pname.is_empty() {
+            let mut idx = 0usize;
+            for p in ps.named_children(&mut c) {
+                if p.kind() == "comment" {
                     continue;
                 }
                 let ann = p
                     .child_by_field_name("type")
                     .map(|t| Expr::Name(self.text(t).to_string()));
-                params.push(Param {
-                    name: pname.clone(),
-                    ann,
-                    role: None,
-                    has_default: false,
-                });
-                self.ir.flows.push(Flow {
-                    from: format!("param({},{i})", quote(sym)),
-                    to: format!("local({},{})", quote(sym), quote(&pname)),
-                    kind: "copy",
-                });
+                let mut nc = p.walk();
+                let pnames: Vec<String> = p
+                    .children_by_field_name("name", &mut nc)
+                    .map(|x| self.text(x).to_string())
+                    .collect();
+                for pname in pnames {
+                    params.push(Param {
+                        name: pname.clone(),
+                        ann: ann.clone(),
+                        role: None,
+                        has_default: false,
+                    });
+                    if self.want.has(Want::FLOW) {
+                        self.ir.flows.push(Flow {
+                            from: format!("param({},{idx})", quote(sym)),
+                            to: format!("local({},{})", quote(sym), quote(&pname)),
+                            kind: "copy",
+                        });
+                    }
+                    idx += 1;
+                }
             }
         }
         params
@@ -289,11 +332,15 @@ impl<'a> Walk<'a> {
                 prop: false,
             },
         );
-        self.func_body(n, &sym, &nm);
+        self.func_body(n, &sym, &nm, recv.is_none());
     }
 
-    fn func_body(&mut self, n: Node, sym: &str, nm: &str) {
-        let is_test = self.ir.path.ends_with("_test.go") && nm.starts_with("Test");
+    fn func_body(&mut self, n: Node, sym: &str, nm: &str, no_recv: bool) {
+        let is_test = no_recv
+            && self.ir.path.ends_with("_test.go")
+            && nm.strip_prefix("Test").is_some_and(|rest| {
+                rest.is_empty() || rest.chars().next().is_some_and(|c| !c.is_lowercase())
+            });
         let prev = (
             std::mem::replace(&mut self.scope, sym.to_string()),
             std::mem::replace(&mut self.owner, sym.to_string()),
@@ -301,28 +348,45 @@ impl<'a> Walk<'a> {
             std::mem::take(&mut self.skipped),
         );
         if let Some(body) = n.child_by_field_name("body") {
-            let digest = Sha256::digest(self.text(body).as_bytes());
-            let hash = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
-            let size = self.text(body).lines().count() as u32;
-            self.ir.bodies.push(Body {
-                sym: sym.to_string(),
-                hash,
-                size,
-            });
-            self.visit(body);
+            let text = &self.src[body.byte_range()];
+            if self.want.has(Want::BODIES) {
+                let digest = Sha256::digest(text.as_bytes());
+                let hash = hex8(&digest);
+                let size = text.lines().count() as u32;
+                self.ir.bodies.push(Body {
+                    sym: sym.to_string(),
+                    hash,
+                    size,
+                });
+            }
+            let body_want = Want::CALLS
+                | Want::ARGS
+                | Want::RAISES
+                | Want::CATCHES
+                | Want::PROPAGATES
+                | Want::DYNAMIC
+                | Want::DISCARDED
+                | Want::FLOW
+                | Want::ROUTES
+                | Want::REQUESTS
+                | Want::TESTS
+                | Want::SKIPPED;
+            if self.want.0 & body_want != 0 {
+                self.visit(body);
+            }
         }
         let (asserts, skipped) = (self.asserts, self.skipped);
         (self.scope, self.owner, self.asserts, self.skipped) = prev;
-        if is_test {
+        if is_test && self.want.has(Want::TESTS) {
             self.ir.tests.push(Test {
                 sym: sym.to_string(),
                 collected: true,
                 strong: asserts.0,
                 weak: asserts.1,
             });
-            if skipped {
-                self.ir.skipped.push((sym.to_string(), "skip"));
-            }
+        }
+        if is_test && skipped && self.want.has(Want::SKIPPED) {
+            self.ir.skipped.push((sym.to_string(), "skip"));
         }
     }
 }

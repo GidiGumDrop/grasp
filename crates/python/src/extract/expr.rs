@@ -42,7 +42,18 @@ impl<'a> Parser<'a> {
                 self.expr(v);
             }
             E::Lambda(args, body) => {
-                for p in args.posonly.iter().chain(&args.args).chain(&args.kwonly) {
+                args.defaults
+                    .iter()
+                    .chain(args.kw_defaults.iter().flatten())
+                    .for_each(|d| self.expr(d));
+                for p in args
+                    .posonly
+                    .iter()
+                    .chain(&args.args)
+                    .chain(&args.kwonly)
+                    .chain(&args.vararg)
+                    .chain(&args.kwarg)
+                {
                     self.bind_unknown(&p.name);
                 }
                 self.expr(body);

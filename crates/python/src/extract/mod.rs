@@ -246,12 +246,14 @@ impl<'a> Parser<'a> {
     }
 
     fn new_scope(&mut self, sym: &str, kind: ScopeKind, parent: &str) {
-        let scope = Scope {
-            kind,
-            parent: Some(parent.to_string()),
-            names: BTreeMap::new(),
-        };
-        self.ir.scopes.insert(sym.to_string(), scope);
+        self.ir
+            .scopes
+            .entry(sym.to_string())
+            .or_insert_with(|| Scope {
+                kind,
+                parent: Some(parent.to_string()),
+                names: BTreeMap::new(),
+            });
     }
 
     fn bind_unknown(&mut self, name: &str) {

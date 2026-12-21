@@ -2,22 +2,85 @@
 
 use super::*;
 
+fn is_err_not_nil(cond: Node, src: &str) -> bool {
+    if cond.kind() != "binary_expression" {
+        return false;
+    }
+    let (Some(l), Some(op), Some(r)) = (
+        cond.child_by_field_name("left"),
+        cond.child_by_field_name("operator"),
+        cond.child_by_field_name("right"),
+    ) else {
+        return false;
+    };
+    if &src[op.byte_range()] != "!=" {
+        return false;
+    }
+    let (lt, rt) = (&src[l.byte_range()], &src[r.byte_range()]);
+    (lt == "err" && rt == "nil") || (lt == "nil" && rt == "err")
+}
+
+fn go_catch_how(body: Node, src: &str) -> &'static str {
+    let mut c = body.walk();
+    let has_code = body.named_children(&mut c).any(|k| k.kind() != "comment");
+    if !has_code {
+        "swallows"
+    } else if has_return_or_panic(body, src) {
+        "reraises"
+    } else {
+        "handles"
+    }
+}
+
+fn has_return_or_panic(n: Node, src: &str) -> bool {
+    let mut c = n.walk();
+    for k in n.named_children(&mut c) {
+        match k.kind() {
+            "return_statement" => return true,
+            "call_expression" => {
+                if k.child_by_field_name("function")
+                    .is_some_and(|f| &src[f.byte_range()] == "panic")
+                {
+                    return true;
+                }
+                if has_return_or_panic(k, src) {
+                    return true;
+                }
+            }
+            "comment" | "interpreted_string_literal" | "raw_string_literal" | "func_literal" => {}
+            _ => {
+                if has_return_or_panic(k, src) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn has_err_ident(n: Node, src: &str) -> bool {
+    if n.kind() == "identifier" && &src[n.byte_range()] == "err" {
+        return true;
+    }
+    if matches!(
+        n.kind(),
+        "comment" | "interpreted_string_literal" | "raw_string_literal" | "func_literal"
+    ) {
+        return false;
+    }
+    let mut c = n.walk();
+    n.named_children(&mut c).any(|k| has_err_ident(k, src))
+}
+
 impl Walk<'_> {
     pub(super) fn if_stmt(&mut self, n: Node) {
-        if let Some(cond) = n.child_by_field_name("condition")
-            && self.text(cond).replace(' ', "") == "err!=nil"
+        if self.want.has(Want::CATCHES)
+            && let Some(cond) = n.child_by_field_name("condition")
+            && is_err_not_nil(cond, self.src)
         {
-            let body = n
+            let how = n
                 .child_by_field_name("consequence")
-                .map(|b| self.text(b).trim())
-                .unwrap_or("");
-            let how = if body.contains("return") || body.contains("panic(") {
-                "reraises"
-            } else if body == "{}" {
-                "swallows"
-            } else {
-                "handles"
-            };
+                .map_or("handles", |b| go_catch_how(b, self.src));
             self.ir.catches.push(Catch {
                 owner: self.owner.clone(),
                 line: self.line(n),
@@ -30,12 +93,12 @@ impl Walk<'_> {
     }
 
     pub(super) fn ret_stmt(&mut self, n: Node) {
-        let t = self.text(n);
-        if t.contains("err") {
+        if self.want.has(Want::PROPAGATES) && has_err_ident(n, self.src) {
             self.ir.propagates.push((self.owner.clone(), self.line(n)));
         }
-        if let Some(list) = n.named_child(0)
-            && let Some(first) = list.named_child(0)
+        if self.want.has(Want::FLOW)
+            && let Some(list) = first_non_comment(n)
+            && let Some(first) = first_non_comment(list)
             && first.kind() == "identifier"
         {
             self.ir.flows.push(Flow {
@@ -52,17 +115,32 @@ impl Walk<'_> {
             n.child_by_field_name("left"),
             n.child_by_field_name("right"),
         ) {
-            let lt = self.text(l).trim();
-            if lt == "_" && self.text(r).contains('(') {
-                let s = grasp_syntax::site(&mut self.sites, r);
-                self.ir.discarded.push((self.line(r), s));
-            } else if let (Some(lh), Some(rh)) = (l.named_child(0), r.named_child(0))
+            let mut lc = l.walk();
+            let mut rc = r.walk();
+            let ls: Vec<Node> = l
+                .named_children(&mut lc)
+                .filter(|k| k.kind() != "comment")
+                .collect();
+            let rs: Vec<Node> = r
+                .named_children(&mut rc)
+                .filter(|k| k.kind() != "comment")
+                .collect();
+            if self.want.has(Want::DISCARDED) {
+                for (lh, rh) in ls.iter().zip(rs.iter()) {
+                    if self.text(*lh) == "_" && rh.kind() == "call_expression" {
+                        let s = grasp_syntax::site(&mut self.sites, *rh);
+                        self.ir.discarded.push((self.line(*rh), s));
+                    }
+                }
+            }
+            if self.want.has(Want::FLOW)
+                && let (Some(lh), Some(rh)) = (ls.first(), rs.first())
                 && lh.kind() == "identifier"
                 && rh.kind() == "identifier"
             {
                 self.ir.flows.push(Flow {
-                    from: format!("local({},{})", quote(&self.owner), quote(self.text(rh))),
-                    to: format!("local({},{})", quote(&self.owner), quote(self.text(lh))),
+                    from: format!("local({},{})", quote(&self.owner), quote(self.text(*rh))),
+                    to: format!("local({},{})", quote(&self.owner), quote(self.text(*lh))),
                     kind: "copy",
                 });
             }
@@ -71,19 +149,21 @@ impl Walk<'_> {
     }
 
     pub(super) fn expr_stmt(&mut self, n: Node) {
-        grasp_syntax::record_discarded(&mut self.ir, &mut self.sites, n, "call_expression");
+        if self.want.has(Want::DISCARDED) {
+            grasp_syntax::record_discarded(&mut self.ir, &mut self.sites, n, "call_expression");
+        }
         self.children(n);
     }
 
     pub(super) fn call(&mut self, n: Node) {
-        let site = grasp_syntax::site(&mut self.sites, n);
-        let line = self.line(n);
         let Some(func) = n.child_by_field_name("function") else {
             return;
         };
         let ft = self.text(func).to_string();
         let name = ft.rsplit('.').next().unwrap_or(&ft).to_string();
-        if ft == "panic" {
+        let site = grasp_syntax::site(&mut self.sites, n);
+        let line = self.line(n);
+        if self.want.has(Want::RAISES) && ft == "panic" {
             self.ir.raises.push(Raise {
                 owner: self.owner.clone(),
                 line,
@@ -92,7 +172,7 @@ impl Walk<'_> {
                 scope: self.module.clone(),
             });
         }
-        if ft.starts_with("reflect.") {
+        if self.want.has(Want::DYNAMIC) && ft.starts_with("reflect.") {
             self.ir.dynamic.push((line, site, "reflection"));
         }
         if matches!(name.as_str(), "Skip" | "Skipf" | "SkipNow") {
@@ -106,14 +186,24 @@ impl Walk<'_> {
         ) {
             self.asserts.1 += 1;
         }
-        self.record_http(n, &ft, &name, line, site);
-        self.ir.mentioned.insert(name.clone());
+        if self.want.0 & (Want::ROUTES | Want::REQUESTS) != 0 {
+            self.record_http(n, &ft, &name, line, site);
+        }
+        if self.want.has(Want::NAMES) {
+            self.ir.mentioned.insert(name.clone());
+        }
+        self.visit(func);
+        let need_call = self.want.has(Want::CALLS);
+        let need_args = self.want.has(Want::ARGS);
+        let need_flow = self.want.has(Want::FLOW);
         let mut cargs = vec![];
         if let Some(args) = n.child_by_field_name("arguments") {
             let mut c = args.walk();
             for (i, a) in args.named_children(&mut c).enumerate() {
-                cargs.push((ArgKey::Pos(i), self.expr(a)));
-                if a.kind() == "identifier" {
+                if need_args {
+                    cargs.push((ArgKey::Pos(i), self.expr(a)));
+                }
+                if need_flow && a.kind() == "identifier" {
                     self.ir.flows.push(Flow {
                         from: format!("local({},{})", quote(&self.owner), quote(self.text(a))),
                         to: format!("input({},{i})", self.at(line, site)),
@@ -123,26 +213,34 @@ impl Walk<'_> {
                 self.visit(a);
             }
         }
-        self.ir.calls.push(Call {
-            site,
-            line,
-            owner: self.owner.clone(),
-            ctx: "body",
-            param: None,
-            name,
-            func: self.expr(func),
-            args: cargs,
-            scope: self.scope.clone(),
-        });
+        if need_call {
+            self.ir.calls.push(Call {
+                site,
+                line,
+                owner: self.owner.clone(),
+                ctx: "body",
+                param: None,
+                name,
+                func: self.expr(func),
+                args: cargs,
+                scope: self.scope.clone(),
+            });
+        }
     }
 
     fn record_http(&mut self, n: Node, ft: &str, name: &str, line: u32, site: u32) {
         let Some(args) = n.child_by_field_name("arguments") else {
             return;
         };
-        let Some(first) = args.named_child(0) else {
+        let Some(first) = first_non_comment(args) else {
             return;
         };
+        if !matches!(
+            first.kind(),
+            "interpreted_string_literal" | "raw_string_literal"
+        ) {
+            return;
+        }
         let raw = unquote(self.text(first));
         if (name == "HandleFunc" || name == "Handle") && raw.starts_with('/') {
             self.ir
@@ -156,7 +254,9 @@ impl Walk<'_> {
                 name.to_ascii_lowercase(),
                 canonical_path(raw),
             ));
-        } else if matches!(ft, "http.Get" | "http.Post") {
+        } else if matches!(ft, "http.Get" | "http.Post")
+            && (raw.starts_with('/') || raw.starts_with("http"))
+        {
             self.ir
                 .requests
                 .push((line, site, name.to_ascii_lowercase(), canonical_path(raw)));

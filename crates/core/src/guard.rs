@@ -102,13 +102,19 @@ fn rule_files(dir: &Path) -> Vec<(String, PathBuf)> {
             if name == "fixtures" || name == "rules.sha256" {
                 continue;
             }
+            let Ok(ft) = e.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
             let p = e.path();
             let next = if rel.is_empty() {
                 name.clone()
             } else {
                 format!("{rel}/{name}")
             };
-            if p.is_dir() {
+            if ft.is_dir() {
                 walk(&p, &next, out);
             } else if name.ends_with(".lp") {
                 out.push((next, p));

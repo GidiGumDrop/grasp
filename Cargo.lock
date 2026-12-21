@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "grasp-core"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "grasp-engine",
  "grasp-go",
@@ -136,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "grasp-engine"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "hashbrown",
  "rustc-hash",
@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "grasp-go"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "grasp-ir",
  "grasp-syntax",
@@ -155,11 +155,11 @@ dependencies = [
 
 [[package]]
 name = "grasp-ir"
-version = "0.0.2"
+version = "0.0.3"
 
 [[package]]
 name = "grasp-link"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "grasp-ir",
  "rustc-hash",
@@ -167,7 +167,7 @@ dependencies = [
 
 [[package]]
 name = "grasp-python"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "grasp-ir",
  "grasp-syntax",
@@ -179,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "grasp-rust"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "grasp-ir",
  "grasp-syntax",
@@ -190,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "grasp-syntax"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "grasp-ir",
  "stacker",
@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "grasp-typescript"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "grasp-ir",
  "grasp-syntax",

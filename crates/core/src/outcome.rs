@@ -213,25 +213,31 @@ type MetaList = Vec<(String, Meta)>;
 
 fn rule_meta(e: &Engine) -> (MetaList, MetaList) {
     let s = |id: Id| show(&e.terms, id);
-    let mut out = vec![];
-    let mut adv = vec![];
+    let mut out: MetaList = vec![];
+    let mut adv: MetaList = vec![];
     let mut index: HashMap<String, (bool, usize)> = HashMap::new();
     for row in e.rows("rule", 2) {
         let r = s(row[0]);
-        index.insert(r.clone(), (false, out.len()));
-        out.push((
-            r,
-            Meta {
-                severity: s(row[1]),
-                on_unknown: "report".into(),
-                ..Default::default()
-            },
-        ));
+        if let Some(&(false, i)) = index.get(&r) {
+            out[i].1.severity = s(row[1]);
+        } else {
+            index.insert(r.clone(), (false, out.len()));
+            out.push((
+                r,
+                Meta {
+                    severity: s(row[1]),
+                    on_unknown: "report".into(),
+                    ..Default::default()
+                },
+            ));
+        }
     }
     for row in e.rows("advice", 1) {
         let r = s(row[0]);
-        index.insert(r.clone(), (true, adv.len()));
-        adv.push((r, Meta::default()));
+        if !matches!(index.get(&r), Some(&(true, _))) {
+            index.insert(r.clone(), (true, adv.len()));
+            adv.push((r, Meta::default()));
+        }
     }
     let mut meta = |name: &str, f: &mut dyn FnMut(&mut Meta, String)| {
         for row in e.rows(name, 2) {
