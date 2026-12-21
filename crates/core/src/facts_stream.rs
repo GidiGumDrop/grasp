@@ -30,7 +30,7 @@ pub(crate) fn emit_filter(tests: &Patterns) -> EmitFilter {
 }
 
 pub(crate) fn stage_lang(
-    lang: &str,
+    lang: &'static str,
     lang_files: Vec<(String, Vec<u8>)>,
     manifests: &crate::program::Manifests,
     want: Want,
