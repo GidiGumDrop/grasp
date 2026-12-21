@@ -2,21 +2,11 @@
 
 Thanks for your interest in contributing to grasp.
 
-## Contributor License Agreement (CLA)
+## License
 
-grasp is currently released under the **PolyForm Small Business License 1.0.0** (source-available),
-with the option to offer commercial licenses or relicense under a permissive open-source license
-such as MIT or Apache-2.0 in the future.
-
-By submitting a pull request, patch, or other contribution to this repository, you agree that:
-
-1. You own the rights to the contribution (or have permission to submit it under these terms).
-2. You grant the copyright holder a perpetual, worldwide, non-exclusive, royalty-free, irrevocable
-   license to use, modify, redistribute, and **relicense** your contribution under any license
-   (including PolyForm Small Business, commercial licenses, MIT, or Apache-2.0).
-
-If you do not want to grant these rights, please open an issue to discuss the change instead of
-submitting a pull request.
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
+grasp shall be licensed under the [Apache License, Version 2.0](LICENSE) (per Section 5 of the
+license), without any additional terms or conditions.
 
 ## Local setup and checks
 

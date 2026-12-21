@@ -197,10 +197,4 @@ What was left out, and why: [examples/polar/README.md](examples/polar/README.md)
 
 ## License
 
-grasp is **source-available** under the [PolyForm Small Business License 1.0.0](LICENSE) (see [NOTICE](NOTICE)).
-It is free to use, modify, and distribute for individuals, nonprofits, and small businesses with fewer than
-100 total individuals and less than $1,000,000 USD in annual revenue (adjusted for inflation from 2019).
-Larger organizations require a separate commercial license from the copyright holder.
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the contributor license grant (which keeps future relicensing
-options, such as MIT or Apache-2.0, open).
+grasp is open source under the [Apache License, Version 2.0](LICENSE) (see [NOTICE](NOTICE)).
