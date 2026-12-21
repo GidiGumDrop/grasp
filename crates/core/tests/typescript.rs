@@ -163,15 +163,15 @@ test.only('focused', () => {
         "process.env.CI should emit access fact"
     );
     assert!(
-        facts.contains(r#"catches("src/checks.risky","Error",at("src/checks.ts",9,0),swallows)"#),
+        facts.contains(r#"catches("src/checks.risky","any",at("src/checks.ts",9,0),swallows)"#),
         "comment-only catch should be swallows"
     );
     assert!(
-        facts.contains(r#"catches("src/checks.risky","Error",at("src/checks.ts",10,0),handles)"#),
+        facts.contains(r#"catches("src/checks.risky","any",at("src/checks.ts",10,0),handles)"#),
         "catch mentioning throw in a comment should be handles"
     );
     assert!(
-        facts.contains(r#"catches("src/checks.risky","Error",at("src/checks.ts",11,0),reraises)"#),
+        facts.contains(r#"catches("src/checks.risky","any",at("src/checks.ts",11,0),reraises)"#),
         "catch with throw statement should be reraises"
     );
     assert!(
