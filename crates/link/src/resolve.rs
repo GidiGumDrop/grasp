@@ -87,9 +87,8 @@ impl Linker {
         let mut end = text.len();
         loop {
             let prefix = &text[..end];
-            if let Some(&m) = self.strings.ids.get(prefix)
-                && self.is_module(m)
-            {
+            let m = self.sym(prefix);
+            if self.is_module(m) {
                 let rest = &text[end..];
                 if rest.is_empty() {
                     return Res::of(m, Kind::Mod);
@@ -121,15 +120,6 @@ impl Linker {
             .res()
     }
 
-    fn dotted_existing(&self, a: Id, b: Id) -> Option<Id> {
-        let mut s =
-            String::with_capacity(self.strings.name(a).len() + 1 + self.strings.name(b).len());
-        s.push_str(self.strings.name(a));
-        s.push('.');
-        s.push_str(self.strings.name(b));
-        self.strings.ids.get(s.as_str()).copied()
-    }
-
     fn dotted(&mut self, a: Id, b: Id) -> Id {
         let s = format!("{}.{}", self.strings.name(a), self.strings.name(b));
         self.sym(&s)
@@ -155,9 +145,8 @@ impl Linker {
                 }
             }
         }
-        if let Some(sub) = self.dotted_existing(m, name)
-            && (self.is_module(sub) || self.index.pkgs.contains(&sub))
-        {
+        let sub = self.dotted(m, name);
+        if self.is_module(sub) || self.index.pkgs.contains(&sub) {
             return self.canon(sub);
         }
         if let Some(star) = ext_fallback {

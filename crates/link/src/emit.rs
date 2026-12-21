@@ -249,33 +249,13 @@ fn def_facts(lk: &mut Linker, o: &mut Out, ir: &Ir) {
     }
 }
 
-fn emit_var_type(lk: &mut Linker, o: &mut Out, sym: &str, dscope: &str) {
-    let (scope, name) = (lk.sym(dscope), lk.sym(last(sym)));
-    let Some(bs) = lk.bound(scope, name) else {
-        return;
-    };
-    for b in bs.iter() {
-        if let Binding::Var {
-            sym: bsym,
-            ann,
-            value,
-            scope: bscope,
-            ..
-        } = b
-            && bsym == sym
-        {
-            let sc = lk.sym(bscope);
-            let types = lk.ann(ann.as_ref(), sc, 0);
-            let types = if types.is_empty() && *value != Expr::Absent {
-                lk.ev(value, sc).types
-            } else {
-                types
-            };
-            for &(k, t) in types.iter() {
-                if k == Kind::Inst {
-                    o.push("var_type", &[A::Q(sym), A::Q(&lk.name(t))]);
-                }
-            }
+fn emit_var_type(lk: &mut Linker, o: &mut Out, sym: &str, _dscope: &str) {
+    let (scope, name) = sym.rsplit_once('.').unwrap_or(("", sym));
+    let (scope, name) = (lk.sym(scope), lk.sym(name));
+    let types = lk.lookup(name, scope).types;
+    for &(k, t) in types.iter() {
+        if k == Kind::Inst {
+            o.push("var_type", &[A::Q(sym), A::Q(&lk.name(t))]);
         }
     }
 }
