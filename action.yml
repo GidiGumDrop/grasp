@@ -1,0 +1,92 @@
+name: grasp check
+description: Run grasp deterministic repository rules on Python, Rust, TypeScript/JS, and Go
+branding:
+  icon: shield
+  color: green
+
+inputs:
+  version:
+    description: grasp release tag to install (e.g. v0.0.4, or latest)
+    required: false
+    default: latest
+  rules:
+    description: Path to .grasp rules directory
+    required: false
+    default: .grasp
+  base:
+    description: Git base revision for change rules (e.g. origin/main or HEAD~1)
+    required: false
+    default: ""
+  profile:
+    description: CLI profile (fast, balanced, or strict)
+    required: false
+    default: balanced
+  format:
+    description: Output format (text, json, or sarif)
+    required: false
+    default: text
+  sarif-file:
+    description: If set, write SARIF 2.1.0 results to this path
+    required: false
+    default: ""
+  facts:
+    description: Optional external JSONL facts file (e.g. from grasp scip or grasp osv)
+    required: false
+    default: ""
+  root:
+    description: Repository root to scan
+    required: false
+    default: .
+
+outputs:
+  exit-code:
+    description: grasp exit code (0 pass, 1 violation, 2 broken rules, 3 undecided)
+    value: ${{ steps.run.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install grasp
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ "${{ inputs.version }}" = "latest" ]; then
+          TAG=$(curl -fsSL https://api.github.com/repos/GidiGumDrop/grasp/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
+        else
+          TAG="${{ inputs.version }}"
+        fi
+        case "$(uname -s)-$(uname -m)" in
+          Linux-x86_64) T=x86_64-unknown-linux-gnu ;;
+          Linux-aarch64|Linux-arm64) T=aarch64-unknown-linux-gnu ;;
+          Darwin-arm64) T=aarch64-apple-darwin ;;
+          Darwin-x86_64) T=x86_64-apple-darwin ;;
+          *) echo "Unsupported platform: $(uname -s)-$(uname -m)" >&2; exit 2 ;;
+        esac
+        mkdir -p "${RUNNER_TEMP}/grasp-bin"
+        curl -fsSL "https://github.com/GidiGumDrop/grasp/releases/download/${TAG}/grasp-${TAG}-${T}.tar.gz" \
+          | tar -xz -C "${RUNNER_TEMP}/grasp-bin" --strip-components=1 "grasp-${TAG}-${T}/grasp"
+        echo "${RUNNER_TEMP}/grasp-bin" >> "$GITHUB_PATH"
+
+    - name: Run grasp check
+      id: run
+      shell: bash
+      run: |
+        set +e
+        ARGS=(check --no-server --rules "${{ inputs.rules }}" --profile "${{ inputs.profile }}")
+        if [ -n "${{ inputs.base }}" ]; then
+          ARGS+=(--base "${{ inputs.base }}")
+        fi
+        if [ -n "${{ inputs.facts }}" ]; then
+          ARGS+=(--facts "${{ inputs.facts }}")
+        fi
+        if [ -n "${{ inputs.sarif-file }}" ]; then
+          ARGS+=(--format sarif)
+          grasp "${ARGS[@]}" "${{ inputs.root }}" > "${{ inputs.sarif-file }}"
+          CODE=$?
+        else
+          ARGS+=(--format "${{ inputs.format }}")
+          grasp "${ARGS[@]}" "${{ inputs.root }}"
+          CODE=$?
+        fi
+        echo "exit-code=${CODE}" >> "$GITHUB_OUTPUT"
+        exit "${CODE}"

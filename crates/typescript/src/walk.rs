@@ -187,6 +187,7 @@ impl<'a> Walk<'a> {
             "type_alias_declaration" => self.simple_def(n, "type"),
             "enum_declaration" => self.enum_decl(n),
             "variable_declarator" => self.var_decl(n),
+            "assignment_expression" => self.assign_expr(n),
             "throw_statement" => self.throw_stmt(n),
             "catch_clause" => self.catch_clause(n),
             "expression_statement" => {
@@ -395,15 +396,12 @@ impl<'a> Walk<'a> {
                 self.def(n, &sym, "variable", &self.scope.clone());
                 self.bind(&self.scope.clone(), &name, Binding::Def(sym));
             }
-            if self.want.has(Want::FLOW)
-                && let Some(val) = n.child_by_field_name("value")
-                && val.kind() == "identifier"
+            if let Some(val) = n.child_by_field_name("value")
+                && self.want.has(Want::FLOW)
             {
-                self.ir.flows.push(Flow {
-                    from: format!("local({},{})", quote(&self.owner), quote(self.text(val))),
-                    to: format!("local({},{})", quote(&self.owner), quote(&name)),
-                    kind: "copy",
-                });
+                let dst = format!("local({},{})", quote(&self.owner), quote(&name));
+                let srcs = self.flow_sources(val);
+                grasp_syntax::push_flows(&mut self.ir, &dst, srcs);
             }
         }
         if let Some(ty) = n.child_by_field_name("type") {
@@ -417,13 +415,10 @@ impl<'a> Walk<'a> {
     fn ret_stmt(&mut self, n: Node) {
         if self.want.has(Want::FLOW)
             && let Some(v) = first_non_comment(n)
-            && v.kind() == "identifier"
         {
-            self.ir.flows.push(Flow {
-                from: format!("local({},{})", quote(&self.owner), quote(self.text(v))),
-                to: format!("ret({})", quote(&self.owner)),
-                kind: "copy",
-            });
+            let dst = format!("ret({})", quote(&self.owner));
+            let srcs = self.flow_sources(v);
+            grasp_syntax::push_flows(&mut self.ir, &dst, srcs);
         }
         self.children(n);
     }

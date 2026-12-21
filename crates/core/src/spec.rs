@@ -228,7 +228,10 @@ fn fixture(
     case: &Path,
 ) -> Result<&'static str, Failure> {
     let two = case.join("head").is_dir();
-    let own_head = source::from_dir(&if two { case.join("head") } else { case.into() }, &[]);
+    let own_head: Files = source::from_dir(&if two { case.join("head") } else { case.into() }, &[])
+        .into_iter()
+        .filter(|(p, _)| p != "facts.jsonl")
+        .collect();
     let own_base = if two {
         source::from_dir(&case.join("base"), &[])
     } else {
@@ -242,6 +245,10 @@ fn fixture(
         b
     });
     let mut s = Session::with_files(rules.clone(), case, base).map_err(Failure::Other)?;
+    let ext = case.join("facts.jsonl");
+    if ext.is_file() {
+        s.set_external(&[ext], &[]).map_err(Failure::Other)?;
+    }
     let res = s.check_files(head, false).map_err(Failure::Other)?;
     // findings in the shared stubs do not count
     let mine = |p: &str| own_head.contains_key(p) || own_base.contains_key(p);

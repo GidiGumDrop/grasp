@@ -185,7 +185,10 @@ pub fn load(path: &Path) -> Result<Vec<Occurrence>, String> {
 pub fn to_jsonl(occs: &[Occurrence], commit: Option<&str>) -> String {
     let mut out = String::new();
     if let Some(c) = commit {
-        out.push_str(&format!("{{\"commit\": \"{}\"}}\n", escape(c)));
+        out.push_str(&format!(
+            "{{\"commit\": \"{}\"}}\n",
+            crate::json::escape_str(c)
+        ));
     }
     for o in occs {
         if o.is_import() {
@@ -194,26 +197,10 @@ pub fn to_jsonl(occs: &[Occurrence], commit: Option<&str>) -> String {
         let pred = if o.is_def() { "scip_def" } else { "scip_ref" };
         out.push_str(&format!(
             "{{\"fact\": \"{pred}\", \"args\": [\"{}\", {}, \"{}\"]}}\n",
-            escape(&o.path),
+            crate::json::escape_str(&o.path),
             o.line,
-            escape(&o.symbol)
+            crate::json::escape_str(&o.symbol)
         ));
-    }
-    out
-}
-
-fn escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
     }
     out
 }

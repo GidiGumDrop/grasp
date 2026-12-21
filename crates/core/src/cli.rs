@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 pub const RULES_DIR: &str = ".grasp";
 
 pub const USAGE: &str =
-    "usage: grasp {check,spec,baseline,test,lint,explain,init,lock,scip,serve} [options] [root]
+    "usage: grasp {check,spec,baseline,test,lint,explain,init,lock,scip,osv,mcp,serve} [options] [root]
 
   check      exit 0 pass, 1 violation, 2 bad rules or usage, 3 blocked on unknown
   spec       what an agent reads instead of a skill file (includes advice)
@@ -20,15 +20,18 @@ pub const USAGE: &str =
   test       every rule must flag its bad fixtures and pass its good ones
   lint       check the rules alone
   explain    show how each rule is evaluated, sized on this codebase
-  init       bootstrap .grasp/ from detected languages and prose docs
+  init       bootstrap .grasp/ from detected languages, linters, packs, and prose docs
   lock       write .grasp/rules.sha256 for tamper detection
   scip       convert a .scip index to external JSONL facts
+  osv        convert OSV/cargo-audit/pip-audit/npm-audit JSON to external JSONL facts
+  mcp        run stdio JSON-RPC 2.0 MCP server (grasp_spec, grasp_check, grasp_test)
   serve      keep sessions in memory and answer `check` and `spec` quickly
 
 options: --rules DIR (default: the nearest .grasp/), --base REV, --baseline FILE, --json,
-  -v/--verbose, --errors-only, --path FILE, --no-examples, --no-cache, --no-server,
-  --profile {fast,balanced,strict}, --baseline-mode {warn,error,ignore,ratchet},
-  --max-memory-mb N, --facts FILE, --scip FILE, --verify-rules, --rules-hash HEX, --out FILE";
+  --format {text,json,sarif}, -v/--verbose, --errors-only, --path FILE, --no-examples,
+  --no-cache, --no-server, --profile {fast,balanced,strict},
+  --baseline-mode {warn,error,ignore,ratchet}, --max-memory-mb N, --facts FILE,
+  --scip FILE, --verify-rules, --rules-hash HEX, --out FILE, --pack NAME, --list-packs";
 
 /// A command line, parsed.
 #[derive(Clone, Debug, Default)]
@@ -39,6 +42,7 @@ pub struct Args {
     pub base: Option<String>,
     pub baseline: Option<PathBuf>,
     pub json: bool,
+    pub format: Option<String>,
     pub verbose: bool,
     pub errors_only: bool,
     pub path: Option<String>,
@@ -52,6 +56,8 @@ pub struct Args {
     pub verify_rules: bool,
     pub rules_hash: Option<String>,
     pub out_path: Option<PathBuf>,
+    pub packs: Vec<String>,
+    pub list_packs: bool,
 }
 
 pub enum Failure {
@@ -66,6 +72,76 @@ impl From<std::io::Error> for Failure {
     }
 }
 
+fn apply_flag<'a>(
+    a: &mut Args,
+    flag: &str,
+    it: &mut impl Iterator<Item = &'a String>,
+) -> Result<(), Failure> {
+    let mut value = |name: &str| {
+        it.next()
+            .cloned()
+            .ok_or_else(|| Failure::Usage(format!("{name} needs a value")))
+    };
+    match flag {
+        "--rules" => a.rules = Some(value("--rules")?.into()),
+        "--base" => a.base = Some(value("--base")?),
+        "--baseline" => a.baseline = Some(value("--baseline")?.into()),
+        "--path" => a.path = Some(value("--path")?),
+        "--facts" => a.facts.push(value("--facts")?.into()),
+        "--scip" => a.scip.push(value("--scip")?.into()),
+        "--rules-hash" => a.rules_hash = Some(value("--rules-hash")?),
+        "--out" => a.out_path = Some(value("--out")?.into()),
+        "--pack" => a.packs.push(value("--pack")?),
+        "--list-packs" => a.list_packs = true,
+        "--format" => set_format(a, &value("--format")?)?,
+        "--profile" => {
+            a.profile = Some(Profile::parse(&value("--profile")?).map_err(Failure::Usage)?);
+        }
+        "--baseline-mode" => {
+            a.baseline_mode =
+                Some(BaselineMode::parse(&value("--baseline-mode")?).map_err(Failure::Usage)?);
+        }
+        "--max-memory-mb" => {
+            let s = value("--max-memory-mb")?;
+            a.max_memory_mb = Some(
+                s.parse::<usize>()
+                    .map_err(|_| Failure::Usage(format!("invalid --max-memory-mb `{s}`")))?,
+            );
+        }
+        "--engine" => {
+            let e = value("--engine")?;
+            if e != "rust" {
+                return Err(Failure::Usage(format!(
+                    "--engine {e}: only rust is supported"
+                )));
+            }
+        }
+        "--verify-rules" => a.verify_rules = true,
+        "--json" => a.json = true,
+        "-v" | "--verbose" => a.verbose = true,
+        "--errors-only" => a.errors_only = true,
+        "--no-examples" => a.no_examples = true,
+        "--no-cache" => {}
+        "--no-server" => a.no_server = true,
+        "-h" | "--help" => return Err(Failure::Usage(String::new())),
+        s => return Err(Failure::Usage(format!("unrecognized option {s}"))),
+    }
+    Ok(())
+}
+
+fn set_format(a: &mut Args, fmt: &str) -> Result<(), Failure> {
+    if !matches!(fmt, "text" | "json" | "sarif") {
+        return Err(Failure::Usage(format!(
+            "invalid --format `{fmt}` (expected text, json, or sarif)"
+        )));
+    }
+    if fmt == "json" {
+        a.json = true;
+    }
+    a.format = Some(fmt.into());
+    Ok(())
+}
+
 pub fn parse(argv: &[String]) -> Result<Args, Failure> {
     let mut it = argv.iter();
     let cmd = it
@@ -73,7 +149,8 @@ pub fn parse(argv: &[String]) -> Result<Args, Failure> {
         .ok_or_else(|| Failure::Usage("a command is required".into()))?
         .clone();
     let known = [
-        "check", "spec", "baseline", "test", "lint", "explain", "init", "lock", "scip", "serve",
+        "check", "spec", "baseline", "test", "lint", "explain", "init", "lock", "scip", "osv",
+        "mcp", "serve",
     ];
     if !known.contains(&cmd.as_str()) {
         return Err(Failure::Usage(format!("unknown command {cmd:?}")));
@@ -83,61 +160,16 @@ pub fn parse(argv: &[String]) -> Result<Args, Failure> {
         root: PathBuf::from("."),
         ..Default::default()
     };
-    let mut root = None;
+    let mut has_root = false;
     while let Some(x) = it.next() {
-        let mut value = |name: &str| {
-            it.next()
-                .cloned()
-                .ok_or_else(|| Failure::Usage(format!("{name} needs a value")))
-        };
-        match x.as_str() {
-            "--rules" => a.rules = Some(value("--rules")?.into()),
-            "--base" => a.base = Some(value("--base")?),
-            "--baseline" => a.baseline = Some(value("--baseline")?.into()),
-            "--path" => a.path = Some(value("--path")?),
-            "--facts" => a.facts.push(value("--facts")?.into()),
-            "--scip" => a.scip.push(value("--scip")?.into()),
-            "--rules-hash" => a.rules_hash = Some(value("--rules-hash")?),
-            "--out" => a.out_path = Some(value("--out")?.into()),
-            "--profile" => {
-                a.profile = Some(Profile::parse(&value("--profile")?).map_err(Failure::Usage)?);
-            }
-            "--baseline-mode" => {
-                a.baseline_mode =
-                    Some(BaselineMode::parse(&value("--baseline-mode")?).map_err(Failure::Usage)?);
-            }
-            "--max-memory-mb" => {
-                let s = value("--max-memory-mb")?;
-                a.max_memory_mb = Some(
-                    s.parse::<usize>()
-                        .map_err(|_| Failure::Usage(format!("invalid --max-memory-mb `{s}`")))?,
-                );
-            }
-            "--engine" => {
-                let e = value("--engine")?;
-                if e != "rust" {
-                    return Err(Failure::Usage(format!(
-                        "--engine {e}: only rust is supported"
-                    )));
-                }
-            }
-            "--verify-rules" => a.verify_rules = true,
-            "--json" => a.json = true,
-            "-v" | "--verbose" => a.verbose = true,
-            "--errors-only" => a.errors_only = true,
-            "--no-examples" => a.no_examples = true,
-            "--no-cache" => {}
-            "--no-server" => a.no_server = true,
-            "-h" | "--help" => return Err(Failure::Usage(String::new())),
-            s if s.starts_with('-') => {
-                return Err(Failure::Usage(format!("unrecognized option {s}")));
-            }
-            s if root.is_none() => root = Some(PathBuf::from(s)),
-            s => return Err(Failure::Usage(format!("unexpected argument {s}"))),
+        if x.starts_with('-') {
+            apply_flag(&mut a, x, &mut it)?;
+        } else if !has_root {
+            a.root = PathBuf::from(x);
+            has_root = true;
+        } else {
+            return Err(Failure::Usage(format!("unexpected argument {x}")));
         }
-    }
-    if let Some(r) = root {
-        a.root = r;
     }
     Ok(a)
 }
@@ -176,6 +208,7 @@ pub fn run(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Resu
         "init" => run_init(a, out),
         "lock" => run_lock(a, out),
         "scip" => run_scip(a, out),
+        "osv" => run_osv(a, out),
         _ => Err(Failure::Usage(format!("{} is not run here", a.cmd))),
     }
 }
@@ -226,17 +259,39 @@ fn explain(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
 }
 
 fn run_init(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
+    if a.list_packs {
+        writeln!(
+            out,
+            "Available starter packs:\n{}",
+            crate::packs::format_list()
+        )?;
+        return Ok(0);
+    }
     let dir = a.rules.clone().unwrap_or_else(|| a.root.join(RULES_DIR));
-    let (langs, advice) = crate::init::init(&a.root, &dir).map_err(Failure::Other)?;
+    let r = crate::init::init(&a.root, &dir, &a.packs).map_err(Failure::Other)?;
     writeln!(
         out,
-        "initialized {} (languages: {}; draft advice: {advice})",
+        "initialized {} (languages: {}; packs: {}; draft advice: {})",
         dir.display(),
-        if langs.is_empty() {
+        if r.langs.is_empty() {
             "none detected".into()
         } else {
-            langs.join(", ")
-        }
+            r.langs.join(", ")
+        },
+        if r.packs.is_empty() {
+            "none".into()
+        } else {
+            r.packs.join(", ")
+        },
+        r.advice_count
+    )?;
+    if !r.linters.is_empty() {
+        writeln!(out, "detected linters: {}", r.linters.join(", "))?;
+    }
+    writeln!(
+        out,
+        "\nNext prompt for your coding agent:\n{}",
+        crate::init::format_prompt(&r)
     )?;
     Ok(0)
 }
@@ -251,10 +306,26 @@ fn run_lock(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
 fn run_scip(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
     let occs = crate::scip::load(&a.root).map_err(Failure::Other)?;
     let jsonl = crate::scip::to_jsonl(&occs, a.base.as_deref());
+    write_export(a, out, &jsonl, occs.len(), "occurrences")
+}
+
+fn run_osv(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
+    let vulns = crate::osv::load(&a.root).map_err(Failure::Other)?;
+    let jsonl = crate::osv::to_jsonl(&vulns, a.base.as_deref());
+    write_export(a, out, &jsonl, vulns.len(), "vulnerabilities")
+}
+
+fn write_export(
+    a: &Args,
+    out: &mut dyn Write,
+    jsonl: &str,
+    count: usize,
+    label: &str,
+) -> Result<i32, Failure> {
     match &a.out_path {
         Some(p) => {
             std::fs::write(p, jsonl)?;
-            writeln!(out, "wrote {} occurrences to {}", occs.len(), p.display())?;
+            writeln!(out, "wrote {count} {label} to {}", p.display())?;
         }
         None => write!(out, "{jsonl}")?,
     }
@@ -336,7 +407,9 @@ fn check(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Result
         .unwrap_or_else(|| profile.default_baseline());
     let (mut res, dir) = outcome(a, session, false)?;
     let v = verdict(a, &mut res, &dir, mode, profile.block_on_unknown())?;
-    if a.json {
+    if a.format.as_deref() == Some("sarif") {
+        report::write_sarif(out, &res, &v)?;
+    } else if a.json || a.format.as_deref() == Some("json") {
         report::write_json(out, &res, &v)?;
     } else {
         report::write_text(out, a, &res, &v, profile.block_on_unknown())?;

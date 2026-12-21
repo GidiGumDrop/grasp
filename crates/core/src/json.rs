@@ -3,6 +3,7 @@
 use std::fmt::Write;
 
 pub enum Json {
+    Bool(bool),
     Int(i64),
     Float(f64),
     Str(String),
@@ -27,12 +28,55 @@ impl Json {
         out
     }
 
+    /// Single-line JSON serialization (for MCP / JSON-RPC framing).
+    pub fn dump_compact(&self) -> String {
+        let mut out = String::new();
+        self.write_compact(&mut out);
+        out
+    }
+
+    fn write_compact(&self, out: &mut String) {
+        match self {
+            Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Json::Int(n) => {
+                let _ = write!(out, "{n}");
+            }
+            Json::Float(x) => {
+                let _ = write!(out, "{x:?}");
+            }
+            Json::Str(s) => string(out, s),
+            Json::Arr(xs) => {
+                out.push('[');
+                for (i, x) in xs.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    x.write_compact(out);
+                }
+                out.push(']');
+            }
+            Json::Obj(xs) => {
+                out.push('{');
+                for (i, (k, v)) in xs.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    string(out, k);
+                    out.push(':');
+                    v.write_compact(out);
+                }
+                out.push('}');
+            }
+        }
+    }
+
     fn write(&self, out: &mut String, depth: usize) {
         let pad = |out: &mut String, d: usize| {
             out.push('\n');
             out.push_str(&" ".repeat(d));
         };
         match self {
+            Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
             Json::Int(n) => {
                 let _ = write!(out, "{n}");
             }
@@ -72,8 +116,13 @@ impl Json {
     }
 }
 
-fn string(out: &mut String, s: &str) {
-    out.push('"');
+pub fn escape_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    string_body(&mut out, s);
+    out
+}
+
+fn string_body(out: &mut String, s: &str) {
     for c in s.chars() {
         match c {
             '"' => out.push_str("\\\""),
@@ -92,5 +141,10 @@ fn string(out: &mut String, s: &str) {
             }
         }
     }
+}
+
+fn string(out: &mut String, s: &str) {
+    out.push('"');
+    string_body(out, s);
     out.push('"');
 }

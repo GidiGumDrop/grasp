@@ -3,7 +3,12 @@
 //! Runs on demand only for the predicates rules read.
 
 use grasp_ir::{Catch, Expr, Flow, Ir, Want, canonical_path, is_generated};
+use grasp_syntax::{for_each_child, quote};
 use tree_sitter::Node;
+
+#[path = "semantics_err.rs"]
+mod err;
+use err::{err_arm_how, is_err_pattern};
 
 fn text<'a>(n: Node, src: &'a [u8]) -> &'a str {
     n.utf8_text(src).unwrap_or("")
@@ -12,57 +17,6 @@ fn text<'a>(n: Node, src: &'a [u8]) -> &'a str {
 fn unquote(s: &str) -> Option<&str> {
     s.strip_prefix('"').and_then(|r| r.strip_suffix('"'))
 }
-
-fn is_err_pattern(p: Node, src: &[u8]) -> bool {
-    match p.kind() {
-        "tuple_struct_pattern" => p.child_by_field_name("type").is_some_and(|t| {
-            let s = text(t, src);
-            s == "Err" || s.ends_with("::Err")
-        }),
-        _ => false,
-    }
-}
-
-fn err_arm_how(v: Node, src: &[u8]) -> &'static str {
-    let is_empty_block = v.kind() == "block" && {
-        let mut c = v.walk();
-        !v.named_children(&mut c)
-            .any(|k| !matches!(k.kind(), "line_comment" | "block_comment"))
-    };
-    if is_empty_block || v.kind() == "unit_expression" {
-        "swallows"
-    } else if has_err_reraise(v, src) {
-        "reraises"
-    } else {
-        "handles"
-    }
-}
-
-fn has_err_reraise(n: Node, src: &[u8]) -> bool {
-    if n.kind() == "return_expression" && text(n, src).contains("Err") {
-        return true;
-    }
-    if n.kind() == "macro_invocation"
-        && n.child_by_field_name("macro")
-            .is_some_and(|m| text(m, src) == "panic")
-    {
-        return true;
-    }
-    if matches!(
-        n.kind(),
-        "line_comment"
-            | "block_comment"
-            | "string_literal"
-            | "raw_string_literal"
-            | "closure_expression"
-    ) {
-        return false;
-    }
-    let mut c = n.walk();
-    n.named_children(&mut c).any(|k| has_err_reraise(k, src))
-}
-
-use grasp_syntax::{for_each_child, quote};
 
 fn attr_name(a: Node, src: &[u8]) -> String {
     let t = text(a, src).trim();
@@ -82,7 +36,7 @@ struct Semantics<'a> {
     want: Want,
     owner: String,
     module: String,
-    site: u32,
+    sites: std::collections::HashMap<(usize, usize), u32>,
 }
 
 impl Semantics<'_> {
@@ -133,8 +87,8 @@ impl Semantics<'_> {
                 self.children(n);
             }
             "macro_invocation" => {
-                self.site += 1;
-                self.ir.dynamic.push((self.line(n), self.site, "macro"));
+                let s = grasp_syntax::site(&mut self.sites, n);
+                self.ir.dynamic.push((self.line(n), s, "macro"));
                 self.children(n);
             }
             "try_expression" => {
@@ -333,8 +287,7 @@ impl Semantics<'_> {
         if let Some(inner) = n.named_child(0)
             && inner.kind() == "call_expression"
         {
-            self.site += 1;
-            let s = self.site;
+            let s = grasp_syntax::site(&mut self.sites, inner);
             self.ir.discarded.push((self.line(inner), s));
             self.call_expr_with(inner, s);
             return;
@@ -342,39 +295,52 @@ impl Semantics<'_> {
         self.children(n);
     }
 
+    fn derived_from(&mut self, n: Node, out: &mut Vec<(String, &'static str)>) {
+        let mut c = n.walk();
+        for k in n.named_children(&mut c) {
+            out.extend(self.sources(k).into_iter().map(|(s, _)| (s, "derived")));
+        }
+    }
+
     fn sources(&mut self, n: Node) -> Vec<(String, &'static str)> {
         match n.kind() {
             "identifier" => vec![(self.local(text(n, self.src)), "copy")],
             "call_expression" => {
-                self.site += 1;
-                vec![(
-                    format!("result({})", self.at(self.line(n), self.site)),
-                    "copy",
-                )]
+                let s = grasp_syntax::site(&mut self.sites, n);
+                vec![(format!("result({})", self.at(self.line(n), s)), "copy")]
             }
-            "binary_expression" => {
+            "field_expression" => {
                 let mut out = vec![];
-                let mut c = n.walk();
-                for k in n.named_children(&mut c) {
-                    for (src, _) in self.sources(k) {
-                        out.push((src, "derived"));
-                    }
+                if let Some(f) = n.child_by_field_name("field") {
+                    out.push((
+                        format!("field(\"any\",{})", quote(text(f, self.src))),
+                        "copy",
+                    ));
+                }
+                if let Some(v) = n.child_by_field_name("value") {
+                    out.extend(self.sources(v).into_iter().map(|(s, _)| (s, "derived")));
                 }
                 out
             }
+            "parenthesized_expression"
+            | "await_expression"
+            | "try_expression"
+            | "reference_expression" => n.named_child(0).map_or_else(Vec::new, |k| self.sources(k)),
+            "binary_expression" => {
+                let mut out = vec![];
+                self.derived_from(n, &mut out);
+                out
+            }
             "macro_invocation" => {
-                if let Some(tt) = n.child_by_field_name("token_tree") {
-                    let mut out = vec![];
-                    let mut c = tt.walk();
-                    for k in tt.named_children(&mut c) {
-                        for (src, _) in self.sources(k) {
-                            out.push((src, "derived"));
-                        }
-                    }
-                    out
-                } else {
-                    vec![]
+                let mut out = vec![];
+                let mut c = n.walk();
+                for tt in n
+                    .named_children(&mut c)
+                    .filter(|k| k.kind() == "token_tree")
+                {
+                    self.derived_from(tt, &mut out);
                 }
+                out
             }
             _ => vec![],
         }
@@ -413,8 +379,7 @@ impl Semantics<'_> {
     }
 
     fn call_expr(&mut self, n: Node) {
-        self.site += 1;
-        let s = self.site;
+        let s = grasp_syntax::site(&mut self.sites, n);
         self.call_expr_with(n, s);
     }
 
@@ -489,7 +454,7 @@ pub(crate) fn populate(ir: &mut Ir, root: Node, source: &[u8], want: Want) {
         want,
         owner: m.clone(),
         module: m,
-        site: 0,
+        sites: std::collections::HashMap::new(),
     };
     v.walk(root);
 }

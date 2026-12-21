@@ -92,6 +92,48 @@ impl Walk<'_> {
         self.children(n);
     }
 
+    fn flow_sources(&mut self, n: Node) -> Vec<(String, &'static str)> {
+        match n.kind() {
+            "identifier" => vec![(
+                format!("local({},{})", quote(&self.owner), quote(self.text(n))),
+                "copy",
+            )],
+            "call_expression" => {
+                let s = grasp_syntax::site(&mut self.sites, n);
+                vec![(format!("result({})", self.at(self.line(n), s)), "copy")]
+            }
+            "selector_expression" => {
+                let mut out = vec![];
+                if let Some(field) = n.child_by_field_name("field") {
+                    out.push((
+                        format!("field(\"any\",{})", quote(self.text(field))),
+                        "copy",
+                    ));
+                }
+                if let Some(op) = n.child_by_field_name("operand") {
+                    for (src, _) in self.flow_sources(op) {
+                        out.push((src, "derived"));
+                    }
+                }
+                out
+            }
+            "parenthesized_expression" | "type_assertion_expression" => n
+                .named_child(0)
+                .map_or_else(Vec::new, |k| self.flow_sources(k)),
+            "binary_expression" | "index_expression" => {
+                let mut out = vec![];
+                let mut c = n.walk();
+                for k in n.named_children(&mut c) {
+                    for (src, _) in self.flow_sources(k) {
+                        out.push((src, "derived"));
+                    }
+                }
+                out
+            }
+            _ => vec![],
+        }
+    }
+
     pub(super) fn ret_stmt(&mut self, n: Node) {
         if self.want.has(Want::PROPAGATES) && has_err_ident(n, self.src) {
             self.ir.propagates.push((self.owner.clone(), self.line(n)));
@@ -99,13 +141,10 @@ impl Walk<'_> {
         if self.want.has(Want::FLOW)
             && let Some(list) = first_non_comment(n)
             && let Some(first) = first_non_comment(list)
-            && first.kind() == "identifier"
         {
-            self.ir.flows.push(Flow {
-                from: format!("local({},{})", quote(&self.owner), quote(self.text(first))),
-                to: format!("ret({})", quote(&self.owner)),
-                kind: "copy",
-            });
+            let dst = format!("ret({})", quote(&self.owner));
+            let srcs = self.flow_sources(first);
+            grasp_syntax::push_flows(&mut self.ir, &dst, srcs);
         }
         self.children(n);
     }
@@ -133,16 +172,15 @@ impl Walk<'_> {
                     }
                 }
             }
-            if self.want.has(Want::FLOW)
-                && let (Some(lh), Some(rh)) = (ls.first(), rs.first())
-                && lh.kind() == "identifier"
-                && rh.kind() == "identifier"
-            {
-                self.ir.flows.push(Flow {
-                    from: format!("local({},{})", quote(&self.owner), quote(self.text(*rh))),
-                    to: format!("local({},{})", quote(&self.owner), quote(self.text(*lh))),
-                    kind: "copy",
-                });
+            if self.want.has(Want::FLOW) {
+                for (lh, rh) in ls.iter().zip(rs.iter()) {
+                    if lh.kind() == "identifier" && self.text(*lh) != "_" {
+                        let dst =
+                            format!("local({},{})", quote(&self.owner), quote(self.text(*lh)));
+                        let srcs = self.flow_sources(*rh);
+                        grasp_syntax::push_flows(&mut self.ir, &dst, srcs);
+                    }
+                }
             }
         }
         self.children(n);
@@ -203,12 +241,10 @@ impl Walk<'_> {
                 if need_args {
                     cargs.push((ArgKey::Pos(i), self.expr(a)));
                 }
-                if need_flow && a.kind() == "identifier" {
-                    self.ir.flows.push(Flow {
-                        from: format!("local({},{})", quote(&self.owner), quote(self.text(a))),
-                        to: format!("input({},{i})", self.at(line, site)),
-                        kind: "copy",
-                    });
+                if need_flow {
+                    let dst = format!("input({},{i})", self.at(line, site));
+                    let srcs = self.flow_sources(a);
+                    grasp_syntax::push_flows(&mut self.ir, &dst, srcs);
                 }
                 self.visit(a);
             }

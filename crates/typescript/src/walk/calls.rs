@@ -209,12 +209,10 @@ impl Walk<'_> {
                     cargs.push((ArgKey::Pos(i), self.expr(a)));
                 }
                 if !owned_test {
-                    if need_flow && a.kind() == "identifier" {
-                        self.ir.flows.push(Flow {
-                            from: format!("local({},{})", quote(&self.owner), quote(self.text(a))),
-                            to: format!("input({},{i})", self.at(line, site)),
-                            kind: "copy",
-                        });
+                    if need_flow {
+                        let dst = format!("input({},{i})", self.at(line, site));
+                        let srcs = self.flow_sources(a);
+                        grasp_syntax::push_flows(&mut self.ir, &dst, srcs);
                     }
                     self.visit(a);
                 }
@@ -233,6 +231,63 @@ impl Walk<'_> {
                 scope: self.scope.clone(),
             });
         }
+    }
+
+    pub(super) fn flow_sources(&mut self, n: Node) -> Vec<(String, &'static str)> {
+        match n.kind() {
+            "identifier" => vec![(
+                format!("local({},{})", quote(&self.owner), quote(self.text(n))),
+                "copy",
+            )],
+            "call_expression" => {
+                let s = grasp_syntax::site(&mut self.sites, n);
+                vec![(format!("result({})", self.at(self.line(n), s)), "copy")]
+            }
+            "member_expression" => {
+                let mut out = vec![];
+                if let Some(prop) = n.child_by_field_name("property") {
+                    out.push((format!("field(\"any\",{})", quote(self.text(prop))), "copy"));
+                }
+                if let Some(obj) = n.child_by_field_name("object") {
+                    for (src, _) in self.flow_sources(obj) {
+                        out.push((src, "derived"));
+                    }
+                }
+                out
+            }
+            "parenthesized_expression" | "await_expression" | "as_expression" => n
+                .named_child(0)
+                .map_or_else(Vec::new, |k| self.flow_sources(k)),
+            "binary_expression"
+            | "template_string"
+            | "template_substitution"
+            | "subscript_expression" => {
+                let mut out = vec![];
+                let mut c = n.walk();
+                for k in n.named_children(&mut c) {
+                    for (src, _) in self.flow_sources(k) {
+                        out.push((src, "derived"));
+                    }
+                }
+                out
+            }
+            _ => vec![],
+        }
+    }
+
+    pub(super) fn assign_expr(&mut self, n: Node) {
+        if self.want.has(Want::FLOW)
+            && let (Some(l), Some(r)) = (
+                n.child_by_field_name("left"),
+                n.child_by_field_name("right"),
+            )
+            && l.kind() == "identifier"
+        {
+            let dst = format!("local({},{})", quote(&self.owner), quote(self.text(l)));
+            let srcs = self.flow_sources(r);
+            grasp_syntax::push_flows(&mut self.ir, &dst, srcs);
+        }
+        self.children(n);
     }
 
     pub(super) fn binary_expr(&mut self, n: Node) {

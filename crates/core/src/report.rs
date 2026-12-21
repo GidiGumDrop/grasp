@@ -1,4 +1,4 @@
-//! Text and JSON output formatting for `grasp check`.
+//! Text, JSON, and SARIF 2.1.0 output formatting for `grasp check`.
 
 use crate::check::{Finding, Outcome};
 use crate::cli::{Args, Failure};
@@ -30,9 +30,14 @@ fn thousands(n: usize) -> String {
     out
 }
 
-fn row(f: &Finding) -> Json {
+fn row(res: &Outcome, f: &Finding) -> Json {
+    let m = res.meta(&f.rule);
     Json::obj([
         ("rule", Json::from(&f.rule)),
+        ("severity", Json::from(&m.severity)),
+        ("title", Json::from(&m.title)),
+        ("why", Json::from(&m.why)),
+        ("fix", Json::from(&m.fix)),
         ("subject", Json::from(&f.subject)),
         ("path", Json::from(&f.path)),
         ("line", Json::Int(f.line)),
@@ -67,10 +72,16 @@ pub fn write_json(out: &mut dyn Write, res: &Outcome, v: &Verdict) -> Result<(),
     let strs = |xs: &[String]| Json::Arr(xs.iter().map(Json::from).collect());
     let doc = Json::obj([
         ("exit", Json::Int(v.code as i64)),
-        ("new", Json::Arr(v.new.iter().map(row).collect())),
+        (
+            "new",
+            Json::Arr(v.new.iter().map(|f| row(res, f)).collect()),
+        ),
         ("accepted", Json::Int(v.accepted as i64)),
         ("fixed", Json::Int(v.fixed)),
-        ("unknown", Json::Arr(res.unknowns.iter().map(row).collect())),
+        (
+            "unknown",
+            Json::Arr(res.unknowns.iter().map(|f| row(res, f)).collect()),
+        ),
         ("vacuous", strs(&v.vacuous)),
         ("not_run", strs(&v.differential)),
         ("parse_errors", strs(&res.parse_errors)),
@@ -88,6 +99,108 @@ pub fn write_json(out: &mut dyn Write, res: &Outcome, v: &Verdict) -> Result<(),
         ("timings", timings(res)),
     ]);
     write!(out, "{}", doc.dump())?;
+    Ok(())
+}
+
+fn sarif_level(severity: &str) -> &'static str {
+    match severity {
+        "error" => "error",
+        "warn" | "warning" => "warning",
+        _ => "note",
+    }
+}
+
+fn sarif_uri(path: &str) -> String {
+    let p = path.replace('\\', "/");
+    p.strip_prefix("./").unwrap_or(&p).to_string()
+}
+
+fn sarif_result(f: &Finding, level: &str, msg: String) -> Json {
+    let uri = sarif_uri(&f.path);
+    let line = f.line.max(1);
+    Json::obj([
+        ("ruleId", Json::from(&f.rule)),
+        ("level", Json::Str(level.into())),
+        ("message", Json::obj([("text", Json::Str(msg))])),
+        (
+            "locations",
+            Json::Arr(vec![Json::obj([(
+                "physicalLocation",
+                Json::obj([
+                    ("artifactLocation", Json::obj([("uri", Json::Str(uri))])),
+                    (
+                        "region",
+                        Json::obj([
+                            ("startLine", Json::Int(line)),
+                            ("snippet", Json::obj([("text", Json::from(&f.snippet))])),
+                        ]),
+                    ),
+                ]),
+            )])]),
+        ),
+    ])
+}
+
+/// Emit SARIF 2.1.0 for GitHub Code Scanning and editor integrations.
+pub fn write_sarif(out: &mut dyn Write, res: &Outcome, v: &Verdict) -> Result<(), Failure> {
+    let rules: Vec<Json> = res
+        .meta
+        .iter()
+        .map(|(id, m)| {
+            Json::obj([
+                ("id", Json::from(id)),
+                (
+                    "shortDescription",
+                    Json::obj([("text", Json::from(&m.title))]),
+                ),
+                ("fullDescription", Json::obj([("text", Json::from(&m.why))])),
+                ("help", Json::obj([("text", Json::from(&m.fix))])),
+                (
+                    "defaultConfiguration",
+                    Json::obj([("level", Json::Str(sarif_level(&m.severity).into()))]),
+                ),
+            ])
+        })
+        .collect();
+    let mut results = Vec::with_capacity(v.new.len() + res.unknowns.len());
+    for f in &v.new {
+        let m = res.meta(&f.rule);
+        let msg = format!("{} ({})\nFix: {}", m.title, f.subject, m.fix);
+        results.push(sarif_result(f, sarif_level(&m.severity), msg));
+    }
+    for f in &res.unknowns {
+        let msg = format!("Could not decide rule `{}` for {}", f.rule, f.subject);
+        results.push(sarif_result(f, "note", msg));
+    }
+    let doc = Json::obj([
+        ("version", Json::Str("2.1.0".into())),
+        (
+            "$schema",
+            Json::Str("https://json.schemastore.org/sarif-2.1.0.json".into()),
+        ),
+        (
+            "runs",
+            Json::Arr(vec![Json::obj([
+                (
+                    "tool",
+                    Json::obj([(
+                        "driver",
+                        Json::obj([
+                            ("name", Json::Str("grasp".into())),
+                            ("version", Json::Str(env!("CARGO_PKG_VERSION").into())),
+                            (
+                                "informationUri",
+                                Json::Str("https://github.com/GidiGumDrop/grasp".into()),
+                            ),
+                            ("rules", Json::Arr(rules)),
+                        ]),
+                    )]),
+                ),
+                ("results", Json::Arr(results)),
+            ])]),
+        ),
+    ]);
+    writeln!(out, "{}", doc.dump())?;
     Ok(())
 }
 

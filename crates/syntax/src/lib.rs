@@ -33,6 +33,17 @@ pub fn hex8(digest: &[u8]) -> String {
     String::from_utf8(buf.to_vec()).expect("hex is ASCII")
 }
 
+/// Append `Flow` edges from every extracted source expression into `dst`.
+pub fn push_flows(ir: &mut Ir, dst: &str, sources: Vec<(String, &'static str)>) {
+    for (from, kind) in sources {
+        ir.flows.push(grasp_ir::Flow {
+            from,
+            to: dst.to_string(),
+            kind,
+        });
+    }
+}
+
 /// First named child of `n` that is not a comment.
 pub fn first_non_comment(n: Node) -> Option<Node> {
     nth_non_comment(n, 0)

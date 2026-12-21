@@ -11,6 +11,7 @@ fn main() {
         Ok(a) => {
             let quick = matches!(a.cmd.as_str(), "check" | "spec")
                 && !a.no_server
+                && a.format.as_deref() != Some("sarif")
                 && a.facts.is_empty()
                 && a.scip.is_empty()
                 && !a.verify_rules
@@ -29,6 +30,9 @@ fn main() {
                     let mut out = std::io::stdout().lock();
                     let r = if a.cmd == "serve" {
                         serve::serve(&a)
+                    } else if a.cmd == "mcp" {
+                        let stdin = std::io::stdin();
+                        grasp_core::mcp::run_stdio(&a, stdin.lock(), &mut out)
                     } else {
                         cli::run(&a, &mut out, None)
                     };

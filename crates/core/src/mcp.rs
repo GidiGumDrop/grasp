@@ -1,0 +1,304 @@
+//! Stdio Model Context Protocol (MCP) server for `grasp`.
+//!
+//! Speaks newline-delimited JSON-RPC 2.0 on the supplied reader/writer so coding agents
+//! (Claude Code, Codex, Cursor, OpenCode) can call `grasp_spec`, `grasp_check`, `grasp_test`,
+//! and `grasp_explain` directly as tools without shell hook glue.
+
+use crate::cli::{self, Args, Failure};
+use crate::guard::Profile;
+use crate::json::Json;
+use crate::json_parse::{self, Value};
+use crate::serve;
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+
+const PROTOCOL_VERSION: &str = "2024-11-05";
+
+fn tool_def(name: &str, desc: &str, props: Vec<(&str, &str, &str)>) -> Json {
+    let fields: Vec<(String, Json)> = props
+        .into_iter()
+        .map(|(k, ty, d)| {
+            (
+                k.to_string(),
+                Json::obj([
+                    ("type", Json::Str(ty.into())),
+                    ("description", Json::Str(d.into())),
+                ]),
+            )
+        })
+        .collect();
+    Json::obj([
+        ("name", Json::Str(name.into())),
+        ("description", Json::Str(desc.into())),
+        (
+            "inputSchema",
+            Json::obj([
+                ("type", Json::Str("object".into())),
+                ("properties", Json::Obj(fields)),
+            ]),
+        ),
+    ])
+}
+
+fn tools_list() -> Json {
+    Json::obj([(
+        "tools",
+        Json::Arr(vec![
+            tool_def(
+                "grasp_spec",
+                "Show all grasp code rules and advice that apply to a file before editing it.",
+                vec![
+                    ("path", "string", "Repository-relative path to inspect"),
+                    ("no_examples", "boolean", "Omit compliant code excerpts"),
+                ],
+            ),
+            tool_def(
+                "grasp_check",
+                "Verify repository code against .grasp/ rules. Returns structured JSON with severity, title, why, fix, and snippet.",
+                vec![
+                    (
+                        "base",
+                        "string",
+                        "Git base revision for change rules (e.g. HEAD)",
+                    ),
+                    (
+                        "errors_only",
+                        "boolean",
+                        "Only fail/report error-severity findings",
+                    ),
+                    ("profile", "string", "Profile: fast, balanced, or strict"),
+                    ("facts", "string", "Optional external JSONL facts file path"),
+                ],
+            ),
+            tool_def(
+                "grasp_test",
+                "Run every rule against its good/bad fixture examples.",
+                vec![],
+            ),
+            tool_def(
+                "grasp_explain",
+                "Show how each rule is evaluated, sized on this repository.",
+                vec![],
+            ),
+        ]),
+    )])
+}
+
+fn id_to_json(v: Option<&Value>) -> Json {
+    match v {
+        Some(Value::Num(n)) if n.fract() == 0.0 => Json::Int(*n as i64),
+        Some(Value::Num(n)) => Json::Float(*n),
+        Some(Value::Str(s)) => Json::Str(s.clone()),
+        _ => Json::Int(0),
+    }
+}
+
+fn run_args(base_args: &Args, mut a: Args) -> (i32, String, String) {
+    a.root = base_args.root.clone();
+    if a.rules.is_none() {
+        a.rules = base_args.rules.clone();
+    }
+    a.no_server = base_args.no_server;
+    let quick = matches!(a.cmd.as_str(), "check" | "spec")
+        && !a.no_server
+        && a.facts.is_empty()
+        && a.scip.is_empty()
+        && !a.verify_rules
+        && a.rules_hash.is_none()
+        && a.profile.is_none()
+        && a.baseline_mode.is_none()
+        && a.max_memory_mb.is_none();
+    if quick && let Some((code, out, err)) = serve::ask(&a) {
+        return (
+            code,
+            String::from_utf8_lossy(&out).into_owned(),
+            String::from_utf8_lossy(&err).into_owned(),
+        );
+    }
+    let (mut out, mut err) = (vec![], vec![]);
+    let code = match cli::run(&a, &mut out, None) {
+        Ok(c) => c,
+        Err(f) => serve::report(f, &mut err),
+    };
+    (
+        code,
+        String::from_utf8_lossy(&out).into_owned(),
+        String::from_utf8_lossy(&err).into_owned(),
+    )
+}
+
+fn call_tool(base_args: &Args, params: &Value) -> Result<Json, String> {
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or("missing tool name")?;
+    let args = params.get("arguments");
+    let get_str = |k: &str| args.and_then(|o| o.get(k)).and_then(Value::as_str);
+    let get_bool = |k: &str| {
+        args.and_then(|o| o.get(k))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+
+    let mut a = Args {
+        cmd: match name {
+            "grasp_spec" => "spec",
+            "grasp_check" => "check",
+            "grasp_test" => "test",
+            "grasp_explain" => "explain",
+            _ => return Err(format!("unknown tool `{name}`")),
+        }
+        .into(),
+        ..Default::default()
+    };
+
+    if name == "grasp_spec" {
+        a.path = get_str("path").map(String::from);
+        a.no_examples = get_bool("no_examples");
+    } else if name == "grasp_check" {
+        a.json = true;
+        a.base = get_str("base").map(String::from);
+        a.errors_only = get_bool("errors_only");
+        if let Some(p) = get_str("profile") {
+            a.profile = Some(Profile::parse(p)?);
+        }
+        if let Some(f) = get_str("facts") {
+            a.facts.push(PathBuf::from(f));
+        }
+    }
+
+    let (code, out, err) = run_args(base_args, a);
+    let mut text = out;
+    if !err.is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&err);
+    }
+    let is_error = code == 2 || (name != "grasp_check" && code != 0);
+    Ok(Json::obj([
+        (
+            "content",
+            Json::Arr(vec![Json::obj([
+                ("type", Json::Str("text".into())),
+                ("text", Json::Str(text)),
+            ])]),
+        ),
+        ("isError", Json::Bool(is_error)),
+    ]))
+}
+
+fn ok_resp(id: Json, result: Json) -> Json {
+    Json::obj([
+        ("jsonrpc", Json::Str("2.0".into())),
+        ("id", id),
+        ("result", result),
+    ])
+}
+
+fn err_resp(id: Json, code: i64, msg: String) -> Json {
+    Json::obj([
+        ("jsonrpc", Json::Str("2.0".into())),
+        ("id", id),
+        (
+            "error",
+            Json::obj([("code", Json::Int(code)), ("message", Json::Str(msg))]),
+        ),
+    ])
+}
+
+/// Handle a single JSON-RPC request line. Returns `None` for notifications (no response required).
+pub fn handle_line(base_args: &Args, line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let req = match json_parse::parse(trimmed) {
+        Ok(v) => v,
+        Err(e) => {
+            return Some(
+                err_resp(Json::Int(0), -32700, format!("parse error: {e}")).dump_compact(),
+            );
+        }
+    };
+    let id_val = req.get("id");
+    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+    let id = id_val.map(|v| id_to_json(Some(v)));
+
+    // Notifications have no `id`.
+    if id.is_none() || method.starts_with("notifications/") {
+        return None;
+    }
+    let id = id.unwrap();
+    let resp = match method {
+        "initialize" => ok_resp(
+            id,
+            Json::obj([
+                ("protocolVersion", Json::Str(PROTOCOL_VERSION.into())),
+                ("capabilities", Json::obj([("tools", Json::obj([]))])),
+                (
+                    "serverInfo",
+                    Json::obj([
+                        ("name", Json::Str("grasp".into())),
+                        ("version", Json::Str(env!("CARGO_PKG_VERSION").into())),
+                    ]),
+                ),
+            ]),
+        ),
+        "ping" => ok_resp(id, Json::obj([])),
+        "tools/list" => ok_resp(id, tools_list()),
+        "tools/call" => {
+            let params = req.get("params").cloned().unwrap_or(Value::Null);
+            match call_tool(base_args, &params) {
+                Ok(r) => ok_resp(id, r),
+                Err(e) => err_resp(id, -32602, e),
+            }
+        }
+        other => err_resp(id, -32601, format!("method not found: {other}")),
+    };
+    Some(resp.dump_compact())
+}
+
+/// Serve MCP requests line-by-line until EOF.
+pub fn run_stdio<R: BufRead, W: Write>(
+    base_args: &Args,
+    reader: R,
+    writer: &mut W,
+) -> Result<i32, Failure> {
+    for line in reader.lines() {
+        let line = line?;
+        if let Some(resp) = handle_line(base_args, &line) {
+            writeln!(writer, "{resp}")?;
+            writer.flush()?;
+        }
+    }
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handles_initialize_and_tools_list() {
+        let a = Args::default();
+        let init = handle_line(
+            &a,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        )
+        .unwrap();
+        assert!(init.contains(PROTOCOL_VERSION));
+        assert!(init.contains("\"grasp\""));
+        let list = handle_line(&a, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).unwrap();
+        assert!(list.contains("grasp_spec"));
+        assert!(list.contains("grasp_check"));
+        assert!(list.contains("grasp_test"));
+        assert!(
+            handle_line(
+                &a,
+                r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+            )
+            .is_none()
+        );
+    }
+}
