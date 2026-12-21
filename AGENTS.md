@@ -24,7 +24,6 @@ crates/      Rust workspace: ir (the IR), syntax (shared tree-sitter helpers), p
 crates/core/tests/
              integration test suite; self_check.rs plants a violation of every .grasp rule
 .grasp/      rules for this repository, with good/bad examples in .grasp/fixtures/<rule>/
-examples/    rules for other codebases (Polar), with their own examples
 scripts/     gate, hooks, and offline table generators (gen-codecs, gen-unicode)
 FACTS.md     every fact a rule can read
 docs/        schema.md (multi-language model, data flow, external facts, advice)

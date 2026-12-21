@@ -38,9 +38,9 @@ fn targets(src: &str, extra: &[(&str, &str)]) -> BTreeSet<String> {
 }
 
 #[test]
-fn polar_fixtures_pass() {
-    let polar = repo_root().join("examples/polar");
-    let out = run_grasp(&["test", "--rules", polar.to_str().unwrap()]);
+fn own_rules_fixtures_pass() {
+    let rules_dir = repo_root().join(".grasp");
+    let out = run_grasp(&["test", "--rules", rules_dir.to_str().unwrap()]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -386,6 +386,6 @@ fn schema_arity_import_source_lines_and_aggregates() {
             .collect::<Vec<_>>(),
         vec!["a"]
     );
-    let polar = rules::load(&repo_root().join("examples/polar")).unwrap();
-    assert!(!polar.used.is_empty());
+    let loaded = rules::load(&repo_root().join(".grasp")).unwrap();
+    assert!(!loaded.used.is_empty());
 }

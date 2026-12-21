@@ -59,7 +59,7 @@ grasp test                         # verify every rule catches its bad fixtures 
 
 ## What a rule looks like
 
-Read `:-` as "if" and `.` as the end of the rule. Here is a cross-file rule from `examples/caddy`:
+Read `:-` as "if" and `.` as the end of the rule. Here is a cross-file rule from [grasp-examples/caddy](https://github.com/GidiGumDrop/grasp-examples/tree/main/caddy):
 every Caddy module must be registered inside `func init()` in the same package.
 
 ```prolog
@@ -114,7 +114,7 @@ optional `{"commit": "<sha>"}` header); missing or stale external facts exit `3`
 Rules live in `.grasp/` at the root of a repository, found the way git finds `.git`; `--rules DIR`
 points elsewhere. A rules file can leave paths out of the codebase with `exclude("generated/*").`
 See [FACTS.md](FACTS.md) for the schema, [docs/schema.md](docs/schema.md) for the
-multi-language model, and [examples/polar](examples/polar) for real rules.
+multi-language model, and [grasp-examples](https://github.com/GidiGumDrop/grasp-examples) for real-world rule packs.
 
 ## How grasp compares
 
@@ -193,16 +193,16 @@ generated tables).
 
 ### Existing violations found across 5 repositories
 
-Rule packs in [examples/](examples/) are derived directly from each repository's own `AGENTS.md`
-(and `.agents/skills/` for tRPC). No target source code is included in this repository.
+Rule packs live in [grasp-examples](https://github.com/GidiGumDrop/grasp-examples) and are derived directly from each repository's own `AGENTS.md`
+(and `.agents/skills/` for tRPC). No target source code is included in either repository.
 
 | Repository | Lang | Source files | Rules in scope | Rules violated | Findings | Cold wall | Peak RSS |
 |---|---|---:|---:|---:|---:|---:|---:|
-| [caddyserver/caddy](https://github.com/caddyserver/caddy) (`examples/caddy`) | Go | 429 | 7 | 5 / 7 | 139 | 1.11s | 59.5 MB |
-| [colinhacks/zod](https://github.com/colinhacks/zod) (`examples/zod`) | TypeScript | 515 | 4 | 3 / 4 | 522 | 0.84s | 56.5 MB |
-| [astral-sh/uv](https://github.com/astral-sh/uv) (`examples/uv`) | Rust | 789 | 6 | 6 / 6 | 1,033 | 8.02s | 278.8 MB |
-| [trpc/trpc](https://github.com/trpc/trpc) (`examples/trpc`) | TypeScript | 1,333 | 5 | 3 / 5 | 375 | 1.00s | 59.2 MB |
-| [polarsource/polar](https://github.com/polarsource/polar) (`examples/polar`, `server/`) | Python | 2,471 | 41 | 29 / 41 | 1,806 | 12.68s | 425.1 MB |
+| [caddyserver/caddy](https://github.com/caddyserver/caddy) ([`caddy`](https://github.com/GidiGumDrop/grasp-examples/tree/main/caddy)) | Go | 429 | 7 | 5 / 7 | 139 | 1.11s | 59.5 MB |
+| [colinhacks/zod](https://github.com/colinhacks/zod) ([`zod`](https://github.com/GidiGumDrop/grasp-examples/tree/main/zod)) | TypeScript | 515 | 4 | 3 / 4 | 522 | 0.84s | 56.5 MB |
+| [astral-sh/uv](https://github.com/astral-sh/uv) ([`uv`](https://github.com/GidiGumDrop/grasp-examples/tree/main/uv)) | Rust | 789 | 6 | 6 / 6 | 1,033 | 8.02s | 278.8 MB |
+| [trpc/trpc](https://github.com/trpc/trpc) ([`trpc`](https://github.com/GidiGumDrop/grasp-examples/tree/main/trpc)) | TypeScript | 1,333 | 5 | 3 / 5 | 375 | 1.00s | 59.2 MB |
+| [polarsource/polar](https://github.com/polarsource/polar) ([`polar`](https://github.com/GidiGumDrop/grasp-examples/tree/main/polar), `server/`) | Python | 2,471 | 41 | 29 / 41 | 1,806 | 12.68s | 425.1 MB |
 
 Rules that live only in prose leak even in active repositories, while machine-enforced rules stay clean
 (e.g., tRPC's `oxlint`-enforced `no-test-hooks`: 0 / 655 vs. prose-only `no-internal-optional-params`:
@@ -222,9 +222,9 @@ Checked 3 latest merged code PRs per repository using the rule packs above:
 ## Evidence so far
 
 Target: [polarsource/polar](https://github.com/polarsource/polar) at `5c34d7c`, `server/` (2,238 Python files,
-1,794,320 facts). [examples/polar](examples/polar) holds 47 rules derived from its `AGENTS.md`, review skills
-and ADRs, with 164 good/bad/unknown fixtures. Polar's source code is **not** included in this repository.
-What was left out, and why: [examples/polar/README.md](examples/polar/README.md).
+1,794,320 facts). [grasp-examples/polar](https://github.com/GidiGumDrop/grasp-examples/tree/main/polar) holds 47 rules derived from its `AGENTS.md`, review skills
+and ADRs, with 164 good/bad/unknown fixtures. Polar's source code is **not** included in either repository.
+What was left out, and why: [polar/README.md](https://github.com/GidiGumDrop/grasp-examples/blob/main/polar/README.md).
 
 - Earlier Polar study (evaluation harness scripts are not included in this repository):
   - `endpoint-auth` vs the live FastAPI app: of 626 endpoints 65 are open; grasp
@@ -236,7 +236,7 @@ What was left out, and why: [examples/polar/README.md](examples/polar/README.md)
 - Performance of the current Rust binary:
   - Polar `server/` (47 rules, 1,794,320 facts): **12.29s / 436 MB** cold CLI (`--no-server`, two-phase
     streaming; `parse 5.8s · link 4.6s · rules 0.4s`), **194–201 ms** warm `grasp serve` repeat check.
-  - [garrytan/gstack](https://github.com/garrytan/gstack) (`examples/gstack`, 3,211 TS/TSX files, 1,506,372 facts):
+  - [garrytan/gstack](https://github.com/garrytan/gstack) ([`gstack`](https://github.com/GidiGumDrop/grasp-examples/tree/main/gstack), 3,211 TS/TSX files, 1,506,372 facts):
     **15.74s / 377 MB** cold CLI (`parse 10.90s · link 2.82s · rules 0.71s`).
   - CPython stdlib 1-rule `module/3` (572 facts): **0.64s / 37 MB** cold.
   - `grasp` self-check (`--base HEAD~5`, ~67k facts): **0.55s / 51 MB** cold.
