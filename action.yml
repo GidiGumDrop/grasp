@@ -41,6 +41,18 @@ inputs:
     description: Repository root to scan
     required: false
     default: .
+  summary:
+    description: Write a rich Markdown PR check summary to GITHUB_STEP_SUMMARY ("true" or "false")
+    required: false
+    default: "true"
+  annotations:
+    description: Emit safe GitHub Actions inline annotations without requiring comment permissions ("true" or "false")
+    required: false
+    default: "true"
+  max-annotations:
+    description: Maximum number of inline annotations to emit (capped at 10 per severity level)
+    required: false
+    default: "20"
 
 outputs:
   exit-code:
@@ -52,13 +64,25 @@ runs:
   steps:
     - name: Install grasp
       shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
       run: |
         set -euo pipefail
-        if [ "${{ inputs.version }}" = "latest" ]; then
-          TAG=$(curl -fsSL https://api.github.com/repos/GidiGumDrop/grasp/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
+        if [ "$INPUT_VERSION" = "latest" ]; then
+          TAG=$(curl -fsSL https://api.github.com/repos/GidiGumDrop/grasp/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
         else
-          TAG="${{ inputs.version }}"
+          TAG="$INPUT_VERSION"
         fi
+        if [ -z "$TAG" ]; then
+          echo "Failed to resolve grasp release tag" >&2
+          exit 2
+        fi
+        case "$TAG" in
+          ""|-*|*..*|*/*|*[!A-Za-z0-9._+-]*)
+            echo "Invalid grasp release tag" >&2
+            exit 2
+            ;;
+        esac
         case "$(uname -s)-$(uname -m)" in
           Linux-x86_64) T=x86_64-unknown-linux-gnu ;;
           Linux-aarch64|Linux-arm64) T=aarch64-unknown-linux-gnu ;;
@@ -82,28 +106,24 @@ runs:
     - name: Run grasp check
       id: run
       shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_RULES: ${{ inputs.rules }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_PROFILE: ${{ inputs.profile }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_FACTS: ${{ inputs.facts }}
+        INPUT_CACHE: ${{ inputs.cache }}
+        INPUT_ROOT: ${{ inputs.root }}
+        INPUT_SUMMARY: ${{ inputs.summary }}
+        INPUT_ANNOTATIONS: ${{ inputs.annotations }}
+        INPUT_MAX_ANNOTATIONS: ${{ inputs.max-annotations }}
       run: |
         set +e
-        ARGS=(check --no-server --rules "${{ inputs.rules }}" --profile "${{ inputs.profile }}")
-        if [ "${{ inputs.cache }}" = "true" ]; then
-          export GRASP_CACHE_DIR="${RUNNER_TEMP}/grasp-cache"
-        else
-          ARGS+=(--no-cache)
+        python3 "$ACTION_PATH/scripts/github_summary.py" run
+        CODE=$?
+        if [ -n "${GITHUB_OUTPUT:-}" ]; then
+          echo "exit-code=${CODE}" >> "$GITHUB_OUTPUT"
         fi
-        if [ -n "${{ inputs.base }}" ]; then
-          ARGS+=(--base "${{ inputs.base }}")
-        fi
-        if [ -n "${{ inputs.facts }}" ]; then
-          ARGS+=(--facts "${{ inputs.facts }}")
-        fi
-        if [ -n "${{ inputs.sarif-file }}" ]; then
-          ARGS+=(--format sarif)
-          grasp "${ARGS[@]}" "${{ inputs.root }}" > "${{ inputs.sarif-file }}"
-          CODE=$?
-        else
-          ARGS+=(--format "${{ inputs.format }}")
-          grasp "${ARGS[@]}" "${{ inputs.root }}"
-          CODE=$?
-        fi
-        echo "exit-code=${CODE}" >> "$GITHUB_OUTPUT"
         exit "${CODE}"
