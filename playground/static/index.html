@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>grasp · Local Rule Playground</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#workspace">Skip to workspace</a>
+
+  <header class="topbar" role="banner">
+    <div class="topbar-left">
+      <div class="brand" aria-label="grasp rule playground">
+        <svg class="brand-mark" viewBox="0 0 28 28" width="24" height="24" aria-hidden="true" focusable="false">
+          <rect x="2" y="2" width="24" height="24" rx="5" fill="none" stroke="#E5A93B" stroke-width="1.8"/>
+          <path d="M10.5 8.5L6.5 14L10.5 19.5" fill="none" stroke="#F5F3EE" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M17.5 8.5L21.5 14L17.5 19.5" fill="none" stroke="#F5F3EE" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="14" cy="14" r="2.1" fill="#E5A93B"/>
+        </svg>
+        <span class="brand-name">grasp</span>
+        <span class="brand-pill">playground</span>
+      </div>
+
+      <div class="control-group">
+        <label class="control-label" for="example-select">Example</label>
+        <select id="example-select" class="select-input" aria-label="Choose a working example"></select>
+      </div>
+    </div>
+
+    <div class="topbar-center">
+      <div class="verdict-bar" role="group" aria-label="Expected verdict">
+        <span class="verdict-label" id="expected-label">Expect</span>
+        <div class="segmented" role="radiogroup" aria-labelledby="expected-label">
+          <button type="button" class="seg-btn" data-expected="fail" role="radio" aria-checked="true">Fail</button>
+          <button type="button" class="seg-btn" data-expected="pass" role="radio" aria-checked="false">Pass</button>
+          <button type="button" class="seg-btn" data-expected="warn" role="radio" aria-checked="false">Warn</button>
+          <button type="button" class="seg-btn" data-expected="any" role="radio" aria-checked="false">Any</button>
+        </div>
+        <div id="verdict-pill" class="verdict-pill status-idle" role="status" aria-live="polite">
+          <span class="pill-dot" aria-hidden="true"></span>
+          <span id="verdict-pill-text">Ready</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <label class="toggle-chip" title="Automatically re-evaluate after edits">
+        <input type="checkbox" id="autorun-toggle" checked>
+        <span>Live</span>
+      </label>
+      <button type="button" id="btn-run" class="btn btn-primary" title="Evaluate rule against snippet (Ctrl+Enter)">
+        Run
+      </button>
+      <button type="button" id="btn-test" class="btn btn-secondary" title="Run real grasp test on good and bad fixtures">
+        grasp test
+      </button>
+      <button type="button" id="btn-share" class="btn btn-ghost" title="Encode state into URL fragment and copy link">
+        Share
+      </button>
+      <button type="button" id="btn-export" class="btn btn-ghost" title="Export rule and good/bad fixture files">
+        Export
+      </button>
+    </div>
+  </header>
+
+  <main id="workspace" class="workspace">
+    <section class="editors-grid" aria-label="Code and Rule Editors">
+      <!-- Code Snippet Editor Pane -->
+      <article class="pane editor-pane" aria-labelledby="snippet-heading">
+        <div class="pane-header">
+          <div class="pane-title-group">
+            <h1 id="snippet-heading" class="pane-title">Snippet</h1>
+            <div class="fixture-tabs" role="tablist" aria-label="Fixture variant">
+              <button type="button" id="tab-bad" class="fixture-tab is-active" role="tab" aria-selected="true" data-variant="bad">
+                <span class="variant-dot dot-bad" aria-hidden="true"></span>
+                <span>Bad</span>
+              </button>
+              <button type="button" id="tab-good" class="fixture-tab" role="tab" aria-selected="false" data-variant="good">
+                <span class="variant-dot dot-good" aria-hidden="true"></span>
+                <span>Good</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="pane-controls">
+            <label class="sr-only" for="lang-select">Language</label>
+            <select id="lang-select" class="select-compact" aria-label="Snippet language">
+              <option value="python">Python</option>
+              <option value="rust">Rust</option>
+              <option value="typescript">TypeScript</option>
+              <option value="go">Go</option>
+            </select>
+
+            <label class="sr-only" for="filename-input">Filename</label>
+            <input
+              type="text"
+              id="filename-input"
+              class="filename-input"
+              value="app.py"
+              spellcheck="false"
+              autocomplete="off"
+              aria-label="Virtual filename"
+              title="Relative path inside isolated temp workspace"
+            >
+          </div>
+        </div>
+
+        <div class="editor-shell" id="code-editor-shell">
+          <div class="editor-gutter" id="code-gutter" aria-hidden="true"></div>
+          <div class="editor-stage">
+            <div class="line-highlight-layer" id="code-line-highlights" aria-hidden="true"></div>
+            <pre class="code-backdrop" id="code-backdrop" aria-hidden="true"><code id="code-highlight"></code></pre>
+            <textarea
+              id="code-editor"
+              class="code-textarea"
+              spellcheck="false"
+              autocomplete="off"
+              autocapitalize="off"
+              autocorrect="off"
+              wrap="off"
+              aria-label="Source code snippet editor"
+              aria-describedby="code-editor-hint"
+            ></textarea>
+          </div>
+        </div>
+
+        <div class="pane-footer">
+          <span id="code-cursor" class="mono-meta">Ln 1, Col 1</span>
+          <span id="code-stats" class="mono-meta">0 lines · 0 B</span>
+          <span id="code-editor-hint" class="hint-meta">Tab indents · Esc exits · Ctrl+Enter runs</span>
+        </div>
+      </article>
+
+      <!-- Rule .lp Editor Pane -->
+      <article class="pane editor-pane" aria-labelledby="rule-heading">
+        <div class="pane-header">
+          <div class="pane-title-group">
+            <h2 id="rule-heading" class="pane-title">Rule <span class="mono-tag">.lp</span></h2>
+            <span id="rule-id-badge" class="meta-badge" title="Detected rule ID">no-eval</span>
+            <span id="rule-scope-badge" class="meta-badge meta-muted" title="Items matched by scope/2">scope: —</span>
+          </div>
+
+          <div class="pane-controls">
+            <label class="sr-only" for="insert-fact-select">Insert fact pattern</label>
+            <select id="insert-fact-select" class="select-compact" aria-label="Insert grasp fact template">
+              <option value="">+ Insert fact…</option>
+              <option value="module(M, Path, python)">module(M, Path, Lang)</option>
+              <option value="def(S, function, M, At)">def(S, Kind, M, At)</option>
+              <option value="call(At, Owner, body, Name)">call(At, Owner, Ctx, Name)</option>
+              <option value="target(At, &quot;pkg.fn&quot;)">target(At, Symbol)</option>
+              <option value="arg(At, 0, Val)">arg(At, Key, Val)</option>
+              <option value="imports(M, Target, At, top)">imports(M, Target, At, top)</option>
+              <option value="dynamic(At, eval)">dynamic(At, Kind)</option>
+              <option value="catches(F, E, At, swallows)">catches(F, E, At, Mode)</option>
+              <option value="async(F)">async(F)</option>
+              <option value="discarded(At)">discarded(At)</option>
+              <option value="awaited(At)">awaited(At)</option>
+              <option value="field_type(S, Name, T)">field_type(S, Name, T)</option>
+              <option value="flow(From, To, copy)">flow(From, To, Kind)</option>
+              <option value="file(Path, code, Lines)">file(Path, Kind, Lines)</option>
+            </select>
+            <button type="button" id="btn-reset" class="btn btn-compact" title="Reset snippet and rule to current example">
+              Reset
+            </button>
+          </div>
+        </div>
+
+        <div class="editor-shell" id="rule-editor-shell">
+          <div class="editor-gutter" id="rule-gutter" aria-hidden="true"></div>
+          <div class="editor-stage">
+            <div class="line-highlight-layer" id="rule-line-highlights" aria-hidden="true"></div>
+            <pre class="code-backdrop" id="rule-backdrop" aria-hidden="true"><code id="rule-highlight"></code></pre>
+            <textarea
+              id="rule-editor"
+              class="code-textarea"
+              spellcheck="false"
+              autocomplete="off"
+              autocapitalize="off"
+              autocorrect="off"
+              wrap="off"
+              aria-label="grasp Datalog rule editor"
+              aria-describedby="rule-editor-hint"
+            ></textarea>
+          </div>
+        </div>
+
+        <div class="pane-footer">
+          <span id="rule-cursor" class="mono-meta">Ln 1, Col 1</span>
+          <span id="rule-stats" class="mono-meta">0 lines · 0 B</span>
+          <span id="rule-editor-hint" class="hint-meta">Local binary · isolated temp dir · no code executed</span>
+        </div>
+      </article>
+    </section>
+
+    <!-- Live Results & Facts Inspector -->
+    <section class="pane inspector-pane" aria-label="Live Evaluation Inspector">
+      <div class="pane-header inspector-header">
+        <div class="inspector-tabs" role="tablist" aria-label="Inspector views">
+          <button type="button" id="itab-findings" class="itab is-active" role="tab" aria-selected="true" aria-controls="panel-findings" data-panel="findings">
+            <span>Findings</span>
+            <span id="badge-findings" class="count-badge">0</span>
+          </button>
+          <button type="button" id="itab-facts" class="itab" role="tab" aria-selected="false" aria-controls="panel-facts" data-panel="facts">
+            <span>Extracted Facts</span>
+            <span id="badge-facts" class="count-badge">0</span>
+          </button>
+          <button type="button" id="itab-test" class="itab" role="tab" aria-selected="false" aria-controls="panel-test" data-panel="test">
+            <span>grasp test</span>
+            <span id="badge-test" class="count-badge">—</span>
+          </button>
+        </div>
+
+        <div class="inspector-meta" aria-live="polite">
+          <span id="meta-timing" class="mono-meta">—</span>
+          <span class="meta-sep" aria-hidden="true">·</span>
+          <span id="meta-binary" class="mono-meta">grasp</span>
+        </div>
+      </div>
+
+      <!-- Findings Panel -->
+      <div id="panel-findings" class="inspector-panel is-active" role="tabpanel" aria-labelledby="itab-findings">
+        <div id="verdict-banner" class="verdict-banner" role="status" aria-live="polite"></div>
+        <div id="diagnostics-box" class="diagnostics-box" hidden></div>
+        <div id="findings-list" class="findings-list"></div>
+      </div>
+
+      <!-- Extracted Facts Panel -->
+      <div id="panel-facts" class="inspector-panel" role="tabpanel" aria-labelledby="itab-facts" hidden>
+        <div class="facts-toolbar">
+          <label class="sr-only" for="facts-filter">Filter extracted facts</label>
+          <input
+            type="search"
+            id="facts-filter"
+            class="search-input"
+            placeholder="Filter facts by predicate, symbol, or line…"
+            autocomplete="off"
+          >
+          <label class="toggle-inline">
+            <input type="checkbox" id="show-lexical-facts">
+            <span>Show lexical facts (mentioned/word)</span>
+          </label>
+          <span id="facts-showing" class="mono-meta"></span>
+        </div>
+        <div id="facts-chips" class="facts-chips" role="group" aria-label="Filter by predicate"></div>
+        <div id="facts-list" class="facts-list" role="region" aria-label="Extracted facts list"></div>
+      </div>
+
+      <!-- grasp test Panel -->
+      <div id="panel-test" class="inspector-panel" role="tabpanel" aria-labelledby="itab-test" hidden>
+        <div class="test-panel-header">
+          <div>
+            <h3 class="test-panel-title">Verify Rule &amp; Fixtures with <code>grasp test</code></h3>
+            <p class="test-panel-desc">
+              Assembles an isolated <code>.grasp/</code> directory containing your rule plus both the
+              <strong>Good</strong> and <strong>Bad</strong> snippet tabs, then invokes the real <code>grasp test</code> command.
+            </p>
+          </div>
+          <button type="button" id="btn-run-test-panel" class="btn btn-primary">Run grasp test</button>
+        </div>
+        <div id="test-output-card" class="test-output-card">
+          <p class="empty-muted">Click <strong>grasp test</strong> to verify both Good and Bad fixtures together.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Export Contribution Modal -->
+  <div id="export-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="export-modal-title" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="export-modal-title" class="modal-title">Export Rule &amp; Fixtures</h2>
+          <p class="modal-subtitle">Ready to drop into <code>.grasp/</code> and verify with <code>grasp test</code>.</p>
+        </div>
+        <button type="button" id="btn-close-export" class="btn-icon" aria-label="Close export dialog">&times;</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="export-form-grid">
+          <div class="field">
+            <label for="export-rule-id">Rule ID</label>
+            <input type="text" id="export-rule-id" class="text-input" spellcheck="false" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="export-good-slug">Good fixture slug</label>
+            <input type="text" id="export-good-slug" class="text-input" spellcheck="false" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="export-bad-slug">Bad fixture slug</label>
+            <input type="text" id="export-bad-slug" class="text-input" spellcheck="false" autocomplete="off">
+          </div>
+        </div>
+
+        <div class="export-verify-row">
+          <button type="button" id="btn-export-verify" class="btn btn-secondary">Verify with grasp test</button>
+          <span id="export-verify-status" class="mono-meta" role="status" aria-live="polite">Not verified yet</span>
+        </div>
+
+        <div class="tree-preview-box">
+          <div class="tree-preview-label">Contribution Layout</div>
+          <pre id="export-tree-preview" class="tree-preview"></pre>
+        </div>
+
+        <div class="export-actions-primary">
+          <button type="button" id="btn-download-zip" class="btn btn-primary">Download .zip Bundle</button>
+          <button type="button" id="btn-copy-cli" class="btn btn-secondary">Copy setup script</button>
+        </div>
+
+        <div class="export-files-list">
+          <div class="export-file-row">
+            <span id="export-path-rule" class="mono-path">.grasp/rule.lp</span>
+            <div class="row-actions">
+              <button type="button" class="btn btn-compact" data-export-action="copy" data-export-kind="rule">Copy</button>
+              <button type="button" class="btn btn-compact" data-export-action="download" data-export-kind="rule">Download</button>
+            </div>
+          </div>
+          <div class="export-file-row">
+            <span id="export-path-good" class="mono-path">.grasp/fixtures/.../good-...</span>
+            <div class="row-actions">
+              <button type="button" class="btn btn-compact" data-export-action="copy" data-export-kind="good">Copy</button>
+              <button type="button" class="btn btn-compact" data-export-action="download" data-export-kind="good">Download</button>
+            </div>
+          </div>
+          <div class="export-file-row">
+            <span id="export-path-bad" class="mono-path">.grasp/fixtures/.../bad-...</span>
+            <div class="row-actions">
+              <button type="button" class="btn btn-compact" data-export-action="copy" data-export-kind="bad">Copy</button>
+              <button type="button" class="btn btn-compact" data-export-action="download" data-export-kind="bad">Download</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>
