@@ -1,18 +1,18 @@
 //! What a call's arguments and a variable are set to, as `arg` and `value` facts read them,
 //! and the calls a value came from.
 
-use crate::emit::Out;
-use crate::names::q;
-use crate::{Id, Linker};
-use grasp_ir::{Binding, Expr, VarKind};
+use crate::fact::Value;
+use crate::{Binding, EMPTY, Expr, Id, Linker};
+use grasp_ir::{PyStr, VarKind};
+use std::borrow::Cow;
+use std::rc::Rc;
 
 /// The calls that produced x, as (site, line): itself, or whatever was assigned to the local
 /// variable.
 pub(crate) fn origins(lk: &mut Linker, x: &Expr, scope: Id) -> Vec<(u32, u32)> {
     match x {
         Expr::Name(n) => {
-            let n = lk.sym(n);
-            let Some(bs) = lk.bound(scope, n) else {
+            let Some(bs) = lk.bound(scope, *n) else {
                 return vec![];
             };
             let mut out = vec![];
@@ -34,84 +34,87 @@ pub(crate) fn origins(lk: &mut Linker, x: &Expr, scope: Id) -> Vec<(u32, u32)> {
 }
 
 /// A parameter's value is chosen by callers, so it is not visible here.
-fn opaque(lk: &mut Linker, sym: &str) -> bool {
-    let (scope, name) = sym.rsplit_once('.').unwrap_or(("", sym));
-    let (scope, name) = (lk.sym(scope), lk.sym(name));
+fn opaque(lk: &mut Linker, sym: Id) -> bool {
+    let (scope, name) = lk.cut(sym);
     let Some(bs) = lk.bound(scope, name) else {
         return false;
     };
     bs.iter().any(|b| matches!(b, Binding::Param { .. }))
 }
 
-pub(crate) fn values(lk: &mut Linker, o: &Out, x: &Expr, scope: Id) -> Vec<String> {
+pub(crate) fn text(s: &PyStr) -> Value<'_> {
+    // A surrogate is not printable, so quoting would mark it the same way.
+    Value::Str(match s.as_str() {
+        Some(s) => Cow::Borrowed(s),
+        None => Cow::Owned(s.to_marked()),
+    })
+}
+
+pub(crate) fn values<'x>(lk: &mut Linker, x: &'x Expr, scope: Id) -> Vec<Value<'x>> {
     let mut out = vec![];
-    value_into(lk, o, x, scope, &mut out);
+    value_into(lk, x, scope, &mut out);
     out
 }
 
-fn value_into(lk: &mut Linker, o: &Out, x: &Expr, scope: Id, out: &mut Vec<String>) {
+fn value_into<'x>(lk: &mut Linker, x: &'x Expr, scope: Id, out: &mut Vec<Value<'x>>) {
     match x {
         Expr::List(xs) | Expr::Union(xs) => {
             for i in xs {
-                value_into(lk, o, i, scope, out);
+                value_into(lk, i, scope, out);
             }
         }
-        // A surrogate is not printable, so q would mark it the same way.
-        Expr::Str(v) => out.push(format!("str({})", q(&v.to_marked()))),
-        Expr::Int(v) if v.unsigned_abs() < 1 << 31 => out.push(format!("int({v})")),
-        Expr::None => out.push("none".into()),
+        Expr::Str(v) => out.push(text(v)),
+        Expr::Int(v) if v.unsigned_abs() < 1 << 31 => out.push(Value::Int(*v as i64)),
+        Expr::None => out.push(Value::Word("none")),
         Expr::FStr(xs) => {
             for i in xs {
                 if let Expr::Attr(_, n) = i {
-                    out.push(format!("attr({})", q(n)));
+                    out.push(Value::Attr(*n));
                 }
             }
-            out.push("other".into());
+            out.push(Value::Word("other"));
         }
-        Expr::Ellipsis => out.push("ellipsis".into()),
-        Expr::Call(_, site, line) => out.push(format!("result({})", o.at(*line, *site))),
-        Expr::Dict(pairs) => dict_values(lk, o, pairs, scope, out),
+        Expr::Ellipsis => out.push(Value::Word("ellipsis")),
+        Expr::Call(_, site, line) => out.push(Value::Result(*line, *site)),
+        Expr::Dict(pairs) => dict_values(lk, pairs, scope, out),
         Expr::Sub(inner, index) => {
-            value_into(lk, o, inner, scope, out);
-            value_into(lk, o, index, scope, out);
+            value_into(lk, inner, scope, out);
+            value_into(lk, index, scope, out);
         }
         Expr::Name(_) | Expr::Attr(..) => {
             if let Expr::Attr(_, n) = x {
-                out.push(format!("attr({})", q(n)));
+                out.push(Value::Attr(*n));
             }
-            let sym = lk.ev(x, scope).sym;
-            match lk.text(sym) {
-                Some(s) if !opaque(lk, &s) => out.push(format!("ref({})", q(&s))),
-                _ => out.push("unknown".into()),
-            }
+            out.push(match lk.ev(x, scope).sym.filter(|&s| s != EMPTY) {
+                Some(s) if !opaque(lk, s) => Value::Ref(s),
+                _ => Value::Word("unknown"),
+            });
         }
-        _ => out.push("other".into()),
+        _ => out.push(Value::Word("other")),
     }
 }
 
 /// Keys one and two levels deep, then the values themselves.
-fn dict_values(
+fn dict_values<'x>(
     lk: &mut Linker,
-    o: &Out,
-    pairs: &[(Option<Expr>, Expr)],
+    pairs: &'x [(Option<Expr>, Expr)],
     scope: Id,
-    out: &mut Vec<String>,
+    out: &mut Vec<Value<'x>>,
 ) {
     for (key, v) in pairs {
         if let Some(key) = key {
-            for k in values(lk, o, key, scope) {
-                out.push(format!("key({k})"));
+            for k in values(lk, key, scope) {
+                let k = Rc::new(k);
+                out.push(Value::Key(k.clone(), None));
                 if let Expr::Dict(inner) = v {
-                    for (k2, _) in inner {
-                        if let Some(k2) = k2 {
-                            for k2 in values(lk, o, k2, scope) {
-                                out.push(format!("key({k},{k2})"));
-                            }
+                    for k2 in inner.iter().filter_map(|(k2, _)| k2.as_ref()) {
+                        for k2 in values(lk, k2, scope) {
+                            out.push(Value::Key(k.clone(), Some(Rc::new(k2))));
                         }
                     }
                 }
             }
         }
-        value_into(lk, o, v, scope, out);
+        value_into(lk, v, scope, out);
     }
 }

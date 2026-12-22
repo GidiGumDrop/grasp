@@ -1,7 +1,7 @@
-//! Text, JSON, and SARIF 2.1.0 output formatting for `grasp check`.
+//! JSON and SARIF 2.1.0 output formatting for `grasp check`.
 
 use crate::check::{Finding, Outcome};
-use crate::cli::{Args, Failure};
+use crate::cli::Failure;
 use crate::json::Json;
 use std::io::Write;
 
@@ -16,18 +16,6 @@ pub struct Verdict {
     pub missing_externals: Vec<String>,
     pub warnings: Vec<String>,
     pub code: i32,
-}
-
-fn thousands(n: usize) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }
 
 fn row(res: &Outcome, f: &Finding) -> Json {
@@ -65,6 +53,7 @@ fn timings(res: &Outcome) -> Json {
         .map(|&(k, v)| (k.to_string(), Json::Float(v)))
         .collect();
     t.push(("n_facts".into(), Json::Int(res.n_facts as i64)));
+    t.push(("n_parsed".into(), Json::Int(res.n_parsed as i64)));
     Json::Obj(t)
 }
 
@@ -201,79 +190,5 @@ pub fn write_sarif(out: &mut dyn Write, res: &Outcome, v: &Verdict) -> Result<()
         ),
     ]);
     writeln!(out, "{}", doc.dump())?;
-    Ok(())
-}
-
-pub fn write_text(
-    out: &mut dyn Write,
-    a: &Args,
-    res: &Outcome,
-    v: &Verdict,
-    block_all: bool,
-) -> Result<(), Failure> {
-    let shown: Vec<&Finding> = if a.errors_only {
-        errors(res, &v.new)
-    } else {
-        v.new.iter().collect()
-    };
-    for f in shown {
-        let m = res.meta(&f.rule);
-        writeln!(
-            out,
-            "{}:{}: {} [{}] {}",
-            f.path, f.line, m.severity, f.rule, m.title
-        )?;
-        writeln!(
-            out,
-            "    {}\n    > {}\n    fix: {}",
-            f.subject, f.snippet, m.fix
-        )?;
-    }
-    let unknowns: Vec<&Finding> = if a.verbose {
-        res.unknowns.iter().collect()
-    } else {
-        blocking(res, block_all)
-    };
-    for f in unknowns {
-        writeln!(
-            out,
-            "{}:{}: unknown [{}] could not be decided\n    {}\n    > {}",
-            f.path, f.line, f.rule, f.subject, f.snippet
-        )?;
-    }
-    for r in &v.vacuous {
-        writeln!(
-            out,
-            "error [{r}] matched nothing in this codebase, so it checks nothing"
-        )?;
-    }
-    for e in &res.parse_errors {
-        writeln!(out, "error: cannot parse {e}")?;
-    }
-    for p in &v.missing_externals {
-        writeln!(
-            out,
-            "unknown: external predicate `{p}` is missing or stale (pass --facts FILE)"
-        )?;
-    }
-    for w in &v.warnings {
-        writeln!(out, "warning: {w}")?;
-    }
-    for r in &v.differential {
-        writeln!(out, "not run [{r}] needs --base REV")?;
-    }
-    writeln!(
-        out,
-        "\n{} new, {} accepted by baseline, {} baseline entries fixed, {} new unknown | {} rules, {} facts | parse {:.1}s link {:.1}s rules {:.1}s",
-        v.new.len(),
-        v.accepted,
-        v.fixed,
-        res.unknowns.len(),
-        res.meta.len(),
-        thousands(res.n_facts),
-        res.time("parse"),
-        res.time("facts"),
-        res.time("rules"),
-    )?;
     Ok(())
 }

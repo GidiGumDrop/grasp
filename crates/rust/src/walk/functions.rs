@@ -3,159 +3,137 @@
 use super::*;
 
 pub(super) struct FnSpec<'a, 't> {
-    pub sym: &'a str,
+    pub sym: Sym,
+    pub name: Sym,
     pub kind: &'static str,
-    pub cls: Option<&'a str>,
-    pub member: &'a str,
+    pub cls: Option<Sym>,
+    pub member: Sym,
     pub attrs: &'a [Node<'t>],
     pub vis: &'static str,
 }
 
+/// What an attribute's path ends in.
+fn attribute<'t>(a: &Node<'t>) -> &'t str {
+    let t = a.text().trim_start_matches("#[");
+    let path = t.split(['(', ']']).next().unwrap_or("");
+    path.rsplit("::").next().unwrap_or("").trim()
+}
+
 impl Walk {
     pub(super) fn function(&mut self, n: Node, spec: FnSpec<'_, '_>) {
-        let FnSpec {
-            sym,
-            kind,
-            cls,
-            member,
-            attrs,
-            vis,
-        } = spec;
-        let m = self.module.clone();
-        let name = sym.rsplit('.').next().unwrap_or(sym).to_string();
-        self.def(n, sym, kind, member);
-        self.bind(member, &name, Binding::Def(sym.into()));
-        self.ir.visibility.push((sym.into(), vis));
-        self.decorate(sym, attrs);
-        self.new_scope(sym, ScopeKind::Function, Some(&m));
+        let (m, sym, member) = (self.module, spec.sym, spec.member);
+        self.def(n, sym, spec.kind, member);
+        self.bind(member, spec.name, Binding::Def(sym));
+        self.ir.visibility.push((sym, spec.vis));
+        self.decorate(sym, spec.attrs);
+        self.ir.new_scope(sym, ScopeKind::Function, Some(m));
         let params = self.params(n, sym);
         let ret = self.returns(n, sym);
-        self.ir.funcs.insert(
-            sym.into(),
-            Func {
-                params,
-                scope: m,
-                cls: cls.map(String::from),
-                ret,
-                prop: false,
-            },
-        );
-        if let Some(body) = n.child_by_field_name("body") {
-            self.function_body(body, sym, attrs);
+        let func = Func {
+            params,
+            scope: m,
+            cls: spec.cls,
+            ret,
+            prop: false,
+        };
+        self.ir.funcs.insert(sym, func);
+        if let Some(body) = n.get(Field::Body) {
+            self.function_body(body, sym, spec.attrs);
         }
     }
 
     /// The parameters of function `sym`, each bound in its scope; their types are refs.
-    fn params(&mut self, n: Node, sym: &str) -> Vec<Param> {
-        let (m, line) = (self.module.clone(), self.line(n));
+    fn params(&mut self, n: Node, sym: Sym) -> Vec<Param<Sym>> {
+        let (m, line) = (self.module, n.line());
         let mut params = vec![];
         for p in n
-            .child_by_field_name("parameters")
-            .map(named)
-            .unwrap_or_default()
+            .get(Field::Parameters)
+            .into_iter()
+            .flat_map(Node::children)
         {
             let (names, ann, role) = match p.kind() {
-                "self_parameter" => (vec!["self".to_string()], None, Some("self")),
-                "parameter" => {
-                    let ann = p.child_by_field_name("type").map(|t| self.ty(t));
-                    let names = p
-                        .child_by_field_name("pattern")
-                        .map(|x| self.pattern_names(x))
-                        .unwrap_or_default();
-                    (names, ann, None)
+                Kind::SelfParameter => (vec!["self"], None, Some("self")),
+                Kind::Parameter => {
+                    let ann = p.get(Field::Type).map(|t| self.ty(t));
+                    let names = p.get(Field::Pattern).map(pattern_names);
+                    (names.unwrap_or_default(), ann, None)
                 }
                 _ => continue,
             };
             let single = names.len() == 1;
-            for pname in names {
-                let a = if single { ann.clone() } else { None };
-                if let Some(x) = a.as_ref().filter(|_| role.is_none()) {
-                    self.ir.refs.push(Ref {
-                        owner: sym.into(),
-                        line,
-                        ctx: "param",
-                        param: Some(pname.clone()),
-                        expr: x.clone(),
-                        scope: m.clone(),
-                    });
+            for name in names {
+                let name = self.names.get(name);
+                let ann = if single { ann.clone() } else { None };
+                if let Some(x) = ann.as_ref().filter(|_| role.is_none()) {
+                    self.ref_of(sym, line, "param", Some(name), x.clone(), m);
                 }
+                let to = Binding::Param {
+                    sym: self.within(sym, name),
+                    ann: ann.clone(),
+                    outer: m,
+                    role,
+                };
+                self.bind(sym, name, to);
                 params.push(Param {
-                    name: pname.clone(),
-                    ann: a.clone(),
+                    name,
+                    ann,
                     role,
                     has_default: false,
                 });
-                self.bind(
-                    sym,
-                    &pname,
-                    Binding::Param {
-                        sym: format!("{sym}.{pname}"),
-                        ann: a,
-                        outer: m.clone(),
-                        role,
-                    },
-                );
             }
         }
         params
     }
 
-    /// The return type, a ref of the header. `Self` stays a name: the linker reads it as the
-    /// receiver's type.
-    fn returns(&mut self, n: Node, sym: &str) -> Option<Expr> {
-        let ret = n.child_by_field_name("return_type").map(|r| {
-            if self.text(r) == "Self" {
-                Expr::Name("Self".into())
-            } else {
-                self.ty(r)
-            }
-        });
-        if let Some(r) = &ret {
+    pub(super) fn ref_of(
+        &mut self,
+        owner: Sym,
+        line: u32,
+        ctx: &'static str,
+        param: Option<Sym>,
+        expr: Expr,
+        scope: Sym,
+    ) {
+        if self.want.has(Want::REFS) {
             self.ir.refs.push(Ref {
-                owner: sym.into(),
-                line: self.line(n),
-                ctx: "header",
-                param: None,
-                expr: r.clone(),
-                scope: self.module.clone(),
+                owner,
+                line,
+                ctx,
+                param,
+                expr,
+                scope,
             });
         }
-        ret
+    }
+
+    /// The return type, a ref of the header. `Self` stays a name: the linker reads it as the
+    /// receiver's type.
+    fn returns(&mut self, n: Node, sym: Sym) -> Option<Expr> {
+        let r = n.get(Field::Result)?;
+        let ret = match r.text() {
+            "Self" => Expr::Name(self.names.get("Self")),
+            _ => self.ty(r),
+        };
+        self.ref_of(sym, n.line(), "header", None, ret.clone(), self.module);
+        Some(ret)
     }
 
     /// The body: what it does, its digest and size, and the test it may be.
-    fn function_body(&mut self, body: Node, sym: &str, attrs: &[Node]) {
-        let saved = (
-            std::mem::replace(&mut self.owner, sym.into()),
-            std::mem::replace(&mut self.scope, sym.into()),
-            std::mem::replace(&mut self.ctx, "body"),
-            std::mem::take(&mut self.asserts),
-            self.param.take(),
-        );
+    fn function_body(&mut self, body: Node, sym: Sym, attrs: &[Node]) {
+        let saved = (self.owner, self.scope, self.ctx, self.asserts);
+        (self.owner, self.scope, self.ctx, self.asserts) = (sym, sym, "body", (0, 0));
         self.walk(body);
         let (strong, weak) = self.asserts;
-        (self.owner, self.scope, self.ctx, self.asserts, self.param) = saved;
-        let hash = self.digest(body);
-        let size = self.size(body);
-        self.ir.bodies.push(Body {
-            sym: sym.into(),
-            hash,
-            size,
-        });
-        let last = |a: &Node| {
-            let t = self.text(*a);
-            let path = t
-                .trim_start_matches("#[")
-                .split(['(', ']'])
-                .next()
-                .unwrap_or("");
-            path.rsplit("::").next().unwrap_or("").trim().to_string()
-        };
-        let collected = attrs.iter().any(|a| last(a) == "test");
-        let panics = attrs.iter().any(|a| last(a) == "should_panic");
+        (self.owner, self.scope, self.ctx, self.asserts) = saved;
+        if self.want.has(Want::BODIES) {
+            let (hash, size) = (digest(body), size(body));
+            self.ir.bodies.push(Body { sym, hash, size });
+        }
+        let collected = attrs.iter().any(|a| attribute(a) == "test");
+        let panics = attrs.iter().any(|a| attribute(a) == "should_panic");
         if collected || self.in_tests {
             self.ir.tests.push(Test {
-                sym: sym.into(),
+                sym,
                 collected,
                 strong: strong + u32::from(panics),
                 weak,
@@ -163,132 +141,105 @@ impl Walk {
         }
     }
 
-    /// The names a pattern binds.
-    pub(super) fn pattern_names(&self, p: Node) -> Vec<String> {
-        let mut out = vec![];
-        let mut todo = vec![p];
-        while let Some(n) = todo.pop() {
-            match n.kind() {
-                "identifier" | "shorthand_field_identifier" => {
-                    let t = self.text(n);
-                    // `None` or `Red` in a pattern is a variant, not a new name.
-                    if t.chars()
-                        .next()
-                        .is_some_and(|c| c.is_lowercase() || c == '_')
-                    {
-                        out.push(t.to_string());
-                    }
-                }
-                "scoped_identifier" | "scoped_type_identifier" | "type_identifier" => {}
-                "tuple_struct_pattern" | "struct_pattern" => {
-                    let kids = named(n);
-                    todo.extend(kids.into_iter().skip(1).rev());
-                }
-                "field_pattern" => match n.child_by_field_name("pattern") {
-                    Some(x) => todo.push(x),
-                    None => todo.extend(named(n)),
-                },
-                _ => todo.extend(named(n).into_iter().rev()),
-            }
-        }
-        out
-    }
-
     pub(super) fn bind_pattern(&mut self, p: Node, value: Expr, ann: Option<Expr>) {
-        let names = self.pattern_names(p);
-        let simple = names.len() == 1
-            && matches!(
-                p.kind(),
-                "identifier" | "mut_pattern" | "ref_pattern" | "captured_pattern"
-            );
-        let scope = self.scope.clone();
+        let names = pattern_names(p);
+        let simple = matches!(
+            p.kind(),
+            Kind::Identifier | Kind::MutPattern | Kind::RefPattern | Kind::CapturedPattern
+        );
+        let scope = self.scope;
+        let mut given = (simple && names.len() == 1).then_some((value, ann));
         for name in names {
-            let (v, a) = if simple {
-                (value.clone(), ann.clone())
-            } else {
-                (Expr::Unknown, None)
+            let name = self.names.get(name);
+            let (value, ann) = given.take().unwrap_or((Expr::Unknown, None));
+            let to = Binding::Var {
+                kind: VarKind::Var,
+                sym: self.within(scope, name),
+                value,
+                ann,
+                scope,
             };
-            self.bind(
-                &scope,
-                &name,
-                Binding::Var {
-                    kind: VarKind::Var,
-                    sym: format!("{scope}.{name}"),
-                    value: v,
-                    ann: a,
-                    scope: scope.clone(),
-                },
-            );
+            self.bind(scope, name, to);
         }
     }
+}
 
-    /// A body's text without comments, every run of whitespace one space, hashed.
-    pub(super) fn digest(&self, block: Node) -> String {
-        let (start, end) = (
-            block.start_byte() + 1,
-            block
-                .end_byte()
-                .saturating_sub(1)
-                .max(block.start_byte() + 1),
-        );
-        let mut cuts = vec![];
-        let mut todo = vec![block];
-        while let Some(n) = todo.pop() {
-            if matches!(n.kind(), "line_comment" | "block_comment") {
-                cuts.push((n.start_byte(), n.end_byte()));
+/// The names a pattern binds.
+fn pattern_names(p: Node<'_>) -> Vec<&str> {
+    let mut out = vec![];
+    let mut todo = vec![p];
+    while let Some(n) = todo.pop() {
+        match n.kind() {
+            Kind::Identifier | Kind::ShorthandField => {
+                let t = n.text();
+                // `None` or `Red` in a pattern is a variant, not a new name.
+                if t.chars()
+                    .next()
+                    .is_some_and(|c| c.is_lowercase() || c == '_')
+                {
+                    out.push(t);
+                }
+            }
+            Kind::ScopedIdentifier | Kind::ScopedTypeIdentifier | Kind::TypeIdentifier => {}
+            Kind::TupleStructPattern | Kind::StructPattern => {
+                let from = todo.len();
+                todo.extend(n.children().skip(1));
+                todo[from..].reverse();
+            }
+            Kind::FieldPattern => match n.get(Field::Pattern) {
+                Some(x) => todo.push(x),
+                None => todo.extend(n.children()),
+            },
+            _ => push_children(&mut todo, n),
+        }
+    }
+    out
+}
+
+/// A body's text without comments, every run of whitespace one space, hashed.
+fn digest(block: Node) -> String {
+    let text = block.text();
+    let inside = text.get(1..text.len().saturating_sub(1)).unwrap_or("");
+    let base = block.start() + 1;
+    let mut words = Vec::with_capacity(inside.len());
+    let mut space = false;
+    let mut add = |part: &str| {
+        for &b in part.as_bytes() {
+            if b.is_ascii_whitespace() {
+                space = !words.is_empty();
                 continue;
             }
-            let mut c = n.walk();
-            todo.extend(n.children(&mut c));
-        }
-        cuts.sort();
-        let mut text = Vec::new();
-        let mut at = start;
-        for (a, b) in cuts {
-            if a >= at && b <= end {
-                text.extend_from_slice(&self.src[at..a]);
-                at = b;
+            if std::mem::take(&mut space) {
+                words.push(b' ');
             }
+            words.push(b);
         }
-        text.extend_from_slice(&self.src[at..end]);
-        let words: Vec<&[u8]> = text
-            .split(|c| c.is_ascii_whitespace())
-            .filter(|w| !w.is_empty())
-            .collect();
-        let joined = words.join(&b' ');
-        let h = Sha256::digest(&joined);
-        h.iter().take(8).map(|b| format!("{b:02x}")).collect()
+    };
+    let mut at = 0;
+    for &(from, to) in block.comments() {
+        add(inside.get(at..(from - base) as usize).unwrap_or(""));
+        at = (to - base) as usize;
     }
+    add(inside.get(at..).unwrap_or(""));
+    grasp_syntax::hex8(&Sha256::digest(&words))
+}
 
-    /// Statements and calls, as a body's size is counted in every language.
-    pub(super) fn size(&self, block: Node) -> u32 {
-        let mut n = 0;
-        let mut todo = vec![block];
-        while let Some(x) = todo.pop() {
-            match x.kind() {
-                "let_declaration"
-                | "expression_statement"
-                | "call_expression"
-                | "macro_invocation"
-                | "function_item" => n += 1,
-                _ => {}
-            }
-            let kids = named(x);
-            if x.kind() == "block"
-                && let Some(tail) = kids.last()
-                && !matches!(
-                    tail.kind(),
-                    "let_declaration"
-                        | "expression_statement"
-                        | "empty_statement"
-                        | "attribute_item"
-                )
-                && !tail.kind().ends_with("_item")
-            {
+/// Statements and calls, as a body's size is counted in every language.
+fn size(block: Node) -> u32 {
+    let mut n = 0;
+    let mut todo = vec![block];
+    while let Some(x) = todo.pop() {
+        match x.kind() {
+            // What a macro is given is not the body's own.
+            Kind::MacroCall => {
                 n += 1;
+                continue;
             }
-            todo.extend(kids);
+            Kind::Let | Kind::ExpressionStatement | Kind::Call | Kind::Function => n += 1,
+            Kind::Block => n += u32::from(x.last().is_some_and(|tail| !tail.kind().stands())),
+            _ => {}
         }
-        n
+        todo.extend(x.children());
     }
+    n
 }

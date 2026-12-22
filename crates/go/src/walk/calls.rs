@@ -2,54 +2,43 @@
 
 use super::*;
 
-fn is_err_not_nil(cond: Node, src: &str) -> bool {
-    if cond.kind() != "binary_expression" {
-        return false;
-    }
-    let (Some(l), Some(op), Some(r)) = (
-        cond.child_by_field_name("left"),
-        cond.child_by_field_name("operator"),
-        cond.child_by_field_name("right"),
-    ) else {
-        return false;
-    };
-    if &src[op.byte_range()] != "!=" {
-        return false;
-    }
-    let (lt, rt) = (&src[l.byte_range()], &src[r.byte_range()]);
-    (lt == "err" && rt == "nil") || (lt == "nil" && rt == "err")
+fn is_err_not_nil(cond: Node) -> bool {
+    let side = |f| cond.get(f).map_or("", Node::text);
+    cond.kind() == Kind::NotEqual
+        && matches!(
+            (side(Field::Left), side(Field::Right)),
+            ("err", "nil") | ("nil", "err")
+        )
 }
 
-fn go_catch_how(body: Node, src: &str) -> &'static str {
-    let mut c = body.walk();
-    let has_code = body.named_children(&mut c).any(|k| k.kind() != "comment");
-    if !has_code {
-        "swallows"
-    } else if has_return_or_panic(body, src) {
+fn go_catch_how(body: Node) -> &'static str {
+    if body.first().is_none() {
+        match body.is_explained() {
+            false => "swallows",
+            true => "explained",
+        }
+    } else if has_return_or_panic(body) {
         "reraises"
     } else {
         "handles"
     }
 }
 
-fn has_return_or_panic(n: Node, src: &str) -> bool {
-    let mut c = n.walk();
-    for k in n.named_children(&mut c) {
+fn has_return_or_panic(n: Node) -> bool {
+    for k in n.children() {
         match k.kind() {
-            "return_statement" => return true,
-            "call_expression" => {
-                if k.child_by_field_name("function")
-                    .is_some_and(|f| &src[f.byte_range()] == "panic")
-                {
+            Kind::Return => return true,
+            Kind::Call => {
+                if k.get(Field::Function).is_some_and(|f| f.text() == "panic") {
                     return true;
                 }
-                if has_return_or_panic(k, src) {
+                if has_return_or_panic(k) {
                     return true;
                 }
             }
-            "comment" | "interpreted_string_literal" | "raw_string_literal" | "func_literal" => {}
+            Kind::Str | Kind::FuncLiteral => {}
             _ => {
-                if has_return_or_panic(k, src) {
+                if has_return_or_panic(k) {
                     return true;
                 }
             }
@@ -58,34 +47,45 @@ fn has_return_or_panic(n: Node, src: &str) -> bool {
     false
 }
 
-fn has_err_ident(n: Node, src: &str) -> bool {
-    if n.kind() == "identifier" && &src[n.byte_range()] == "err" {
+fn has_err_ident(n: Node) -> bool {
+    if n.kind() == Kind::Identifier && n.text() == "err" {
         return true;
     }
-    if matches!(
-        n.kind(),
-        "comment" | "interpreted_string_literal" | "raw_string_literal" | "func_literal"
-    ) {
+    if matches!(n.kind(), Kind::Str | Kind::FuncLiteral) {
         return false;
     }
-    let mut c = n.walk();
-    n.named_children(&mut c).any(|k| has_err_ident(k, src))
+    n.children().any(has_err_ident)
 }
 
-impl Walk<'_> {
+/// Whether a call of `path`, whose last part is `name`, asserts something, and strongly: that a
+/// value is the expected one, rather than merely there. `assert` and `require` are what testify
+/// and the packages like it are called.
+fn assertion(path: &str, name: &str) -> Option<bool> {
+    if matches!(name, "Equal" | "DeepEqual" | "Equalf") {
+        return Some(true);
+    }
+    if path.starts_with("assert.") || path.starts_with("require.") {
+        let says = [
+            "Eq", "Same", "Contains", "Len", "Match", "ErrorIs", "ErrorAs", "Exactly",
+        ];
+        return Some(says.iter().any(|s| name.contains(s)));
+    }
+    let weak = ["Error", "Errorf", "Fatal", "Fatalf", "True", "False"];
+    weak.contains(&name).then_some(false)
+}
+
+impl Walk {
     pub(super) fn if_stmt(&mut self, n: Node) {
         if self.want.has(Want::CATCHES)
-            && let Some(cond) = n.child_by_field_name("condition")
-            && is_err_not_nil(cond, self.src)
+            && let Some(cond) = n.get(Field::Condition)
+            && is_err_not_nil(cond)
         {
-            let how = n
-                .child_by_field_name("consequence")
-                .map_or("handles", |b| go_catch_how(b, self.src));
+            let how = n.get(Field::Body).map_or("handles", |b| go_catch_how(b));
             self.ir.catches.push(Catch {
-                owner: self.owner.clone(),
-                line: self.line(n),
-                expr: Expr::Name("error".into()),
-                scope: self.module.clone(),
+                owner: self.owner,
+                line: n.line(),
+                expr: Expr::Name(self.names.get("error")),
+                scope: self.file,
                 how,
             });
         }
@@ -94,36 +94,29 @@ impl Walk<'_> {
 
     fn flow_sources(&mut self, n: Node) -> Vec<(String, &'static str)> {
         match n.kind() {
-            "identifier" => vec![(
-                format!("local({},{})", quote(&self.owner), quote(self.text(n))),
-                "copy",
-            )],
-            "call_expression" => {
-                let s = grasp_syntax::site(&mut self.sites, n);
-                vec![(format!("result({})", self.at(self.line(n), s)), "copy")]
+            Kind::Identifier => vec![(self.local(n.text()), "copy")],
+            Kind::Call => {
+                let s = self.sites.of(n);
+                vec![(format!("result({})", self.at(n.line(), s)), "copy")]
             }
-            "selector_expression" => {
+            Kind::Selector => {
                 let mut out = vec![];
-                if let Some(field) = n.child_by_field_name("field") {
-                    out.push((
-                        format!("field(\"any\",{})", quote(self.text(field))),
-                        "copy",
-                    ));
+                if let Some(field) = n.get(Field::Field) {
+                    out.push((format!("field(\"any\",{})", quote(field.text())), "copy"));
                 }
-                if let Some(op) = n.child_by_field_name("operand") {
+                if let Some(op) = n.get(Field::Value) {
                     for (src, _) in self.flow_sources(op) {
                         out.push((src, "derived"));
                     }
                 }
                 out
             }
-            "parenthesized_expression" | "type_assertion_expression" => n
-                .named_child(0)
-                .map_or_else(Vec::new, |k| self.flow_sources(k)),
-            "binary_expression" | "index_expression" => {
+            Kind::Parenthesized | Kind::TypeAssertion => {
+                n.first().map_or_else(Vec::new, |k| self.flow_sources(k))
+            }
+            Kind::Binary | Kind::NotEqual | Kind::Index => {
                 let mut out = vec![];
-                let mut c = n.walk();
-                for k in n.named_children(&mut c) {
+                for k in n.children() {
                     for (src, _) in self.flow_sources(k) {
                         out.push((src, "derived"));
                     }
@@ -135,14 +128,13 @@ impl Walk<'_> {
     }
 
     pub(super) fn ret_stmt(&mut self, n: Node) {
-        if self.want.has(Want::PROPAGATES) && has_err_ident(n, self.src) {
-            self.ir.propagates.push((self.owner.clone(), self.line(n)));
+        if self.want.has(Want::PROPAGATES) && has_err_ident(n) {
+            self.ir.propagates.push((self.owner, n.line()));
         }
         if self.want.has(Want::FLOW)
-            && let Some(list) = first_non_comment(n)
-            && let Some(first) = first_non_comment(list)
+            && let Some(first) = n.first()
         {
-            let dst = format!("ret({})", quote(&self.owner));
+            let dst = format!("ret({})", quote(&self.names[self.owner]));
             let srcs = self.flow_sources(first);
             grasp_syntax::push_flows(&mut self.ir, &dst, srcs);
         }
@@ -150,34 +142,21 @@ impl Walk<'_> {
     }
 
     pub(super) fn assign(&mut self, n: Node) {
-        if let (Some(l), Some(r)) = (
-            n.child_by_field_name("left"),
-            n.child_by_field_name("right"),
-        ) {
-            let mut lc = l.walk();
-            let mut rc = r.walk();
-            let ls: Vec<Node> = l
-                .named_children(&mut lc)
-                .filter(|k| k.kind() != "comment")
-                .collect();
-            let rs: Vec<Node> = r
-                .named_children(&mut rc)
-                .filter(|k| k.kind() != "comment")
-                .collect();
+        if let (Some(l), Some(r)) = (n.get(Field::Left), n.get(Field::Right)) {
+            let pairs = || l.children().zip(r.children());
             if self.want.has(Want::DISCARDED) {
-                for (lh, rh) in ls.iter().zip(rs.iter()) {
-                    if self.text(*lh) == "_" && rh.kind() == "call_expression" {
-                        let s = grasp_syntax::site(&mut self.sites, *rh);
-                        self.ir.discarded.push((self.line(*rh), s));
+                for (lh, rh) in pairs() {
+                    if lh.text() == "_" && rh.kind() == Kind::Call {
+                        let s = self.sites.of(rh);
+                        self.ir.discarded.push((rh.line(), s));
                     }
                 }
             }
             if self.want.has(Want::FLOW) {
-                for (lh, rh) in ls.iter().zip(rs.iter()) {
-                    if lh.kind() == "identifier" && self.text(*lh) != "_" {
-                        let dst =
-                            format!("local({},{})", quote(&self.owner), quote(self.text(*lh)));
-                        let srcs = self.flow_sources(*rh);
+                for (lh, rh) in pairs() {
+                    if lh.kind() == Kind::Identifier && lh.text() != "_" {
+                        let dst = self.local(lh.text());
+                        let srcs = self.flow_sources(rh);
                         grasp_syntax::push_flows(&mut self.ir, &dst, srcs);
                     }
                 }
@@ -188,56 +167,59 @@ impl Walk<'_> {
 
     pub(super) fn expr_stmt(&mut self, n: Node) {
         if self.want.has(Want::DISCARDED) {
-            grasp_syntax::record_discarded(&mut self.ir, &mut self.sites, n, "call_expression");
+            let call = n.first().filter(|c| c.kind() == Kind::Call);
+            if let Some(c) = call {
+                let site = self.sites.of(c);
+                self.ir.discarded.push((c.line(), site));
+            }
         }
         self.children(n);
     }
 
     pub(super) fn call(&mut self, n: Node) {
-        let Some(func) = n.child_by_field_name("function") else {
+        let Some(func) = n.get(Field::Function) else {
             return;
         };
-        let ft = self.text(func).to_string();
-        let name = ft.rsplit('.').next().unwrap_or(&ft).to_string();
-        let site = grasp_syntax::site(&mut self.sites, n);
-        let line = self.line(n);
+        let ft = func.text();
+        let name = ft.rsplit('.').next().unwrap_or(ft);
+        let site = self.sites.of(n);
+        let line = n.line();
         if self.want.has(Want::RAISES) && ft == "panic" {
             self.ir.raises.push(Raise {
-                owner: self.owner.clone(),
+                owner: self.owner,
                 line,
                 in_handler: false,
-                expr: Expr::Name("panic".into()),
-                scope: self.module.clone(),
+                expr: Expr::Name(self.names.get("panic")),
+                scope: self.file,
             });
         }
         if self.want.has(Want::DYNAMIC) && ft.starts_with("reflect.") {
             self.ir.dynamic.push((line, site, "reflection"));
         }
-        if matches!(name.as_str(), "Skip" | "Skipf" | "SkipNow") {
+        if matches!(name, "Skip" | "Skipf" | "SkipNow") {
             self.skipped = true;
         }
-        if matches!(name.as_str(), "Equal" | "DeepEqual" | "Equalf") {
-            self.asserts.0 += 1;
-        } else if matches!(
-            name.as_str(),
-            "Error" | "Errorf" | "Fatal" | "Fatalf" | "True" | "False"
-        ) {
-            self.asserts.1 += 1;
+        match assertion(ft, name) {
+            Some(true) => self.asserts.0 += 1,
+            Some(false) => self.asserts.1 += 1,
+            None => {}
         }
         if self.want.0 & (Want::ROUTES | Want::REQUESTS) != 0 {
-            self.record_http(n, &ft, &name, line, site);
+            self.record_http(n, ft, name, line, site);
         }
         if self.want.has(Want::NAMES) {
-            self.ir.mentioned.insert(name.clone());
+            self.ir.mentioned.insert(self.names.get(name));
         }
         self.visit(func);
+        if let Some(types) = n.get(Field::TypeArguments) {
+            self.visit(types);
+        }
         let need_call = self.want.has(Want::CALLS);
         let need_args = self.want.has(Want::ARGS);
         let need_flow = self.want.has(Want::FLOW);
         let mut cargs = vec![];
-        if let Some(args) = n.child_by_field_name("arguments") {
-            let mut c = args.walk();
-            for (i, a) in args.named_children(&mut c).enumerate() {
+        if let Some(args) = n.get(Field::Arguments) {
+            for (i, a) in args.children().enumerate() {
                 if need_args {
                     cargs.push((ArgKey::Pos(i), self.expr(a)));
                 }
@@ -250,46 +232,43 @@ impl Walk<'_> {
             }
         }
         if need_call {
+            let func = self.expr(func);
             self.ir.calls.push(Call {
                 site,
                 line,
-                owner: self.owner.clone(),
+                owner: self.owner,
                 ctx: "body",
                 param: None,
-                name,
-                func: self.expr(func),
+                name: self.names.get(name),
+                func,
                 args: cargs,
-                scope: self.scope.clone(),
+                scope: self.scope,
             });
         }
     }
 
     fn record_http(&mut self, n: Node, ft: &str, name: &str, line: u32, site: u32) {
-        let Some(args) = n.child_by_field_name("arguments") else {
+        let Some(args) = n.get(Field::Arguments) else {
             return;
         };
-        let Some(first) = first_non_comment(args) else {
+        let Some(first) = args.first() else {
             return;
         };
-        if !matches!(
-            first.kind(),
-            "interpreted_string_literal" | "raw_string_literal"
-        ) {
+        if !matches!(first.kind(), Kind::Str) {
             return;
         }
-        let raw = unquote(self.text(first));
+        let raw = unquote(first.text());
+        let owner = || self.names[self.owner].to_string();
         if (name == "HandleFunc" || name == "Handle") && raw.starts_with('/') {
             self.ir
                 .routes
-                .push((self.owner.clone(), "get".into(), canonical_path(raw)));
+                .push((owner(), "get".into(), canonical_path(raw)));
         } else if matches!(name, "GET" | "POST" | "PUT" | "PATCH" | "DELETE")
             && raw.starts_with('/')
         {
-            self.ir.routes.push((
-                self.owner.clone(),
-                name.to_ascii_lowercase(),
-                canonical_path(raw),
-            ));
+            self.ir
+                .routes
+                .push((owner(), name.to_ascii_lowercase(), canonical_path(raw)));
         } else if matches!(ft, "http.Get" | "http.Post")
             && (raw.starts_with('/') || raw.starts_with("http"))
         {

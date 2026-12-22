@@ -72,48 +72,28 @@ impl Pat {
             }
             Pat::Var(v) => env[*v] == id,
             Pat::Fun(f, xs) => {
-                enum Matched {
-                    Fun(Box<[Id]>),
-                    At(Id, u32, u32),
+                let mut made = [0; 3];
+                match terms.get(id) {
+                    Term::Fun(g, ys) if **f == *g && xs.len() == ys.len() => {}
+                    Term::At(p, l, s) if **f == *"at" && xs.len() == 3 => {
+                        let mut int = |n: u32| terms.intern_int(n.into());
+                        made = [p, int(l), int(s)];
+                    }
+                    _ => return false,
                 }
-                let matched = match terms.get(id) {
-                    Term::Fun(g, ys) if f == g && xs.len() == ys.len() => {
-                        Some(Matched::Fun(ys.clone()))
-                    }
-                    Term::At(p, l, s) if f.as_ref() == "at" && xs.len() == 3 => {
-                        Some(Matched::At(*p, *l, *s))
-                    }
-                    _ => None,
+                let mut all = |arith: bool| {
+                    xs.iter().enumerate().all(|(i, x)| {
+                        let arg = |terms: &Terms| match terms.get(id) {
+                            Term::Fun(_, ys) => ys[i],
+                            _ => made[i],
+                        };
+                        x.has_arith() != arith || x.unify(arg(terms), terms, env, trail)
+                    })
                 };
-                match matched {
-                    Some(Matched::Fun(ys)) => {
-                        let pairs = || xs.iter().zip(ys.iter());
-                        pairs()
-                            .filter(|(x, _)| !x.has_arith())
-                            .all(|(x, &y)| x.unify(y, terms, env, trail))
-                            && pairs()
-                                .filter(|(x, _)| x.has_arith())
-                                .all(|(x, &y)| x.unify(y, terms, env, trail))
-                    }
-                    Some(Matched::At(p, l, s)) => {
-                        let ys = [
-                            p,
-                            terms.intern_int(i64::from(l)),
-                            terms.intern_int(i64::from(s)),
-                        ];
-                        let pairs = || xs.iter().zip(ys.iter());
-                        pairs()
-                            .filter(|(x, _)| !x.has_arith())
-                            .all(|(x, &y)| x.unify(y, terms, env, trail))
-                            && pairs()
-                                .filter(|(x, _)| x.has_arith())
-                                .all(|(x, &y)| x.unify(y, terms, env, trail))
-                    }
-                    None => false,
-                }
+                all(false) && all(true)
             }
             Pat::Arith(..) => {
-                matches!((self.eval(terms, env), terms.get(id)), (Some(n), Term::Int(m)) if n == *m)
+                matches!((self.eval(terms, env), terms.get(id)), (Some(n), Term::Int(m)) if n == m)
             }
         }
     }
@@ -121,7 +101,7 @@ impl Pat {
     /// The integer a bound pattern denotes, or None if it is not one.
     fn eval(&self, terms: &Terms, env: &Env) -> Option<i64> {
         let int = |id: Id| match terms.get(id) {
-            Term::Int(n) => Some(*n),
+            Term::Int(n) => Some(n),
             _ => None,
         };
         match self {
@@ -145,11 +125,11 @@ impl Pat {
                     .map(|x| x.lookup(terms, env))
                     .collect::<Result<Vec<_>, _>>()?;
                 match ids.into_iter().collect::<Option<Box<[Id]>>>() {
-                    Some(ids) => terms.find(&Term::Fun(f.clone(), ids)),
+                    Some(ids) => terms.find(Term::Fun(f, &ids)),
                     None => None,
                 }
             }
-            Pat::Arith(..) => terms.find(&Term::Int(self.eval(terms, env).ok_or(Undefined)?)),
+            Pat::Arith(..) => terms.find(Term::Int(self.eval(terms, env).ok_or(Undefined)?)),
         })
     }
 
@@ -163,12 +143,12 @@ impl Pat {
                 let ids = xs
                     .iter()
                     .map(|x| x.build(terms, env))
-                    .collect::<Option<_>>()?;
-                Some(terms.intern(Term::Fun(f.clone(), ids)))
+                    .collect::<Option<Vec<Id>>>()?;
+                Some(terms.intern_fun(f, &ids))
             }
             Pat::Arith(..) => {
                 let n = self.eval(terms, env)?;
-                Some(terms.intern(Term::Int(n)))
+                Some(terms.intern_int(n))
             }
         }
     }

@@ -1,10 +1,12 @@
 //! `grasp spec`, what an agent reads instead of a skill file, and `grasp test`, every rule
 //! against its own good and bad examples.
 
-use crate::check::Session;
-use crate::cli::{Args, Failure, load, outcome, rules_dir};
+use crate::check::{Meta, Session};
+use crate::cli::{Failure, load, outcome, rules_dir};
+use crate::options::Args;
 use crate::rules::RuleSet;
 use crate::source::{self, Files, glob};
+use crate::style::{Style, count};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -80,6 +82,21 @@ fn example(
     locations[best].clone()
 }
 
+/// What a rule or piece of advice asks for.
+fn entry(out: &mut dyn Write, s: Style, id: &str, m: &Meta, kind: &str) -> Result<(), Failure> {
+    let kind = s.severity(kind);
+    writeln!(out, "## {} ({kind})\n{}", s.bold(id), m.title)?;
+    writeln!(
+        out,
+        "{} {}\n{} {}",
+        s.dim("Why:"),
+        m.why,
+        s.dim("Do:"),
+        m.fix
+    )?;
+    Ok(())
+}
+
 pub fn spec(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Result<i32, Failure> {
     let (res, files) = match session {
         Some(s) => {
@@ -87,11 +104,11 @@ pub fn spec(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Res
             (res, s.files().clone())
         }
         None => {
-            let (res, _) = outcome(a, None, true)?;
-            let rules = load(&rules_dir(a)?)?;
-            (res, source::from_dir(&a.root, &rules.exclude))
+            // Examples are read from the tree, the few that are shown.
+            (outcome(a, None, true)?.0, Files::new())
         }
     };
+    let style = Style::of(a);
     let here = a.path.as_deref().unwrap_or("");
     let here = here.rsplit_once('/').map_or(here, |(d, _)| d);
     for (rid, m) in &res.meta {
@@ -100,11 +117,7 @@ pub fn spec(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Res
         {
             continue;
         }
-        writeln!(
-            out,
-            "## {rid} ({})\n{}\nWhy: {}\nDo: {}",
-            m.severity, m.title, m.why, m.fix
-        )?;
+        entry(out, style, rid, m, &m.severity)?;
         let found: Vec<String> = res
             .exemplars
             .get(rid)
@@ -127,7 +140,8 @@ pub fn spec(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Res
             } else {
                 "python"
             };
-            writeln!(out, "Like {p}:{line}:\n```{lang}")?;
+            let place = style.place(&format!("{p}:{line}"));
+            writeln!(out, "{} {place}:\n```{lang}", style.dim("Like"))?;
             for l in code.iter().take(EXCERPT_LINES) {
                 writeln!(out, "{l}")?;
             }
@@ -138,7 +152,7 @@ pub fn spec(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Res
         }
         writeln!(out)?;
     }
-    let advice: Vec<&(String, crate::check::Meta)> = res
+    let advice: Vec<&(String, Meta)> = res
         .advice
         .iter()
         .filter(|(_, m)| match &a.path {
@@ -147,13 +161,10 @@ pub fn spec(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Res
         })
         .collect();
     if !advice.is_empty() {
-        writeln!(out, "### Not checked by grasp\n")?;
+        writeln!(out, "### {}\n", style.bold("Not checked by grasp"))?;
         for (id, m) in advice {
-            writeln!(
-                out,
-                "## {id} (advice)\n{}\nWhy: {}\nDo: {}\n",
-                m.title, m.why, m.fix
-            )?;
+            entry(out, style, id, m, "advice")?;
+            writeln!(out)?;
         }
     }
     Ok(0)
@@ -181,7 +192,8 @@ pub fn test(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
     } else {
         Files::new()
     };
-    let (mut failed, mut seen) = (0, HashMap::<String, Vec<String>>::new());
+    let style = Style::of(a);
+    let (mut failed, mut cases, mut seen) = (0, 0, HashMap::<String, Vec<String>>::new());
     for rule_dir in dirs(&root)
         .into_iter()
         .filter(|d| d.file_name().is_some_and(|n| n != "_common"))
@@ -192,6 +204,9 @@ pub fn test(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
         else {
             continue;
         };
+        if rules.off.contains(&rid) {
+            continue;
+        }
         for case in dirs(&rule_dir) {
             let Some(name) = case.file_name().map(|n| n.to_string_lossy().into_owned()) else {
                 continue;
@@ -201,10 +216,12 @@ pub fn test(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
             let ok = got == want;
             failed += usize::from(!ok);
             seen.entry(rid.clone()).or_default().push(want.clone());
-            if ok {
-                writeln!(out, "ok   {rid}/{name}")?;
-            } else {
-                writeln!(out, "FAIL {rid}/{name}: expected {want}, got {got}")?;
+            cases += 1;
+            if !ok {
+                let label = style.bad("failed");
+                writeln!(out, "{label} {rid}/{name}: expected {want}, got {got}")?;
+            } else if a.verbose {
+                writeln!(out, "{} {rid}/{name}", style.good("ok"))?;
             }
         }
     }
@@ -216,13 +233,22 @@ pub fn test(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
         else {
             continue;
         };
+        if rules.off.contains(rid) {
+            continue;
+        }
         for need in ["bad", "good"] {
             if !seen.get(rid).is_some_and(|w| w.iter().any(|x| x == need)) {
                 failed += 1;
-                writeln!(out, "FAIL {rid}: has no {need} fixture")?;
+                writeln!(out, "{} {rid}: has no {need} example", style.bad("failed"))?;
             }
         }
     }
+    let verdict = match failed {
+        0 => format!("{}:", style.good("Passed")),
+        n => format!("{}: {} in", style.bad("Failed"), count(n, "problem")),
+    };
+    let (cases, rules) = (count(cases, "example"), count(seen.len(), "rule"));
+    writeln!(out, "{verdict} {cases} for {rules}")?;
     Ok(i32::from(failed > 0))
 }
 

@@ -7,14 +7,22 @@ use crate::syntax::{AggFun, Arith, Ast, Atom, CMPS, Cmp, Elem, Lit, Res, Rule, e
 struct P<'a> {
     s: &'a [u8],
     i: usize,
+    seen: (usize, usize), // the last rule's place and line
 }
 
 impl<'a> P<'a> {
+    fn new(text: &'a str) -> Self {
+        P {
+            s: text.as_bytes(),
+            i: 0,
+            seen: (0, 1),
+        }
+    }
+
     fn line(&self) -> usize {
-        1 + self.s[..self.i.min(self.s.len())]
-            .iter()
-            .filter(|&&c| c == b'\n')
-            .count()
+        let (at, line) = self.seen;
+        let end = self.i.min(self.s.len());
+        line + self.s[at..end].iter().filter(|&&c| c == b'\n').count()
     }
 
     fn err<T>(&self, m: &str) -> Res<T> {
@@ -363,6 +371,7 @@ impl<'a> P<'a> {
         const ONE: &str =
             "only a single atom may be derived (no choice, disjunction or constraint)";
         let line = self.line();
+        self.seen = (self.i, line);
         match self.s.get(self.i) {
             Some(b'#') => return self.err("directives are not allowed (only facts and rules)"),
             Some(b'{' | b':' | b'-' | b'&') => return self.err(ONE),
@@ -389,10 +398,7 @@ impl<'a> P<'a> {
 }
 
 pub fn parse(text: &str) -> Res<Vec<Rule>> {
-    let mut p = P {
-        s: text.as_bytes(),
-        i: 0,
-    };
+    let mut p = P::new(text);
     let mut out = vec![];
     loop {
         p.ws()?;
@@ -406,10 +412,7 @@ pub fn parse(text: &str) -> Res<Vec<Rule>> {
 
 /// Parse one ground fact straight into interned ids: `name(args)`, without a final dot.
 pub fn fact(text: &str, terms: &mut Terms, args: &mut Vec<Id>) -> Res<String> {
-    let mut p = P {
-        s: text.as_bytes(),
-        i: 0,
-    };
+    let mut p = P::new(text);
     args.clear();
     let mut name = p.word().to_string();
     let base = name == "was" && p.s.get(p.i) == Some(&b'(');
@@ -433,10 +436,7 @@ pub fn fact(text: &str, terms: &mut Terms, args: &mut Vec<Id>) -> Res<String> {
 
 /// Parse one ground term (e.g. a compound fact argument) straight into an interned id.
 pub fn ground_term(text: &str, terms: &mut Terms) -> Res<Id> {
-    let mut p = P {
-        s: text.as_bytes(),
-        i: 0,
-    };
+    let mut p = P::new(text);
     let id = ground_one(&mut p, terms)?;
     if p.i != p.s.len() {
         return Err(format!("not a ground term: {text}"));

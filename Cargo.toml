@@ -9,6 +9,7 @@ license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+grasp-bytes = { path = "crates/bytes" }
 grasp-core = { path = "crates/core" }
 grasp-engine = { path = "crates/engine" }
 grasp-go = { path = "crates/go" }
@@ -19,13 +20,13 @@ grasp-rust = { path = "crates/rust" }
 grasp-syntax = { path = "crates/syntax" }
 grasp-typescript = { path = "crates/typescript" }
 hashbrown = "0.17"
+memchr = "2.7"
+ruff_python_ast = "0.0.25"
+ruff_python_parser = { version = "0.0.25", features = ["stacker"] }
+ruff_text_size = "0.0.25"
 rustc-hash = "2.1"
 stacker = "0.1"
 sha2 = "0.10"
-tree-sitter = "0.27"
-tree-sitter-go = "0.25"
-tree-sitter-python = "0.25"
-tree-sitter-typescript = "0.23"
 unicode_names2 = "4"
 
 [profile.release]

@@ -71,7 +71,7 @@ fn has_arith(a: &Ast) -> bool {
 }
 
 /// Variables of a term, in order of first appearance.
-fn collect(a: &Ast, out: &mut Vec<Ast>) {
+pub(crate) fn collect(a: &Ast, out: &mut Vec<Ast>) {
     match a {
         Ast::Var(_) if !out.contains(a) => out.push(a.clone()),
         Ast::Fun(_, xs) => xs.iter().for_each(|x| collect(x, out)),
@@ -83,7 +83,7 @@ fn collect(a: &Ast, out: &mut Vec<Ast>) {
     }
 }
 
-fn lit_vars(l: &Lit, out: &mut Vec<Ast>) {
+pub(crate) fn lit_vars(l: &Lit, out: &mut Vec<Ast>) {
     match l {
         Lit::Atom { atom, .. } => atom.args.iter().for_each(|a| collect(a, out)),
         Lit::Cmp(_, a, b) => {
@@ -103,7 +103,7 @@ fn elem_vars(e: &Elem, out: &mut Vec<Ast>) {
 }
 
 /// `v` appears in `a` where matching binds it (not inside arithmetic).
-fn occurs(a: &Ast, v: &Ast) -> bool {
+pub(crate) fn occurs(a: &Ast, v: &Ast) -> bool {
     match a {
         Ast::Fun(_, xs) => xs.iter().any(|x| occurs(x, v)),
         a => a == v,
@@ -194,9 +194,9 @@ impl Engine {
                 vars.push(v.clone());
                 vars.len() - 1
             })),
-            Ast::Int(n) => Pat::Id(self.terms.intern(Term::Int(*n))),
-            Ast::Const(s) => Pat::Id(self.terms.intern(Term::Const(s.as_str().into()))),
-            Ast::Str(s) => Pat::Id(self.terms.intern(Term::Str(s.as_str().into()))),
+            Ast::Int(n) => Pat::Id(self.terms.intern_int(*n)),
+            Ast::Const(s) => Pat::Id(self.terms.intern_const(s)),
+            Ast::Str(s) => Pat::Id(self.terms.intern_str(s)),
             Ast::Fun(f, xs) => {
                 let xs: Vec<Pat> = xs.iter().map(|x| self.pat(x, vars)).collect();
                 match xs
@@ -204,7 +204,7 @@ impl Engine {
                     .map(|x| if let Pat::Id(i) = x { Some(*i) } else { None })
                     .collect::<Option<Box<[Id]>>>()
                 {
-                    Some(ids) => Pat::Id(self.terms.intern(Term::Fun(f.as_str().into(), ids))),
+                    Some(ids) => Pat::Id(self.terms.intern_fun(f, &ids)),
                     None => Pat::Fun(f.as_str().into(), xs),
                 }
             }
@@ -212,7 +212,7 @@ impl Engine {
                 let (x, y) = (self.pat(x, vars), self.pat(y, vars));
                 let int = |p: &Pat, e: &Self| match p {
                     Pat::Id(i) => match e.terms.get(*i) {
-                        Term::Int(n) => Some(*n),
+                        Term::Int(n) => Some(n),
                         _ => None,
                     },
                     _ => None,
@@ -223,7 +223,7 @@ impl Engine {
                     _ => None,
                 };
                 match folded {
-                    Some(n) => Pat::Id(self.terms.intern(Term::Int(n))),
+                    Some(n) => Pat::Id(self.terms.intern_int(n)),
                     None => Pat::Arith(*op, Box::new(x), Box::new(y)),
                 }
             }

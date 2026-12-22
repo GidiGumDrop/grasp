@@ -1,47 +1,71 @@
 //! The grasp command. See `grasp_core::cli`.
 
-use grasp_core::cli;
-use grasp_core::serve;
-use std::io::Write;
+use grasp_core::cli::{self, Failure};
+use grasp_core::options::{self, Args};
+use grasp_core::style::Style;
+use grasp_core::{hook, serve};
+use std::io::{IsTerminal, Write};
+
+/// Whether a running server can answer this: it knows only the plain options.
+fn quick(a: &Args) -> bool {
+    matches!(a.cmd.as_str(), "check" | "spec")
+        && !a.no_server
+        && !a.no_cache
+        && a.format.as_deref() != Some("sarif")
+        && a.facts.is_empty()
+        && a.scip.is_empty()
+        && !a.verify_rules
+        && a.rules_hash.is_none()
+        && a.profile.is_none()
+        && a.baseline_mode.is_none()
+        && a.max_memory_mb.is_none()
+        && std::env::var_os("GRASP_NO_SERVER").is_none()
+}
+
+/// Whether what goes to `stream` is read on a terminal that shows colours.
+fn colours(stream: &impl IsTerminal) -> bool {
+    stream.is_terminal()
+        && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+        && std::env::var_os("TERM").is_none_or(|t| t != "dumb")
+}
+
+fn run(a: &Args) -> i32 {
+    if let Some((code, out, err)) = quick(a).then(|| serve::ask(a)).flatten() {
+        let _ = std::io::stdout().write_all(&out);
+        let _ = std::io::stderr().write_all(&err);
+        return code;
+    }
+    let mut out = std::io::stdout().lock();
+    let r = match a.cmd.as_str() {
+        "serve" => serve::serve(a),
+        "hook" => hook::run(a, &mut std::io::stdin(), &mut out, &mut std::io::stderr()),
+        "mcp" => grasp_core::mcp::run_stdio(a, std::io::stdin().lock(), &mut out),
+        _ => cli::run(a, &mut out, None),
+    };
+    r.unwrap_or_else(|f| serve::report(f, Style::of(a), &mut std::io::stderr()))
+}
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let code = match cli::parse(&argv) {
-        Err(f) => serve::report(f, &mut std::io::stderr()),
-        Ok(a) => {
-            let quick = matches!(a.cmd.as_str(), "check" | "spec")
-                && !a.no_server
-                && a.format.as_deref() != Some("sarif")
-                && a.facts.is_empty()
-                && a.scip.is_empty()
-                && !a.verify_rules
-                && a.rules_hash.is_none()
-                && a.profile.is_none()
-                && a.baseline_mode.is_none()
-                && a.max_memory_mb.is_none()
-                && std::env::var_os("GRASP_NO_SERVER").is_none();
-            match quick.then(|| serve::ask(&a)).flatten() {
-                Some((code, out, err)) => {
-                    let _ = std::io::stdout().write_all(&out);
-                    let _ = std::io::stderr().write_all(&err);
-                    code
-                }
-                None => {
-                    let mut out = std::io::stdout().lock();
-                    let r = if a.cmd == "serve" {
-                        serve::serve(&a)
-                    } else if a.cmd == "mcp" {
-                        let stdin = std::io::stdin();
-                        grasp_core::mcp::run_stdio(&a, stdin.lock(), &mut out)
-                    } else {
-                        cli::run(&a, &mut out, None)
-                    };
-                    match r {
-                        Ok(code) => code,
-                        Err(f) => serve::report(f, &mut std::io::stderr()),
-                    }
-                }
-            }
+    let code = match options::parse(&argv) {
+        Ok(mut a) => {
+            a.color.get_or_insert(colours(&std::io::stdout()));
+            run(&a)
+        }
+        // Asked for, so it goes where a pager can have it.
+        Err(f @ (Failure::Help(_) | Failure::Version)) => {
+            let a = Args {
+                color: Some(colours(&std::io::stdout())),
+                ..Args::default()
+            };
+            serve::report(f, Style::of(&a), &mut std::io::stdout())
+        }
+        Err(f) => {
+            let a = Args {
+                color: Some(colours(&std::io::stderr())),
+                ..Args::default()
+            };
+            serve::report(f, Style::of(&a), &mut std::io::stderr())
         }
     };
     let _ = std::io::stdout().flush();

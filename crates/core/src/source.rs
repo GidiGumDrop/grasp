@@ -1,10 +1,11 @@
 //! Snapshots of a source tree: `(path, bytes)` for each source file, from the working tree or
 //! from a git revision, and cheap stamps to tell which files changed.
 
+use crate::pipeline::threads;
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 
 /// Path -> content, sorted by path.
 pub type Files = BTreeMap<String, Vec<u8>>;
@@ -129,43 +130,6 @@ fn walk(root: &Path, exclude: &[String]) -> Vec<(String, std::path::PathBuf)> {
     out
 }
 
-pub fn read_all(root: &Path, exclude: &[String]) -> Vec<(String, Vec<u8>)> {
-    let listed = walk(root, exclude);
-    if listed.len() < 64 {
-        return listed
-            .into_iter()
-            .map(|(p, full)| (p, std::fs::read(full).unwrap_or_default()))
-            .collect();
-    }
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(listed.len());
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    type FileEntry = (String, Vec<u8>);
-    let done: Vec<Vec<(usize, FileEntry)>> = std::thread::scope(|s| {
-        let workers: Vec<_> = (0..threads)
-            .map(|_| {
-                s.spawn(|| {
-                    let mut mine = vec![];
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some((p, full)) = listed.get(i) else {
-                            return mine;
-                        };
-                        mine.push((i, (p.clone(), std::fs::read(full).unwrap_or_default())));
-                    }
-                })
-            })
-            .collect();
-        workers.into_iter().filter_map(|w| w.join().ok()).collect()
-    });
-    let mut out: Vec<Option<(String, Vec<u8>)>> = (0..listed.len()).map(|_| None).collect();
-    for (i, item) in done.into_iter().flatten() {
-        out[i] = Some(item);
-    }
-    out.into_iter().flatten().collect()
-}
-
 pub fn from_dir(root: &Path, exclude: &[String]) -> Files {
     walk(root, exclude)
         .into_iter()
@@ -179,21 +143,32 @@ pub type Stamp = (i64, i64, u64, u64);
 
 pub fn stamps(root: &Path, exclude: &[String]) -> BTreeMap<String, Stamp> {
     use std::os::unix::fs::MetadataExt;
+    let stamp = |full: &Path| {
+        let m = std::fs::metadata(full).ok()?;
+        let ns = |s: i64, n: i64| s * 1_000_000_000 + n;
+        Some((
+            ns(m.mtime(), m.mtime_nsec()),
+            ns(m.ctime(), m.ctime_nsec()),
+            m.size(),
+            m.ino(),
+        ))
+    };
+    let mut files = walk(root, exclude);
+    let share = files.len().div_ceil(threads(files.len())).max(1);
     let mut out = BTreeMap::new();
-    for (p, full) in walk(root, exclude) {
-        if let Ok(m) = std::fs::metadata(&full) {
-            let ns = |s: i64, n: i64| s * 1_000_000_000 + n;
-            out.insert(
-                p,
-                (
-                    ns(m.mtime(), m.mtime_nsec()),
-                    ns(m.ctime(), m.ctime_nsec()),
-                    m.size(),
-                    m.ino(),
-                ),
-            );
+    std::thread::scope(|s| {
+        let parts = files.chunks_mut(share).map(|part| {
+            s.spawn(move || {
+                let each = part
+                    .iter_mut()
+                    .map(|(p, full)| Some((std::mem::take(p), stamp(full)?)));
+                each.flatten().collect::<Vec<_>>()
+            })
+        });
+        for part in parts.collect::<Vec<_>>() {
+            out.extend(part.join().expect("reading a stamp does not fail"));
         }
-    }
+    });
     out
 }
 
@@ -201,27 +176,15 @@ pub fn read(root: &Path, path: &str) -> Vec<u8> {
     std::fs::read(root.join(path)).unwrap_or_default()
 }
 
-fn git(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
-    let mut child = Command::new("git")
+/// What a git command prints.
+pub fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = Command::new("git")
         .arg("-C")
         .arg(root)
         .args(args)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stdin(Stdio::null())
+        .output()
         .map_err(|e| format!("cannot run git: {e}"))?;
-    if let Some(data) = input {
-        let mut stdin = child.stdin.take().expect("stdin is piped");
-        let data = data.to_vec();
-        // Written from another thread: git's output could otherwise fill its pipe first.
-        std::thread::spawn(move || stdin.write_all(&data));
-    }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err(format!(
             "git {}: {}",
@@ -232,9 +195,10 @@ fn git(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, Stri
     Ok(out.stdout)
 }
 
-/// The tree at `rev`, limited to `root` (which may be a subdirectory).
-pub fn from_git(root: &Path, rev: &str, exclude: &[String]) -> Result<Files, String> {
-    let listing = git(root, &["ls-tree", "-r", "-z", rev, "."], None)?;
+/// The source files in the tree at `rev`, limited to `root` (which may be a subdirectory), and
+/// the names of their blobs.
+pub fn blobs(root: &Path, rev: &str, exclude: &[String]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let listing = git(root, &["ls-tree", "-r", "-z", rev, "."])?;
     let mut entries = vec![];
     for e in listing.split(|&b| b == 0).filter(|e| !e.is_empty()) {
         let Some(tab) = e.iter().position(|&b| b == b'\t') else {
@@ -246,36 +210,70 @@ pub fn from_git(root: &Path, rev: &str, exclude: &[String]) -> Result<Files, Str
             entries.push((path, meta[2].to_vec()));
         }
     }
-    let mut out = Files::new();
+    Ok(entries)
+}
+
+/// The files of the tree at `rev`, as `blobs` lists them.
+pub fn from_git(root: &Path, rev: &str, exclude: &[String]) -> Result<Files, String> {
+    let entries = blobs(root, rev, exclude)?;
     if entries.is_empty() {
-        return Ok(out);
+        return Ok(Files::new());
     }
-    let mut ask: Vec<u8> = entries
-        .iter()
-        .flat_map(|(_, sha)| [&sha[..], b"\n"].concat())
-        .collect();
-    ask.push(b'\n');
-    let raw = git(root, &["cat-file", "--batch"], Some(&ask))?;
-    let mut i = 0;
-    for (path, _) in entries {
-        let tail = raw.get(i..).ok_or("git cat-file: short output")?;
-        let end = i + tail
-            .iter()
-            .position(|&b| b == b'\n')
-            .ok_or("git cat-file: short output")?;
-        let header = String::from_utf8_lossy(&raw[i..end]);
+    let mut contents = Blobs::ask(root, entries.iter().map(|(_, name)| &name[..]))?;
+    let entries = entries.iter();
+    entries
+        .map(|(path, _)| Ok((path.clone(), contents.next()?)))
+        .collect()
+}
+
+/// A running `git cat-file --batch`.
+pub(crate) struct Blobs {
+    child: Child,
+    out: BufReader<ChildStdout>,
+}
+
+impl Blobs {
+    /// Ask for the blobs called `names`.
+    pub fn ask<'n>(root: &Path, names: impl Iterator<Item = &'n [u8]>) -> Result<Blobs, String> {
+        let mut child = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("cannot run git: {e}"))?;
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let out = BufReader::new(child.stdout.take().expect("stdout is piped"));
+        let ask: Vec<u8> = names.flat_map(|n| [n, b"\n"].concat()).collect();
+        // Written from another thread: git's output could otherwise fill its pipe first.
+        std::thread::spawn(move || stdin.write_all(&ask));
+        Ok(Blobs { child, out })
+    }
+
+    /// The next one asked for.
+    pub fn next(&mut self) -> Result<Vec<u8>, String> {
+        let short = |_| "git cat-file: short output".to_string();
+        let mut header = String::new();
+        self.out.read_line(&mut header).map_err(short)?;
         let size: usize = header
-            .split(' ')
+            .split_whitespace()
             .nth(2)
             .and_then(|s| s.parse().ok())
             .ok_or("git cat-file: bad header")?;
-        let start = end.checked_add(1).ok_or("git cat-file: overflow")?;
-        let stop = start.checked_add(size).ok_or("git cat-file: overflow")?;
-        let slice = raw.get(start..stop).ok_or("git cat-file: short output")?;
-        out.insert(path, slice.to_vec());
-        i = stop.checked_add(1).ok_or("git cat-file: overflow")?;
+        let mut bytes = vec![0; size];
+        self.out.read_exact(&mut bytes).map_err(short)?;
+        self.out.read_exact(&mut [0]).map_err(short)?;
+        Ok(bytes)
     }
-    Ok(out)
+}
+
+impl Drop for Blobs {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-//! Rust source to grasp IR, with tree-sitter. One linker resolves each language and rules read
+//! Rust source to grasp IR. One linker resolves each language and rules read
 //! Rust through the same schema as Python, TypeScript, and Go (docs/schema.md).
 //!
 //! How Rust maps onto it:
@@ -18,31 +18,14 @@
 //! parameters, `?` and `.await` results), and code under `#[cfg]` is read whatever the flags.
 
 mod crates;
+mod parse;
 mod prelude;
 mod semantics;
 mod walk;
 
 pub use crates::{Crate, crate_of, module_name};
-use grasp_ir::{Ir, Want};
-use tree_sitter::{Node, Parser};
-
-thread_local! {
-    static PARSER: std::cell::RefCell<Option<Parser>> = const { std::cell::RefCell::new(None) };
-}
-
-pub(crate) fn tree(source: &[u8]) -> Result<tree_sitter::Tree, String> {
-    PARSER.with_borrow_mut(|slot| {
-        if slot.is_none() {
-            let mut p = Parser::new();
-            p.set_language(&tree_sitter_rust::LANGUAGE.into())
-                .map_err(|e| e.to_string())?;
-            *slot = Some(p);
-        }
-        slot.as_mut()
-            .and_then(|p| p.parse(source, None))
-            .ok_or_else(|| "the parser gave up".to_string())
-    })
-}
+use grasp_ir::{Ir, Numbered, Want};
+use parse::{Kind, Node};
 
 /// One file's IR, as module `module` of the crate whose root module is `root` (see
 /// `module_name`). A file that does not parse gives an IR with only `error`.
@@ -52,32 +35,28 @@ pub fn parse(path: &str, module: &str, root: &str, source: &[u8]) -> Ir {
 
 /// One file's IR, extracting only the optional semantic facts in `want`.
 pub fn parse_with(path: &str, module: &str, root: &str, source: &[u8], want: Want) -> Ir {
-    let fail = |e: String| Ir {
-        path: path.into(),
-        module: module.into(),
-        error: Some(e),
-        lang: "rust",
-        ..Default::default()
-    };
-    if std::str::from_utf8(source).is_err() {
+    read(path, module, root, source, want).text()
+}
+
+/// The same with its names in a table.
+pub fn read(path: &str, module: &str, root: &str, source: &[u8], want: Want) -> Numbered {
+    let fail = |e: String| Numbered::empty(path, module, "rust", Some(e));
+    let Ok(text) = std::str::from_utf8(source) else {
         return fail("SyntaxError: the file is not UTF-8".into());
-    }
-    let t = match tree(source) {
-        Ok(t) => t,
-        Err(e) => return fail(e),
     };
-    if t.root_node().has_error() {
-        return fail(format!(
-            "SyntaxError: line {}",
-            grasp_syntax::first_error(t.root_node())
-        ));
+    let tree = match parse::parse(text) {
+        Ok(t) => t,
+        Err(line) => return fail(format!("SyntaxError: line {line}")),
+    };
+    let file = Numbered::empty(path, module, "rust", None);
+    let (mut file, sites) = grasp_syntax::deep(|| walk::Walk::run(file, root, want, tree.root()));
+    semantics::populate(&mut file, sites, tree.root(), source, want);
+    if want.has(Want::NAMES) {
+        grasp_syntax::mention::note(&mut file, text, tree.comments(0, u32::MAX));
     }
-    let mut ir = grasp_syntax::deep(|| walk::Walk::run(path, module, root, source, t.root_node()));
-    semantics::populate(&mut ir, t.root_node(), source, want);
-    ir.trim(want);
-    let newlines = source.iter().filter(|&&c| c == b'\n').count();
-    ir.lines = (newlines + usize::from(!source.is_empty() && !source.ends_with(b"\n"))) as u32;
-    ir
+    file.ir.trim(want);
+    file.ir.lines = tree.line_count();
+    file
 }
 
 /// Each file's IR, in order, from (path, module, root, source), on every core.
@@ -93,32 +72,31 @@ pub fn parse_many_with(files: &[(String, String, String, Vec<u8>)], want: Want) 
 /// The lines of the function, struct, enum, trait or impl that starts on `line`, attributes
 /// included: (first, last).
 pub fn definition(source: &[u8], line: usize) -> Option<(usize, usize)> {
-    let t = tree(source).ok()?;
-    let mut c = t.root_node().walk();
-    let mut todo = vec![t.root_node()];
-    while let Some(n) = todo.pop() {
-        let item = matches!(
-            n.kind(),
-            "function_item"
-                | "struct_item"
-                | "enum_item"
-                | "trait_item"
-                | "impl_item"
-                | "union_item"
-        );
-        if item && n.start_position().row + 1 == line {
-            let mut first = line;
-            let mut p = n.prev_named_sibling();
-            while let Some(a) = p.filter(|a| a.kind() == "attribute_item") {
-                first = a.start_position().row + 1;
-                p = a.prev_named_sibling();
+    let tree = parse::parse(std::str::from_utf8(source).ok()?).ok()?;
+    let mut todo = vec![tree.root()];
+    while let Some(list) = todo.pop() {
+        // Where the attributes just before begin.
+        let mut above = None;
+        for n in list.children() {
+            if n.kind() == Kind::AttributeItem {
+                above.get_or_insert(n.line());
+                continue;
             }
-            return Some((first, n.end_position().row + 1));
-        }
-        if n.start_position().row < line {
-            let kids: Vec<Node> = n.children(&mut c).collect();
-            todo.extend(kids.into_iter().rev());
+            let first = above.take().unwrap_or(n.line());
+            if n.line() as usize == line && defines(n) {
+                return Some((first as usize, n.end_line() as usize));
+            }
+            if n.line() as usize <= line && n.end_line() as usize >= line {
+                todo.push(n);
+            }
         }
     }
     None
+}
+
+fn defines(n: Node) -> bool {
+    matches!(
+        n.kind(),
+        Kind::Function | Kind::Struct | Kind::Enum | Kind::Trait | Kind::Impl | Kind::Union
+    )
 }

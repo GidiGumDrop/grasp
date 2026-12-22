@@ -1,231 +1,214 @@
-//! Expressions, visited in the reference's order.
+//! Expressions.
 
 use super::*;
+use ruff_python_ast::{
+    Comprehension, ExprCall, ExprCompare, InterpolatedStringElement, StringLiteral,
+};
 
-impl<'a> Parser<'a> {
+impl Parser<'_> {
     pub(super) fn expr(&mut self, n: &Expr) {
         grasp_syntax::deep(|| self.expr_at(n))
     }
 
-    pub(super) fn expr_at(&mut self, n: &Expr) {
-        match &n.kind {
-            E::Call(func, args, keywords) => self.call(n, func, args, keywords),
-            E::Compare(left, _, comparators) => self.compare(n, left, comparators),
-            E::Constant(c) => {
-                if self.want.has(ir::Want::NAMES)
-                    && let Some(v) = match c {
-                        Const::Str(v) => v.as_str(),
-                        _ => None,
-                    }
-                    && v.chars().count() < 200
-                    && ident(v)
-                {
-                    self.ir.mentioned.extend(v.split('.').map(String::from));
-                }
-            }
-            E::Name(_) | E::Attribute(..) => self.reference(n),
-            E::NamedExpr(t, v) => {
+    fn expr_at(&mut self, n: &Expr) {
+        match n {
+            Expr::Call(c) => self.call(c),
+            Expr::Compare(c) => self.compare(c),
+            Expr::StringLiteral(s) => self.mention(s.value.to_str()),
+            Expr::Name(_) | Expr::Attribute(_) => self.reference(n),
+            Expr::Named(x) => {
                 if self.want.has(ir::Want::LINK) {
-                    let value = self.conv(v, false);
-                    self.bind_target(t, Some(value), None, VarKind::Var);
+                    let value = self.conv(&x.value, false);
+                    self.bind_target(&x.target, Some(value), None, VarKind::Var);
                 }
-                self.expr(v);
+                self.expr(&x.value);
             }
-            E::ListComp(elt, gens) | E::SetComp(elt, gens) | E::GeneratorExp(elt, gens) => {
-                // Generators first so comprehension variables are bound.
-                gens.iter().for_each(|g| self.comprehension(g));
-                self.expr(elt);
+            // Generators first so comprehension variables are bound.
+            Expr::ListComp(c) => self.comprehension(&c.generators, [Some(&c.elt), None]),
+            Expr::SetComp(c) => self.comprehension(&c.generators, [Some(&c.elt), None]),
+            Expr::Generator(c) => self.comprehension(&c.generators, [Some(&c.elt), None]),
+            Expr::DictComp(c) => {
+                self.comprehension(&c.generators, [c.key.as_deref(), Some(&c.value)]);
             }
-            E::DictComp(k, v, gens) => {
-                gens.iter().for_each(|g| self.comprehension(g));
-                self.expr(k);
-                self.expr(v);
-            }
-            E::Lambda(args, body) => {
-                args.defaults
-                    .iter()
-                    .chain(args.kw_defaults.iter().flatten())
-                    .for_each(|d| self.expr(d));
-                for p in args
-                    .posonly
-                    .iter()
-                    .chain(&args.args)
-                    .chain(&args.kwonly)
-                    .chain(&args.vararg)
-                    .chain(&args.kwarg)
-                {
-                    self.bind_unknown(&p.name);
+            Expr::Lambda(l) => {
+                for p in l.parameters.iter().flat_map(|p| p.iter()) {
+                    p.default().into_iter().for_each(|d| self.expr(d));
+                    self.bind_unknown(p.name());
                 }
-                self.expr(body);
+                self.expr(&l.body);
             }
-            _ => self.generic(Node::Expr(n)),
+            Expr::FString(f) => {
+                let mut text = String::new();
+                for part in f.value.iter() {
+                    match part {
+                        FStringPartRef::Literal(StringLiteral { value, .. }) => {
+                            text.push_str(value);
+                        }
+                        FStringPartRef::FString(f) => {
+                            self.interpolated(f.elements.iter(), &mut text)
+                        }
+                    }
+                }
+                self.mention(&text);
+            }
+            Expr::TString(t) => {
+                let mut text = String::new();
+                self.interpolated(t.value.elements(), &mut text);
+                self.mention(&text);
+            }
+            _ => Node::Expr(n).children(&mut |c| self.child(c)),
+        }
+    }
+
+    /// The pieces of an f-string: each run of text between two values is a string of its own.
+    fn interpolated<'e>(
+        &mut self,
+        elements: impl Iterator<Item = &'e InterpolatedStringElement>,
+        text: &mut String,
+    ) {
+        for e in elements {
+            match e {
+                InterpolatedStringElement::Literal(l) => text.push_str(&l.value),
+                InterpolatedStringElement::Interpolation(i) => {
+                    // `{x=}` shows its own text before the value.
+                    text.extend(i.debug_text.iter().map(|d| d.as_str()));
+                    self.mention(&std::mem::take(text));
+                    self.expr(&i.expression);
+                    if let Some(spec) = &i.format_spec {
+                        let mut text = String::new();
+                        self.interpolated(spec.elements.iter(), &mut text);
+                        self.mention(&text);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The names a string spells, dotted ones in parts.
+    fn mention(&mut self, s: &str) {
+        if self.want.has(ir::Want::NAMES) && ident(s) && s.chars().count() < 200 {
+            let parts = s.split('.').map(|p| self.names.get(p));
+            self.ir.mentioned.extend(parts);
         }
     }
 
     /// A call site, then what its function and arguments contain.
-    fn call(&mut self, n: &Expr, func: &Expr, args: &[Expr], keywords: &[ast::Keyword]) {
-        if !self.want.has(ir::Want::CALLS) {
-            self.expr(func);
-            args.iter().for_each(|x| self.expr(x));
-            keywords.iter().for_each(|k| self.expr(&k.value));
-            return;
-        }
-        let f = self.conv(func, false);
-        let mut a: Vec<(ArgKey, ir::Expr)> =
-            if self.want.has(ir::Want::ARGS) || self.want.has(ir::Want::FLOW) {
-                let mut v: Vec<_> = args
-                    .iter()
-                    .enumerate()
-                    .map(|(i, x)| (ArgKey::Pos(i), self.conv(x, false)))
-                    .collect();
-                for k in keywords {
-                    let key = ArgKey::Kw(k.arg.clone().unwrap_or_else(|| "**".into()));
-                    v.push((key, self.conv(&k.value, false)));
-                }
-                v
-            } else {
-                Vec::new()
+    fn call(&mut self, n: &ExprCall) {
+        let (args, keywords) = (&n.arguments.args, &n.arguments.keywords);
+        if self.want.has(ir::Want::CALLS) {
+            let func = self.conv(&n.func, false);
+            let name = match &func {
+                Ex::Attr(_, name) | Ex::Name(name) => *name,
+                _ => self.names.get("?"),
             };
-        let _ = &mut a;
-        let name = match &f {
-            ir::Expr::Attr(_, attr) => attr.clone(),
-            ir::Expr::Name(id) => id.clone(),
-            _ => "?".into(),
-        };
-        let call = ir::Call {
-            site: self.site(n),
-            line: n.pos.line,
-            owner: self.owner.clone(),
-            ctx: self.ctx,
-            param: self.param.clone(),
-            name,
-            func: f,
-            args: a,
-            scope: self.scope.clone(),
-        };
-        self.ir.calls.push(call);
-        if self.want.has(ir::Want::NAMES) {
-            for k in keywords.iter().filter_map(|k| k.arg.as_ref()) {
-                self.ir.names.insert(k.clone());
-                self.ir.mentioned.insert(k.clone());
+            let mut converted = vec![];
+            if self.want.has(ir::Want::ARGS) || self.want.has(ir::Want::FLOW) {
+                let args = args.iter().enumerate();
+                converted.extend(args.map(|(i, x)| (ArgKey::Pos(i), self.conv(x, false))));
+                converted.extend(keywords.iter().map(|k| {
+                    let key = k.arg.as_ref().map_or("**", |a| a.as_str());
+                    (ArgKey::Kw(self.names.get(key)), self.conv(&k.value, false))
+                }));
+            }
+            self.ir.calls.push(ir::Call {
+                site: self.src.site(n.range()),
+                line: self.src.line(n.start()),
+                owner: self.at.owner,
+                ctx: self.at.ctx,
+                param: self.at.param,
+                name,
+                func,
+                args: converted,
+                scope: self.at.scope,
+            });
+            if self.want.has(ir::Want::NAMES) {
+                for k in keywords.iter().filter_map(|k| k.arg.as_ref()) {
+                    let k = self.names.get(k);
+                    self.ir.names.insert(k);
+                    self.ir.mentioned.insert(k);
+                }
             }
         }
-        self.expr(func);
+        self.expr(&n.func);
         args.iter().for_each(|x| self.expr(x));
         keywords.iter().for_each(|k| self.expr(&k.value));
     }
 
     /// Names on one side of a comparison, against those on the others.
-    fn compare(&mut self, n: &Expr, left: &Expr, comparators: &[Expr]) {
-        if !self.want.has(ir::Want::COMPARES) {
-            self.expr(left);
-            comparators.iter().for_each(|e| self.expr(e));
-            return;
-        }
-        let sides: Vec<&Expr> = std::iter::once(left).chain(comparators).collect();
-        let names: Vec<Vec<ir::Expr>> = sides
-            .iter()
-            .map(|e| {
-                Node::Expr(e)
-                    .walk()
-                    .into_iter()
-                    .filter_map(|x| match x {
-                        Node::Expr(
-                            x @ Expr {
-                                kind: E::Name(_) | E::Attribute(..),
-                                ..
-                            },
-                        ) => Some(self.conv(x, false)),
-                        _ => None,
-                    })
-                    .collect()
-            })
-            .collect();
-        for (i, left) in names.iter().enumerate() {
-            let right: Vec<ir::Expr> = names
-                .iter()
-                .enumerate()
-                .filter(|(j, _)| *j != i)
-                .flat_map(|(_, o)| o.iter().cloned())
-                .collect();
-            if !left.is_empty() && !right.is_empty() {
-                let c = ir::Compare {
-                    owner: self.owner.clone(),
-                    line: n.pos.line,
-                    left: left.clone(),
-                    right,
-                    scope: self.scope.clone(),
-                };
-                self.ir.compares.push(c);
+    fn compare(&mut self, n: &ExprCompare) {
+        if self.want.has(ir::Want::COMPARES) {
+            let mut names: Vec<Vec<Ex>> = vec![];
+            for side in &*n.operands {
+                let mut found = vec![];
+                Node::Expr(side).walk(|x| {
+                    if let Node::Expr(x @ (Expr::Name(_) | Expr::Attribute(_))) = x {
+                        found.push(self.conv(x, false));
+                    }
+                });
+                names.push(found);
+            }
+            for (i, left) in names.iter().enumerate() {
+                let others = names.iter().enumerate().filter(|(j, _)| *j != i);
+                let right: Vec<_> = others.flat_map(|(_, o)| o.iter().cloned()).collect();
+                if !left.is_empty() && !right.is_empty() {
+                    self.ir.compares.push(ir::Compare {
+                        owner: self.at.owner,
+                        line: self.src.line(n.start()),
+                        left: left.clone(),
+                        right,
+                        scope: self.at.scope,
+                    });
+                }
             }
         }
-        sides.iter().for_each(|e| self.expr(e));
+        n.operands.iter().for_each(|e| self.expr(e));
     }
 
     /// A name or attribute chain: a ref, the names mentioned, and every three in a row.
     fn reference(&mut self, n: &Expr) {
         if self.want.has(ir::Want::REFS) {
             let r = ir::Ref {
-                owner: self.owner.clone(),
-                line: n.pos.line,
-                ctx: self.ctx,
-                param: self.param.clone(),
+                owner: self.at.owner,
+                line: self.src.line(n.start()),
+                ctx: self.at.ctx,
+                param: self.at.param,
                 expr: self.conv(n, false),
-                scope: self.scope.clone(),
+                scope: self.at.scope,
             };
             self.ir.refs.push(r);
         }
-        if !self.want.has(ir::Want::NAMES) && !self.want.has(ir::Want::ACCESS) {
-            let mut v = n;
-            while let E::Attribute(inner, _) = &v.kind {
-                v = inner;
-            }
-            if !matches!(v.kind, E::Name(_)) {
-                self.expr(v);
-            }
-            return;
+        let (mut head, mut chain) = (n, vec![]);
+        while let Expr::Attribute(a) = head {
+            chain.push(self.names.get(&a.attr));
+            head = &a.value;
         }
-        let (mut v, mut chain) = (n, vec![]);
-        while let E::Attribute(inner, attr) = &v.kind {
-            chain.push(attr.clone());
-            v = inner;
-        }
-        chain.push(match &v.kind {
-            E::Name(id) => id.clone(),
-            _ => "?".into(),
-        });
+        chain.push(self.names.get(match head {
+            Expr::Name(x) => &x.id,
+            _ => "?",
+        }));
         if self.want.has(ir::Want::NAMES) {
-            self.ir.mentioned.extend(chain.iter().cloned());
+            self.ir.mentioned.extend(chain.iter().copied());
         }
-        for i in 0..chain.len().saturating_sub(2) {
-            let names = [chain[i].clone(), chain[i + 1].clone(), chain[i + 2].clone()];
-            let access = ir::Access {
-                owner: self.owner.clone(),
-                line: n.pos.line,
-                names,
-            };
-            self.ir.access.push(access);
-        }
-        if !matches!(v.kind, E::Name(_)) {
-            self.expr(v);
-        }
-    }
-
-    /// `ast`'s generic visit: every child, statements as statements.
-    pub(super) fn generic(&mut self, n: Node) {
-        for c in n.children() {
-            match c {
-                Node::Stmt(s) => self.stmt(s),
-                Node::Expr(e) => self.expr(e),
-                Node::Comprehension(g) => self.comprehension(g),
-                other => self.generic(other),
+        if self.want.has(ir::Want::ACCESS) {
+            for three in chain.windows(3) {
+                self.ir.access.push(ir::Access {
+                    owner: self.at.owner,
+                    line: self.src.line(n.start()),
+                    names: [three[0], three[1], three[2]],
+                });
             }
         }
+        if !head.is_name_expr() {
+            self.expr(head);
+        }
     }
 
-    pub(super) fn comprehension(&mut self, g: &ast::Comprehension) {
-        self.bind_target(&g.target, None, None, VarKind::Var);
-        self.expr(&g.iter);
-        g.ifs.iter().for_each(|x| self.expr(x));
+    fn comprehension(&mut self, gens: &[Comprehension], elt: [Option<&Expr>; 2]) {
+        for g in gens {
+            self.bind_target(&g.target, None, None, VarKind::Var);
+            self.expr(&g.iter);
+            g.ifs.iter().for_each(|x| self.expr(x));
+        }
+        elt.into_iter().flatten().for_each(|e| self.expr(e));
     }
 }

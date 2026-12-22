@@ -1,120 +1,101 @@
 //! Function bodies (hash and size) and tests (how strongly they assert).
 
 use super::*;
+use ruff_python_ast::comparable::ComparableExpr;
+use ruff_python_ast::{BoolOp, CmpOp, StmtFunctionDef};
 
-impl<'a> Parser<'a> {
-    pub(super) fn test_facts(&mut self, n: &ast::Def, sym: &str, in_class: bool) {
+impl Parser<'_> {
+    pub(super) fn test_facts(&mut self, n: &StmtFunctionDef, sym: Sym, in_class: bool) {
         if self.want.has(ir::Want::BODIES) {
-            let mut body: &[Stmt] = &n.body;
-            if let Some(Stmt {
-                kind:
-                    S::Expr(Expr {
-                        kind: E::Constant(_),
-                        ..
-                    }),
-                ..
-            }) = body.first()
-            {
-                body = &body[1..]; // a docstring, or a lone `...`
-            }
-            let size = body
-                .iter()
-                .flat_map(|s| Node::Stmt(s).walk())
-                .filter(|x| {
-                    matches!(
-                        x,
-                        Node::Stmt(_)
-                            | Node::Expr(Expr {
-                                kind: E::Call(..),
-                                ..
-                            })
-                    )
-                })
-                .count();
-            let hash = self.text.digest(body);
-            self.ir.bodies.push(ir::Body {
-                sym: sym.into(),
-                hash,
-                size: size as u32,
-            });
+            self.body_facts(&n.body, sym);
         }
         if !self.want.has(ir::Want::TESTS)
-            || !(self.path.split('/').any(|p| p == "tests") || is_test_file(self.path))
+            || !(self.ir.path.split('/').any(|p| p == "tests") || is_test_file(&self.ir.path))
         {
             return;
         }
         let collected = n.name.starts_with("test")
-            && is_test_file(self.path)
-            && !(in_class && !last(&self.scope).starts_with("Test"));
+            && is_test_file(&self.ir.path)
+            && !(in_class
+                && !self.names[self.at.scope]
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|c| c.starts_with("Test")));
         let (mut strong, mut weak) = (0, 0);
         // Assertions after an unconditional return never run.
-        let end = n
-            .body
-            .iter()
-            .position(|s| matches!(s.kind, S::Return(_)))
-            .unwrap_or(n.body.len());
-        for x in n.body[..end].iter().flat_map(|s| Node::Stmt(s).walk()) {
-            match x {
-                Node::Stmt(Stmt {
-                    kind: S::Assert(t, _),
-                    ..
-                }) => match strength(t) {
+        let runs = n.body.iter().take_while(|s| !matches!(s, Stmt::Return(_)));
+        for s in runs {
+            Node::Stmt(s).walk(|x| match x {
+                Node::Stmt(Stmt::Assert(a)) => match strength(&a.test) {
                     2 => strong += 1,
                     1 => weak += 1,
                     _ => {}
                 },
-                Node::Expr(Expr {
-                    kind: E::Call(f, ..),
-                    ..
-                }) => {
-                    let name = match &f.kind {
-                        E::Attribute(_, a) => a.as_str(),
-                        E::Name(id) => id.as_str(),
-                        _ => "",
-                    };
+                Node::Expr(Expr::Call(c)) => {
+                    let name = last_name(&c.func);
                     if matches!(name, "raises" | "warns" | "fail") || name.starts_with("assert_") {
                         strong += 1;
                     }
                 }
                 _ => {}
-            }
+            });
         }
         self.ir.tests.push(ir::Test {
-            sym: sym.into(),
+            sym,
             collected,
             strong,
             weak,
+        });
+    }
+
+    fn body_facts(&mut self, body: &[Stmt], sym: Sym) {
+        let body = match body {
+            // A docstring, or a lone `...`.
+            [Stmt::Expr(e), rest @ ..] if e.value.is_literal_expr() => rest,
+            _ => body,
+        };
+        let mut size = 0;
+        for s in body {
+            Node::Stmt(s).walk(|x| {
+                let counts = matches!(x, Node::Stmt(_) | Node::Expr(Expr::Call(_)));
+                // `elif` is an `if` in the `else` before it.
+                let elif = matches!(x, Node::Elif(c) if c.test.is_some());
+                size += u32::from(counts || elif);
+            });
+        }
+        self.ir.bodies.push(ir::Body {
+            sym,
+            hash: self.src.digest(body, &self.comments),
+            size,
         });
     }
 }
 
 /// 2: pins a value. 1: shape only (truthy, not None, isinstance). 0: always true.
 fn strength(t: &Expr) -> u8 {
-    match &t.kind {
-        E::Constant(_) => 0,
-        E::BoolOp(op, vs) => {
-            let s = vs.iter().map(strength);
-            match op {
-                ast::BoolOp::And => s.max().unwrap_or(1),
-                ast::BoolOp::Or => s.min().unwrap_or(1),
+    match t {
+        Expr::BoolOp(b) => {
+            let s = b.values.iter().map(strength);
+            match b.op {
+                BoolOp::And => s.max().unwrap_or(1),
+                BoolOp::Or => s.min().unwrap_or(1),
             }
         }
-        E::Compare(left, ops, cs) => {
-            if left.same(&cs[0]) {
+        Expr::Compare(c) => {
+            let ([left, right, ..], [op, ..]) = (&*c.operands, &*c.ops) else {
+                return 1;
+            };
+            if ComparableExpr::from(left) == ComparableExpr::from(right) {
                 return 0;
             }
-            let none = matches!(cs[0].kind, E::Constant(Const::None));
-            if ops[0] == ast::CmpOp::IsNot && none {
-                return 1;
-            }
-            use ast::CmpOp::*;
-            if matches!(ops[0], Eq | Is | In | NotIn | NotEq) {
-                2
-            } else {
-                1
+            match op {
+                CmpOp::IsNot if right.is_none_literal_expr() => 1,
+                CmpOp::Eq | CmpOp::Is | CmpOp::In | CmpOp::NotIn | CmpOp::NotEq => 2,
+                _ => 1,
             }
         }
-        E::UnaryOp(_, operand) => strength(operand),
+        Expr::UnaryOp(u) => strength(&u.operand),
+        t if t.is_literal_expr() => 0,
         _ => 1,
     }
 }

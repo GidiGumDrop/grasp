@@ -1,6 +1,6 @@
 //! Load and statically validate .lp rule files before anything is solved.
 
-use crate::rules_patterns::{constant_one as constant, expand_pattern};
+use crate::reads::{Uses, constant, reads};
 use grasp_engine::read;
 use grasp_engine::syntax::{Ast, Lit, Rule};
 use grasp_link::SCHEMA;
@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Predicates rules define for grasp to read. was/1 wraps any fact from the base revision.
-const INTERFACE: [(&str, usize); 13] = [
+const INTERFACE: [(&str, usize); 14] = [
     ("rule", 2),
     ("advice", 1),
     ("external", 2),
@@ -22,23 +22,25 @@ const INTERFACE: [(&str, usize); 13] = [
     ("unknown", 3),
     ("exemplar", 2),
     ("exclude", 1),
+    ("off", 1),
 ];
 const META: [&str; 4] = ["title", "why", "fix", "applies"];
 
-/// Arguments as patterns: a rendered constant, or None for anything else.
-pub type Pattern = Vec<Option<String>>;
-/// Schema predicate -> the argument patterns rules can match. A fact matching no pattern
-/// cannot affect any result, so it is never emitted.
-pub type Uses = BTreeMap<String, BTreeSet<Pattern>>;
+/// A fact's arguments: a rendered constant each, or None for anything else.
+type Row = Vec<Option<String>>;
 
 #[derive(Clone)]
 pub struct RuleSet {
     pub text: String,
+    /// The same, parsed. Lines count from the start of `text`.
+    pub parsed: Vec<Rule>,
     pub files: Vec<String>,
     pub used: Uses,
     pub used_base: Uses,
     /// Path globs that are not part of the codebase.
     pub exclude: Vec<String>,
+    /// Rules that `off(Rule).` turns off. `parsed` is without them.
+    pub off: BTreeSet<String>,
     /// External predicates declared with `external(Pred, Arity).`
     pub external: BTreeMap<String, usize>,
     /// External predicates actually read by a rule body.
@@ -86,7 +88,7 @@ fn sources(dir: &Path) -> Result<Vec<(String, String)>, String> {
                 continue;
             }
             let p = e.path();
-            if ft.is_dir() {
+            if ft.is_dir() && name != "fixtures" {
                 walk(&p, &parts, out);
             } else if name.ends_with(".lp") {
                 out.push((parts, p));
@@ -95,9 +97,7 @@ fn sources(dir: &Path) -> Result<Vec<(String, String)>, String> {
     }
     let mut found = vec![];
     walk(dir, &[], &mut found);
-    found.retain(|(parts, _)| {
-        !parts.iter().any(|p| p == "fixtures") && parts.last().is_some_and(|n| n != "baseline.lp")
-    });
+    found.retain(|(parts, _)| parts.last().is_some_and(|n| n != "baseline.lp"));
     found.sort();
     found
         .into_iter()
@@ -272,38 +272,44 @@ struct Program {
     /// (place, predicate, args) of body literals
     uses: Vec<(String, String, Vec<Ast>)>,
     /// predicate -> constant arguments of plain facts
-    facts: BTreeMap<String, Vec<Pattern>>,
+    facts: BTreeMap<String, Vec<Row>>,
     exclude: Vec<String>,
+    off: BTreeSet<String>,
     external: BTreeMap<String, usize>,
     external_used: BTreeSet<String>,
 }
 
 pub fn validate(sources: Vec<(String, String)>) -> Result<RuleSet, String> {
     let mut prog = Program::default();
+    let (mut parsed, mut sizes) = (vec![], vec![]);
     for (name, text) in &sources {
+        let before: usize = sizes.iter().sum();
+        sizes.push(text.matches('\n').count() + 1);
         match read::parse(text) {
             Err(e) => prog.errors.push(format!("{name}: {e}")),
             Ok(rules) => {
-                for r in rules {
-                    statement(&mut prog, &format!("{name}:{}", r.line), &r);
+                for r in &rules {
+                    statement(&mut prog, &format!("{name}:{}", r.line), r);
                 }
+                parsed.extend(rules.into_iter().map(|r| Rule {
+                    line: r.line + before,
+                    ..r
+                }));
             }
         }
     }
-    let (used, used_base) = schema_uses(&mut prog);
+    known_uses(&mut prog);
+    parsed.retain(|r| !turned_off(&prog.off, r));
+    let [used, used_base] = reads(&parsed, &prog.external);
     check_meta(&mut prog);
     let files: Vec<String> = sources.iter().map(|(n, _)| n.clone()).collect();
-    let sizes: Vec<usize> = sources
-        .iter()
-        .map(|(_, t)| t.matches('\n').count() + 1)
-        .collect();
     let text = sources
         .iter()
         .map(|(_, t)| t.as_str())
         .collect::<Vec<_>>()
         .join("\n");
     if prog.errors.is_empty()
-        && let Err(e) = grasp_engine::Engine::new(&text)
+        && let Err(e) = grasp_engine::Engine::from_rules(parsed.clone())
     {
         // unsafe variables and unstratified negation, across files
         let msg = match e.strip_prefix("line ").and_then(|r| r.split_once(": ")) {
@@ -321,14 +327,37 @@ pub fn validate(sources: Vec<(String, String)>) -> Result<RuleSet, String> {
     prog.exclude.sort();
     Ok(RuleSet {
         text,
+        parsed,
         files,
         used,
         used_base,
         exclude: prog.exclude,
+        off: prog.off,
         external: prog.external,
         external_used: prog.external_used,
         sizes,
     })
+}
+
+/// The id that `rule(Id, Severity).` gives.
+pub fn rule_id(r: &Rule) -> Option<&str> {
+    match r.head.args.first() {
+        Some(Ast::Str(id)) if r.head.name == "rule" => Some(id),
+        _ => None,
+    }
+}
+
+/// Whether `r` says something about a rule that is turned off.
+fn turned_off(off: &BTreeSet<String>, r: &Rule) -> bool {
+    const NOT_ABOUT_RULES: [&str; 3] = ["external", "exclude", "off"];
+    let mut about = INTERFACE
+        .iter()
+        .filter(|(p, _)| !NOT_ABOUT_RULES.contains(p));
+    let id = match r.head.args.first() {
+        Some(Ast::Str(id)) => id,
+        _ => return false,
+    };
+    off.contains(id) && about.any(|(p, _)| *p == r.head.name)
 }
 
 fn statement(prog: &mut Program, place: &str, r: &Rule) {
@@ -353,6 +382,14 @@ fn statement(prog: &mut Program, place: &str, r: &Rule) {
             _ => prog.errors.push(format!(
                 "{place}: exclude takes one quoted path glob and no body"
             )),
+        }
+    }
+    if head == "off" {
+        match args.first() {
+            Some(Ast::Str(id)) if r.body.is_empty() => drop(prog.off.insert(id.clone())),
+            _ => prog
+                .errors
+                .push(format!("{place}: off takes one quoted rule id and no body")),
         }
     }
     if head == "external" {
@@ -393,20 +430,15 @@ fn statement(prog: &mut Program, place: &str, r: &Rule) {
     }
 }
 
-/// The schema facts the rules can match, now and in the base revision. Every other predicate a
-/// body uses must be defined by some rule.
-fn schema_uses(prog: &mut Program) -> (Uses, Uses) {
-    let (mut used, mut used_base) = (Uses::new(), Uses::new());
+/// Every predicate a body uses must be in the schema, external, or defined by some rule.
+fn known_uses(prog: &mut Program) {
     for (place, pred, args) in &prog.uses {
         let old = pred.starts_with("was ");
         let name = pred.strip_prefix("was ").unwrap_or(pred);
         if arity(name) == Some(args.len()) {
-            let into = if old { &mut used_base } else { &mut used };
-            let slot = into.entry(name.to_string()).or_default();
-            for pat in expand_pattern(args) {
-                slot.insert(pat);
-            }
-        } else if old {
+            continue;
+        }
+        if old {
             prog.errors.push(format!(
                 "{place}: was(...) must wrap a schema fact, got {name}/{}",
                 args.len()
@@ -423,7 +455,6 @@ fn schema_uses(prog: &mut Program) -> (Uses, Uses) {
             ));
         }
     }
-    (used, used_base)
 }
 
 fn check_meta(prog: &mut Program) {
@@ -443,6 +474,12 @@ fn check_meta(prog: &mut Program) {
     }
     let mut ids: BTreeSet<Option<String>> =
         rules.iter().filter_map(|a| a.first().cloned()).collect();
+    for id in &prog.off {
+        if !ids.contains(&Some(grasp_link::q(id))) {
+            prog.errors
+                .push(format!("off(\"{id}\"): there is no such rule"));
+        }
+    }
     if let Some(adv) = prog.facts.get("advice") {
         ids.extend(adv.iter().filter_map(|a| a.first().cloned()));
     }

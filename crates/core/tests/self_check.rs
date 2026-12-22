@@ -56,7 +56,8 @@ fn planted() -> Vec<(&'static str, &'static str, Option<&'static str>, String)> 
             "no-dead-code",
             "crates/link/src/lib.rs",
             None,
-            "\nfn forgotten_rust_helper() -> i32 { 1 }\n".to_string(),
+            // Put together, as this file is checked too: a name in a string counts as used.
+            format!("\nfn forgotten_{}() -> i32 {{ 1 }}\n", "rust_helper"),
         ),
         ("function-size", "crates/engine/src/lib.rs", None, format!("\n{big}")),
         ("file-size", "crates/ir/src/lib.rs", None, "\n// padding\n".repeat(300)),

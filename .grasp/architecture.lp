@@ -35,7 +35,9 @@ terminal_module("grasp_core.main"). terminal_module("grasp_core.serve").
 terminal("std.println"). terminal("std.eprintln"). terminal("std.print"). terminal("std.eprint").
 terminal("std.dbg"). terminal("std.process.exit"). terminal("std.process.abort").
 terminal("std.io.stdout"). terminal("std.io.stderr"). terminal("std.io.stdin"). terminal("std.env.args").
-quiet(M) :- lib(M), not terminal_module(M).
+% A build script is no part of the library: it answers Cargo by printing.
+build_script(M) :- module(M,"crates/core/build.rs",rust).
+quiet(M) :- lib(M), not terminal_module(M), not build_script(M).
 scope("library-is-quiet", M) :- quiet(M).
 violation("library-is-quiet", O, S) :- call(S,O,_,_), target(S,T), terminal(T), def(O,_,M,_), quiet(M).
 
@@ -57,7 +59,7 @@ violation("no-layer-inversion-engine", M, At) :- core_stage(M), imported_crate(M
 
 rule("no-cross-extractor-imports", error).
 title("no-cross-extractor-imports", "Language extractors do not import each other").
-why("no-cross-extractor-imports", "Each language extractor should compile and evolve independently. Shared tree-sitter helpers belong in grasp_syntax and shared IR types in grasp_ir.").
+why("no-cross-extractor-imports", "Each language extractor should compile and evolve independently. Shared parsing helpers belong in grasp_syntax and shared IR types in grasp_ir.").
 fix("no-cross-extractor-imports", "Move the shared helper to grasp_syntax or grasp_ir instead of importing another extractor crate.").
 applies("no-cross-extractor-imports", "crates/python/*.rs").
 applies("no-cross-extractor-imports", "crates/rust/*.rs").

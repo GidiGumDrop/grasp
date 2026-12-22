@@ -1,11 +1,12 @@
 [package]
 name = "grasp-syntax"
-description = "What every tree-sitter extractor of grasp shares"
+description = "What the extractors of grasp share: a scanner, a parser's cursor, a syntax tree"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [dependencies]
 grasp-ir.workspace = true
+memchr.workspace = true
+rustc-hash.workspace = true
 stacker.workspace = true
-tree-sitter.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "grasp-python"
-description = "Python source to grasp IR, with tree-sitter"
+description = "Python source to grasp IR, with ruff's parser"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -8,7 +8,10 @@ publish.workspace = true
 [dependencies]
 grasp-ir.workspace = true
 grasp-syntax.workspace = true
+memchr.workspace = true
+ruff_python_ast.workspace = true
+ruff_python_parser.workspace = true
+ruff_text_size.workspace = true
 sha2.workspace = true
-tree-sitter.workspace = true
-tree-sitter-python.workspace = true
+stacker.workspace = true
 unicode_names2.workspace = true

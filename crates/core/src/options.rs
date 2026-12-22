@@ -1,0 +1,159 @@
+//! The command line, parsed.
+
+use crate::cli::Failure;
+use crate::connect;
+use crate::guard::{BaselineMode, Profile};
+use crate::help::{is_command, unknown_command, unknown_option};
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, Default)]
+pub struct Args {
+    pub cmd: String,
+    pub root: PathBuf,
+    /// What else was named: where to connect, or which rule or fact to show.
+    pub names: Vec<String>,
+    pub rules: Option<PathBuf>,
+    pub base: Option<String>,
+    pub baseline: Option<PathBuf>,
+    pub json: bool,
+    pub format: Option<String>,
+    pub verbose: bool,
+    pub errors_only: bool,
+    pub path: Option<String>,
+    pub no_examples: bool,
+    pub no_server: bool,
+    pub profile: Option<Profile>,
+    pub baseline_mode: Option<BaselineMode>,
+    pub max_memory_mb: Option<usize>,
+    pub facts: Vec<PathBuf>,
+    pub scip: Vec<PathBuf>,
+    pub verify_rules: bool,
+    pub rules_hash: Option<String>,
+    pub out_path: Option<PathBuf>,
+    pub packs: Vec<String>,
+    pub list_packs: bool,
+    pub no_cache: bool,
+    pub no_baseline: bool,
+    pub commits: Option<usize>,
+    /// Whether to print colours; None until `main` has looked at where output goes.
+    pub color: Option<bool>,
+}
+
+fn number(flag: &str, s: &str) -> Result<usize, Failure> {
+    s.parse()
+        .map_err(|_| Failure::Usage(format!("{flag} takes a number, not `{s}`")))
+}
+
+fn apply_flag<'a>(
+    a: &mut Args,
+    flag: &str,
+    it: &mut impl Iterator<Item = &'a String>,
+) -> Result<(), Failure> {
+    let mut value = || {
+        it.next()
+            .cloned()
+            .ok_or_else(|| Failure::Usage(format!("{flag} needs a value")))
+    };
+    match flag {
+        "--rules" => a.rules = Some(value()?.into()),
+        "--base" => a.base = Some(value()?),
+        "--baseline" => a.baseline = Some(value()?.into()),
+        "--path" => a.path = Some(value()?),
+        "--facts" => a.facts.push(value()?.into()),
+        "--scip" => a.scip.push(value()?.into()),
+        "--rules-hash" => a.rules_hash = Some(value()?),
+        "--out" => a.out_path = Some(value()?.into()),
+        "--pack" => a.packs.push(value()?),
+        "--list-packs" => a.list_packs = true,
+        "--format" => set_format(a, &value()?)?,
+        "--profile" => a.profile = Some(Profile::parse(&value()?).map_err(Failure::Usage)?),
+        "--baseline-mode" => {
+            a.baseline_mode = Some(BaselineMode::parse(&value()?).map_err(Failure::Usage)?);
+        }
+        "--max-memory-mb" => a.max_memory_mb = Some(number(flag, &value()?)?),
+        "--commits" => a.commits = Some(number(flag, &value()?)?),
+        "--engine" => {
+            let e = value()?;
+            if e != "rust" {
+                return Err(Failure::Usage(format!(
+                    "--engine {e}: only rust is supported"
+                )));
+            }
+        }
+        "--verify-rules" => a.verify_rules = true,
+        "--json" => a.json = true,
+        "-v" | "--verbose" => a.verbose = true,
+        "--errors-only" => a.errors_only = true,
+        "--no-examples" => a.no_examples = true,
+        "--no-cache" => a.no_cache = true,
+        "--no-baseline" => a.no_baseline = true,
+        "--no-server" => a.no_server = true,
+        "--color" => {
+            a.color = match value()?.as_str() {
+                "auto" => None,
+                "always" => Some(true),
+                "never" => Some(false),
+                s => {
+                    let e = format!("--color takes auto, always or never, not `{s}`");
+                    return Err(Failure::Usage(e));
+                }
+            }
+        }
+        "-h" | "--help" => return Err(Failure::Help(Some(a.cmd.clone()))),
+        s => return Err(Failure::Usage(unknown_option(s))),
+    }
+    Ok(())
+}
+
+fn set_format(a: &mut Args, fmt: &str) -> Result<(), Failure> {
+    if !matches!(fmt, "text" | "json" | "sarif") {
+        return Err(Failure::Usage(format!(
+            "--format takes text, json or sarif, not `{fmt}`"
+        )));
+    }
+    a.json |= fmt == "json";
+    a.format = Some(fmt.into());
+    Ok(())
+}
+
+/// Whether `x`, an argument of `cmd` that is no option, names something other than the root.
+fn is_name(cmd: &str, x: &str) -> bool {
+    match cmd {
+        "connect" => connect::TARGETS.contains(&x),
+        "hook" => true,
+        "explain" | "facts" => !x.contains('/') && !x.starts_with('.'),
+        _ => false,
+    }
+}
+
+pub fn parse(argv: &[String]) -> Result<Args, Failure> {
+    let mut it = argv.iter();
+    let cmd = match it.next().map(String::as_str) {
+        None => "status",
+        Some("help" | "-h" | "--help") => return Err(Failure::Help(it.next().cloned())),
+        Some("-V" | "--version" | "version") => return Err(Failure::Version),
+        Some(cmd) if is_command(cmd) => cmd,
+        Some(cmd) => return Err(Failure::Usage(unknown_command(cmd))),
+    };
+    let mut a = Args {
+        cmd: cmd.into(),
+        root: PathBuf::from("."),
+        ..Default::default()
+    };
+    let mut has_root = false;
+    while let Some(x) = it.next() {
+        if x.starts_with('-') {
+            apply_flag(&mut a, x, &mut it)?;
+        } else if is_name(cmd, x) {
+            a.names.push(x.clone());
+        } else if !has_root {
+            a.root = PathBuf::from(x);
+            has_root = true;
+        } else {
+            return Err(Failure::Usage(format!(
+                "one path is enough: what is `{x}`?"
+            )));
+        }
+    }
+    Ok(a)
+}

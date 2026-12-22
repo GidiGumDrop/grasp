@@ -241,9 +241,8 @@ fn lock_verify_and_init() {
 
     let init = run_grasp(&["init", root]);
     assert_eq!(init.status.code(), Some(0));
-    assert!(rules_dir.join("hygiene.lp").is_file());
+    assert!(rules_dir.join("cleanup.lp").is_file());
     assert!(rules_dir.join("tests.lp").is_file());
-    assert!(rules_dir.join("advice.lp").is_file());
 
     let t = run_grasp(&["test", "--rules", rules, root]);
     assert_eq!(
@@ -265,7 +264,7 @@ fn lock_verify_and_init() {
         String::from_utf8_lossy(&ok.stderr)
     );
 
-    let qpath = rules_dir.join("hygiene.lp");
+    let qpath = rules_dir.join("cleanup.lp");
     let prev = std::fs::read_to_string(&qpath).unwrap();
     std::fs::write(&qpath, format!("{prev}\n% tampered\n")).unwrap();
     let bad = run_grasp(&["check", "--no-server", "--profile", "strict", root]);

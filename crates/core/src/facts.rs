@@ -1,54 +1,125 @@
 //! The facts some rule literal could match, kept in step with a changing program.
 
-use crate::facts_stream::{emit_filter, stage_lang};
-use grasp_engine::store::Id;
-use grasp_engine::{Engine, read};
-use grasp_ir::{Ir, Want};
-use grasp_link::{A, EmitFilter, Fact, Linker, Path, SCHEMA, clean_str, name_facts_into, q};
+use crate::reads::Pattern;
+use grasp_ir::Ir;
+use grasp_link::{A, Fact, Linker, Path, SCHEMA};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
-/// For each schema predicate the rules read: the (position, rendered constant) combinations a
-/// fact must match one of, or `None` when any fact will do.
-pub type Patterns = FxHashMap<&'static str, Option<Vec<Vec<(usize, String)>>>>;
+/// Constants an argument can be.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OneOf {
+    /// The text of those that are strings and need no escapes.
+    names: FxHashSet<Box<str>>,
+    rest: Vec<String>,
+}
 
-/// Patterns from argument lists in which `None` is a variable. A predicate outside the schema
-/// is left out: no fact can match it.
-pub fn patterns<'a>(uses: impl IntoIterator<Item = (&'a str, Vec<Option<String>>)>) -> Patterns {
+impl OneOf {
+    fn add(&mut self, rendered: String) {
+        match inner(&rendered) {
+            Some(name) if !name.contains('\\') => drop(self.names.insert(name.into())),
+            _ => self.rest.push(rendered),
+        }
+    }
+
+    fn join(&mut self, other: OneOf) {
+        self.names.extend(other.names);
+        self.rest.extend(other.rest);
+        self.rest.sort();
+        self.rest.dedup();
+    }
+
+    /// Whether an argument with this text is one of them.
+    fn has_text(&self, text: &str) -> bool {
+        inner(text).is_some_and(|n| self.names.contains(n)) || self.rest.iter().any(|c| c == text)
+    }
+
+    fn has(&self, a: &A) -> bool {
+        match *a {
+            A::Q(s) | A::S(_, s) if self.names.contains(s) => true,
+            A::R(s) => self.has_text(s),
+            _ => self.rest.iter().any(|c| a.is(c)),
+        }
+    }
+}
+
+impl From<BTreeSet<String>> for OneOf {
+    fn from(values: BTreeSet<String>) -> OneOf {
+        let mut one = OneOf::default();
+        values.into_iter().for_each(|v| one.add(v));
+        one
+    }
+}
+
+/// What is between the quotes of a string.
+pub(crate) fn inner(rendered: &str) -> Option<&str> {
+    rendered.strip_prefix('"')?.strip_suffix('"')
+}
+
+/// What a fact's arguments at some positions have to be.
+type Test = Vec<(usize, OneOf)>;
+
+/// For each schema predicate the rules read: the tests of which a fact must pass one, or
+/// `None` when any fact will do.
+pub type Patterns = FxHashMap<&'static str, Option<Vec<Test>>>;
+
+/// The tests for `uses`. A predicate outside the schema is left out: no fact can match it.
+pub fn patterns<'a>(uses: impl IntoIterator<Item = (&'a str, Pattern)>) -> Patterns {
     let mut out: Patterns = FxHashMap::default();
     for (pred, args) in uses {
         let Some(&(pred, _)) = SCHEMA.iter().find(|(p, _)| *p == pred) else {
             continue;
         };
-        let pat: Vec<(usize, String)> = args
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, c)| Some((i, c?)))
-            .collect();
+        let mut test = Test::new();
+        for (i, values) in args.into_iter().enumerate() {
+            if let Some(values) = values {
+                test.push((i, OneOf::from(values)));
+            }
+        }
         let slot = out.entry(pred).or_insert_with(|| Some(vec![]));
-        match (pat.is_empty(), slot.as_mut()) {
-            (true, _) => *slot = None,
-            (false, Some(pats)) if !pats.contains(&pat) => pats.push(pat),
-            _ => {}
+        match slot {
+            _ if test.is_empty() => *slot = None,
+            Some(tests) => join(tests, test),
+            None => {}
         }
     }
     out
 }
 
+/// Add a test, as part of one that differs from it at one position only if there is one.
+fn join(tests: &mut Vec<Test>, new: Test) {
+    for t in tests.iter_mut() {
+        if !t.iter().map(|x| x.0).eq(new.iter().map(|x| x.0)) {
+            continue;
+        }
+        let mut other = (0..t.len()).filter(|&i| t[i].1 != new[i].1);
+        match (other.next(), other.next()) {
+            (None, _) => return,
+            (Some(i), None) => {
+                let more = new.into_iter().nth(i).map(|x| x.1).unwrap_or_default();
+                t[i].1.join(more);
+                return;
+            }
+            _ => {}
+        }
+    }
+    tests.push(new);
+}
+
 fn matches(tests: &Patterns, f: &Fact) -> bool {
+    let pass = |(i, one): &(usize, OneOf)| f.arg(*i).is_some_and(|a| one.has_text(a));
     match tests.get(f.pred) {
         None => false,
         Some(None) => true,
-        Some(Some(pats)) => pats
-            .iter()
-            .any(|p| p.iter().all(|(i, c)| f.arg(*i) == Some(c.as_str()))),
+        Some(Some(tests)) => tests.iter().any(|t| t.iter().all(pass)),
     }
 }
 
 /// The languages grasp reads, each linked on its own.
 pub const LANGUAGES: [&str; 4] = ["python", "rust", "typescript", "go"];
 
-/// Name predicates emitted by `name_facts`.
+/// Predicates about names.
 const NAME_PREDS: [&str; 5] = ["mentioned", "word", "last_word", "split", "private"];
 
 pub struct Facts {
@@ -63,228 +134,25 @@ pub struct Facts {
     pub count: FxHashMap<Rc<str>, u32>,
 }
 
-fn arg_eq(a: &A, expected: &str) -> bool {
-    match *a {
-        A::R(s) => s == expected,
-        A::Q(s) => {
-            if s.bytes()
-                .all(|b| (0x20..0x7f).contains(&b) && b != b'\\' && b != b'"')
-            {
-                let eb = expected.as_bytes();
-                eb.len() == s.len() + 2
-                    && eb.first() == Some(&b'"')
-                    && eb.last() == Some(&b'"')
-                    && &eb[1..eb.len() - 1] == s.as_bytes()
-            } else {
-                q(s) == expected
-            }
-        }
-        A::At(p, line, n) => format!("at({p},{line},{n})") == expected,
-    }
-}
-
-fn matches_args(tests: &Patterns, pred: &str, args: &[A]) -> bool {
+pub(crate) fn matches_args(tests: &Patterns, pred: &str, args: &[A]) -> bool {
+    let pass = |(i, one): &(usize, OneOf)| args.get(*i).is_some_and(|a| one.has(a));
     match tests.get(pred) {
         None => false,
         Some(None) => true,
-        Some(Some(pats)) => pats.iter().any(|p| {
-            p.iter()
-                .all(|(i, c)| args.get(*i).is_some_and(|a| arg_eq(a, c)))
-        }),
+        Some(Some(tests)) => tests.iter().any(|t| t.iter().all(pass)),
     }
 }
 
-fn intern_raw(terms: &mut grasp_engine::store::Terms, s: &str) -> Result<Id, String> {
-    if let Some(inner) = s.strip_prefix("str(\"").and_then(|r| r.strip_suffix("\")"))
-        && inner.bytes().all(|b| b != b'\\' && b != b'"')
-    {
-        let inner_id = terms.intern_str(inner);
-        return Ok(terms.intern_fun("str", &[inner_id]));
-    }
-    if !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'\'')
-        && s.as_bytes()[0].is_ascii_lowercase()
-    {
-        return Ok(terms.intern_const(s));
-    }
-    if let Ok(n) = s.parse::<i64>()
-        && i32::try_from(n).is_ok()
-    {
-        return Ok(terms.intern_int(n));
-    }
-    read::ground_term(s, terms)
-}
-
-fn intern_arg(terms: &mut grasp_engine::store::Terms, a: &A, path_id: Id) -> Result<Id, String> {
-    match *a {
-        A::Q(s) => {
-            let clean = clean_str(s);
-            Ok(terms.intern_str(&clean))
-        }
-        A::R(s) => intern_raw(terms, s),
-        A::At(_, line, site) => Ok(terms.intern_at(path_id, line, site)),
-    }
-}
-
-pub(crate) struct Stream<'a> {
-    tests: &'a Patterns,
-    filter: EmitFilter,
-    pub(crate) wanted: FxHashSet<&'static str>,
-    wants_names: bool,
-    is_was: bool,
-    engine: &'a mut Engine,
-    rels: FxHashMap<(&'static str, usize), usize>,
-    ids: Vec<Id>,
-}
-
-impl Stream<'_> {
-    pub(crate) fn emit(&mut self, lk: &mut Linker, ir: &Ir) -> Result<(), String> {
-        let path_id = self.engine.terms.intern_str(&clean_str(&ir.path));
-        let mut err: Option<String> = None;
-        let tests = self.tests;
-        let is_was = self.is_was;
-        let engine = &mut *self.engine;
-        let rels = &mut self.rels;
-        let ids = &mut self.ids;
-        let mut push = |pred: &'static str, args: &[A]| {
-            if err.is_some() || !matches_args(tests, pred, args) {
-                return;
-            }
-            let rel = match rels.get(&(pred, args.len())) {
-                Some(&r) => r,
-                None => match engine.source_rel(pred, is_was, args.len()) {
-                    Ok(r) => {
-                        rels.insert((pred, args.len()), r);
-                        r
-                    }
-                    Err(e) => {
-                        err = Some(e);
-                        return;
-                    }
-                },
-            };
-            ids.clear();
-            for a in args {
-                match intern_arg(&mut engine.terms, a, path_id) {
-                    Ok(id) => ids.push(id),
-                    Err(e) => {
-                        err = Some(e);
-                        return;
-                    }
-                }
-            }
-            engine.insert_rel(rel, ids);
-        };
-        lk.stream_ir_facts_filtered(ir, &self.wanted, &self.filter, &mut push);
-        if self.wants_names {
-            name_facts_into(ir, &self.wanted, &mut push);
-        }
-        match err {
-            Some(e) => Err(e),
-            None => Ok(()),
+/// Whether some test leaves room for a fact with this argument at `i`.
+pub(crate) fn may_match(tests: &Patterns, pred: &str, i: usize, arg: &A) -> bool {
+    match tests.get(pred) {
+        None => false,
+        Some(None) => true,
+        Some(Some(tests)) => {
+            let fits = |t: &Test| t.iter().all(|(j, one)| *j != i || one.has(arg));
+            tests.iter().any(fits)
         }
     }
-}
-
-/// Stream one revision's facts straight from each language's linker into `engine`, moving
-/// link-time maps out of each `Ir` and dropping each `Ir` and linker as soon as it finishes.
-pub fn stage_into(
-    irs: Vec<Ir>,
-    tests: &Patterns,
-    is_was: bool,
-    engine: &mut Engine,
-) -> Result<(), String> {
-    let wanted: FxHashSet<&'static str> = tests.keys().copied().collect();
-    if wanted.is_empty() {
-        return Ok(());
-    }
-    let wants_names = NAME_PREDS.iter().any(|p| wanted.contains(p));
-    let mut by_lang: Vec<Vec<Ir>> = LANGUAGES.iter().map(|_| vec![]).collect();
-    for ir in irs {
-        let i = LANGUAGES.iter().position(|l| *l == ir.lang).unwrap_or(0);
-        by_lang[i].push(ir);
-    }
-    let filter = emit_filter(tests);
-    let mut st = Stream {
-        tests,
-        filter,
-        wanted,
-        wants_names,
-        is_was,
-        engine,
-        rels: FxHashMap::default(),
-        ids: Vec::with_capacity(6),
-    };
-    for (lang, mut lang_irs) in LANGUAGES.iter().zip(by_lang) {
-        if lang_irs.is_empty() {
-            continue;
-        }
-        let mut lk = Linker::one_shot(lang);
-        if grasp_link::needs_link(&st.wanted) {
-            lk.load_one_shot(&mut lang_irs, &st.wanted);
-        }
-        for ir in lang_irs {
-            st.emit(&mut lk, &ir)?;
-        }
-    }
-    Ok(())
-}
-
-/// Two-phase streaming for large repos: builds `Index` in small batches with `Want::LINK`
-/// (dropping every chunk immediately), then re-parses in small batches without `Want::LINK`
-/// to stream facts straight into `engine`.
-pub fn stage_streamed(
-    files: Vec<(String, Vec<u8>)>,
-    want: Want,
-    tests: &Patterns,
-    is_was: bool,
-    engine: &mut Engine,
-) -> Result<(Vec<String>, f64, f64), String> {
-    let manifests = crate::program::Manifests::from_files(&files);
-    let wanted: FxHashSet<&'static str> = tests.keys().copied().collect();
-    let wants_names = NAME_PREDS.iter().any(|p| wanted.contains(p));
-    let do_link = grasp_link::needs_link(&wanted);
-    let mut by_lang: Vec<Vec<(String, Vec<u8>)>> = LANGUAGES.iter().map(|_| vec![]).collect();
-    for (p, s) in files {
-        if crate::program::is_manifest(&p) {
-            continue;
-        }
-        let lang = manifests.lang_of(&p);
-        let i = LANGUAGES.iter().position(|l| *l == lang).unwrap_or(0);
-        by_lang[i].push((p, s));
-    }
-    let filter = emit_filter(tests);
-    let mut st = Stream {
-        tests,
-        filter,
-        wanted,
-        wants_names,
-        is_was,
-        engine,
-        rels: FxHashMap::default(),
-        ids: Vec::with_capacity(6),
-    };
-    let mut broken = vec![];
-    let (mut parse_t, mut link_t) = (0.0f64, 0.0f64);
-    for (lang, mut lang_files) in LANGUAGES.iter().zip(by_lang) {
-        if lang_files.is_empty() {
-            continue;
-        }
-        lang_files.sort_by(|a, b| a.0.cmp(&b.0));
-        let (pt, lt) = stage_lang(
-            lang,
-            lang_files,
-            &manifests,
-            want,
-            do_link,
-            &mut st,
-            &mut broken,
-        )?;
-        parse_t += pt;
-        link_t += lt;
-    }
-    Ok((broken, parse_t, link_t))
 }
 
 impl Facts {
@@ -356,8 +224,7 @@ impl Facts {
                     .expect("a file to redo is loaded");
                 let mut facts = lk.file_facts(p, wanted);
                 if wants_names {
-                    let ir = lk.file(p).expect("a file to redo is loaded");
-                    name_facts_into(ir, wanted, &mut |pred, args| {
+                    lk.stream_file_names(p, wanted, &mut |pred, args| {
                         facts.push(Fact::new(pred, args));
                     });
                 }
@@ -403,5 +270,45 @@ impl Facts {
 
     pub fn count_len(&self) -> usize {
         self.count.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn uses(of: &[(&'static str, &[Option<&[&str]>])]) -> Patterns {
+        patterns(of.iter().map(|(pred, args)| {
+            let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+            (*pred, args.iter().map(|a| a.map(set)).collect())
+        }))
+    }
+
+    #[test]
+    fn a_fact_passes_when_one_test_does() {
+        let t = uses(&[
+            ("word", &[None, Some(&["\"a\""])]),
+            ("word", &[None, Some(&["\"b\""])]),
+            ("call", &[None, None, Some(&["body"]), Some(&["\"x\""])]),
+            ("call", &[None, None, Some(&["test"]), Some(&["\"y\""])]),
+            ("def", &[None, Some(&["class"]), None, None]),
+            ("def", &[None, None, None, None]),
+        ]);
+        // Tests that differ in one place are one with more to choose from.
+        assert_eq!(t["word"].as_ref().map(Vec::len), Some(1));
+        assert_eq!(t["call"].as_ref().map(Vec::len), Some(2));
+        assert_eq!(t["def"], None);
+        let word = |w| matches_args(&t, "word", &[A::Q("n"), A::Q(w)]);
+        assert_eq!([word("a"), word("b"), word("c")], [true, true, false]);
+        let call = |c, n| matches_args(&t, "call", &[A::Q("s"), A::Q("f"), A::R(c), A::Q(n)]);
+        assert_eq!([call("body", "x"), call("body", "y")], [true, false]);
+        assert!(!matches_args(&t, "target", &[A::Q("s"), A::Q("t")]));
+
+        // With one argument known, only what that one rules out is out.
+        assert!(may_match(&t, "call", 3, &A::Q("y")));
+        assert!(may_match(&t, "call", 0, &A::Q("anything")));
+        assert!(!may_match(&t, "call", 3, &A::Q("z")));
+        assert!(may_match(&t, "def", 0, &A::Q("anything")));
+        assert!(!may_match(&t, "target", 0, &A::Q("s")));
     }
 }

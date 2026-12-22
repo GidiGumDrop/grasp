@@ -50,7 +50,7 @@ fn awkward_strings_survive() {
     let e = eval("p(X) :- e(X).", &[&fact]);
     let rows = e.rows("p", 1);
     assert_eq!(rows.len(), 1);
-    assert!(matches!(e.terms.get(rows[0][0]), Term::Str(got) if got.as_ref() == s));
+    assert!(matches!(e.terms.get(rows[0][0]), Term::Str(got) if got == s));
 }
 
 #[test]

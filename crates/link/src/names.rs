@@ -2,11 +2,10 @@
 //! pre-split.
 
 use crate::tables::{DIGIT, UNPRINTABLE};
-use crate::{A, Fact};
-use grasp_ir::Ir;
+use crate::{A, EmitFilter, FileIr, Id, Linker};
 use rustc_hash::FxHashSet;
-use std::collections::BTreeSet;
 use std::fmt::Write;
+use std::rc::Rc;
 
 fn within(table: &[(u32, u32)], c: char) -> bool {
     let c = c as u32;
@@ -47,11 +46,15 @@ pub fn clean_str(s: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
+/// Whether quoting changes nothing but to add the quotes.
+pub(crate) fn plain(s: &str) -> bool {
+    s.bytes()
+        .all(|b| (0x20..0x7f).contains(&b) && b != b'\\' && b != b'"')
+}
+
 pub fn q_into(out: &mut String, s: &str) {
     out.push('"');
-    if s.bytes()
-        .all(|b| (0x20..0x7f).contains(&b) && b != b'\\' && b != b'"')
-    {
+    if plain(s) {
         out.push_str(s);
     } else {
         for c in s.chars() {
@@ -107,72 +110,82 @@ fn words(n: &str) -> Vec<String> {
     out
 }
 
-fn split_name_into(n: &str, wanted: &FxHashSet<&str>, sink: &mut dyn FnMut(&'static str, &[A])) {
-    let want_word = wanted.contains("word");
-    let want_last = wanted.contains("last_word");
-    if want_word || want_last {
-        let ws = words(n);
-        if want_word {
-            for x in &ws {
-                sink("word", &[A::Q(n), A::Q(x)]);
+/// The words of a name that some rule can match, for `word` and for `last_word`.
+pub(crate) struct Words {
+    any: Vec<Id>,
+    last: Option<Id>,
+}
+
+impl Linker {
+    /// The facts of every name a file mentions or defines, skipping predicates outside `wanted`.
+    pub(crate) fn name_facts(
+        &mut self,
+        ir: &FileIr,
+        wanted: &FxHashSet<&str>,
+        filter: EmitFilter,
+        sink: &mut dyn FnMut(&'static str, &[A]),
+    ) {
+        if ir.error.is_some() {
+            return;
+        }
+        if wanted.contains("mentioned") {
+            for n in ir.mentioned.iter() {
+                sink("mentioned", &[self.arg(n)]);
             }
         }
-        if want_last && let Some(last) = ws.last() {
-            sink("last_word", &[A::Q(n), A::Q(last)]);
+        let on = |p: &str| wanted.contains(p);
+        let words = on("word") || on("last_word");
+        if !words && !on("split") && !on("private") {
+            return;
         }
-    }
-    if wanted.contains("split")
-        && let Some((head, last)) = n.rsplit_once('_')
-        && !head.is_empty()
-    {
-        sink("split", &[A::Q(n), A::Q(head), A::Q(last)]);
-    }
-    if wanted.contains("private") && n.starts_with('_') && !n.ends_with("__") {
-        sink("private", &[A::Q(n)]);
-    }
-}
-
-/// Stream name facts for one file directly to `sink`, skipping predicates outside `wanted`.
-pub fn name_facts_into(
-    ir: &Ir,
-    wanted: &FxHashSet<&str>,
-    sink: &mut dyn FnMut(&'static str, &[A]),
-) {
-    if ir.error.is_some() {
-        return;
-    }
-    if wanted.contains("mentioned") {
-        for n in &ir.mentioned {
-            sink("mentioned", &[A::Q(n)]);
+        let mut all: Vec<Id> = ir.names.iter().collect();
+        for d in &ir.defs {
+            all.push(self.cut(d.sym).1);
         }
-    }
-    if wanted.contains("word")
-        || wanted.contains("last_word")
-        || wanted.contains("split")
-        || wanted.contains("private")
-    {
-        let defined = ir
-            .defs
-            .iter()
-            .map(|d| d.sym.rsplit('.').next().unwrap_or(&d.sym));
-        let all: BTreeSet<&str> = ir.names.iter().map(String::as_str).chain(defined).collect();
+        // In an order that does not depend on which files came before.
+        let mut seen = FxHashSet::default();
+        all.retain(|&n| seen.insert(n));
         for n in all {
-            split_name_into(n, wanted, sink);
+            if words {
+                let ws = self.words(n, wanted, filter);
+                for &w in &ws.any {
+                    sink("word", &[self.arg(n), self.arg(w)]);
+                }
+                if let Some(last) = ws.last {
+                    sink("last_word", &[self.arg(n), self.arg(last)]);
+                }
+            }
+            let text = self.name(n);
+            if on("split")
+                && let Some((head, last)) = text.rsplit_once('_')
+                && !head.is_empty()
+            {
+                sink("split", &[self.arg(n), A::Q(head), A::Q(last)]);
+            }
+            if on("private") && text.starts_with('_') && !text.ends_with("__") {
+                sink("private", &[self.arg(n)]);
+            }
         }
     }
-}
 
-/// The facts of every name a file mentions or defines. The same name in two files gives the
-/// same facts.
-pub fn name_facts(ir: &Ir) -> FxHashSet<Fact> {
-    let mut out = FxHashSet::default();
-    let all: FxHashSet<&str> = ["mentioned", "word", "last_word", "split", "private"]
-        .into_iter()
-        .collect();
-    name_facts_into(ir, &all, &mut |pred, args| {
-        out.insert(Fact::new(pred, args));
-    });
-    out
+    /// The words of a name that facts are wanted of, which many files can use. A linker is
+    /// asked for the same facts of all its files.
+    fn words(&mut self, n: Id, wanted: &FxHashSet<&str>, filter: EmitFilter) -> Rc<Words> {
+        if let Some(ws) = self.words.get(&n) {
+            return ws.clone();
+        }
+        let use_of = |pred: &str, w: &str| {
+            wanted.contains(pred) && filter.may.is_none_or(|may| may(pred, 1, &A::Q(w)))
+        };
+        let all = words(self.name(n));
+        let any = all.iter().filter(|w| use_of("word", w));
+        let any = any.map(|w| self.sym(w)).collect();
+        let last = all.last().filter(|w| use_of("last_word", w));
+        let last = last.map(|w| self.sym(w));
+        let ws = Rc::new(Words { any, last });
+        self.words.insert(n, ws.clone());
+        ws
+    }
 }
 
 #[cfg(test)]

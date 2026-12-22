@@ -173,6 +173,8 @@ pub fn check_incremental(
 
 pub fn run_grasp(args: &[&str]) -> Output {
     Command::new(grasp_bin())
+        // Not the cache of whoever runs the tests.
+        .env("GRASP_CACHE_DIR", env!("CARGO_TARGET_TMPDIR"))
         .args(args)
         .output()
         .expect("run grasp")

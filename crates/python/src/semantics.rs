@@ -1,56 +1,40 @@
-//! Semantic extraction for Python: reexports, field_type, generated, dynamic, catches,
+//! Semantic extraction for Python: reexports, field_type, generated, dynamic, discarded, async,
+//! awaited, catches,
 //! skipped, routes, requests, and intra-procedural data flow. Runs on demand only for the
 //! predicates rules read.
 
-use grasp_ir::{Catch, Expr, Flow, Ir, Want, canonical_path, is_generated};
-use tree_sitter::Node;
-
-fn text<'a>(n: Node, src: &'a [u8]) -> &'a str {
-    n.utf8_text(src).unwrap_or("")
-}
+use crate::source::Source;
+use crate::tree::Node;
+use grasp_ir::{Catch, Expr, Flow, Ir, Names, Numbered, Sym, Want, canonical_path, is_generated};
+use grasp_syntax::quote;
+use ruff_python_ast as ast;
+use ruff_python_ast::{ArgOrKeyword, Expr as E, ExprCall, Stmt};
+use ruff_text_size::Ranged;
 
 fn unquote(s: &str) -> Option<&str> {
     let s = s.trim_start_matches(['b', 'B', 'r', 'R', 'u', 'U', 'f', 'F', 't', 'T']);
-    if let Some(inner) = s.strip_prefix('"').and_then(|r| r.strip_suffix('"'))
-        && !inner.contains('"')
-    {
-        return Some(inner);
-    }
-    if let Some(inner) = s.strip_prefix('\'').and_then(|r| r.strip_suffix('\''))
-        && !inner.contains('\'')
-    {
-        return Some(inner);
-    }
-    None
+    ['"', '\''].into_iter().find_map(|q| {
+        let inner = s.strip_prefix(q)?.strip_suffix(q)?;
+        (!inner.contains(q)).then_some(inner)
+    })
 }
 
-fn has_raise_stmt(n: Node) -> bool {
-    let mut c = n.walk();
-    for k in n.named_children(&mut c) {
-        match k.kind() {
-            "raise_statement" => return true,
-            "comment" | "string" | "function_definition" | "class_definition" | "lambda" => {}
-            _ => {
-                if has_raise_stmt(k) {
-                    return true;
-                }
-            }
+/// Whether a handler raises, functions and classes inside it left out.
+fn raises(n: Node) -> bool {
+    match n {
+        Node::Stmt(Stmt::Raise(_)) => true,
+        Node::Stmt(Stmt::FunctionDef(_) | Stmt::ClassDef(_)) | Node::Expr(_) => false,
+        n => {
+            let mut found = false;
+            n.children(&mut |c| found = found || raises(c));
+            found
         }
     }
-    false
 }
 
 fn http_method(name: &str) -> Option<&'static str> {
-    match name {
-        "get" => Some("get"),
-        "post" => Some("post"),
-        "put" => Some("put"),
-        "patch" => Some("patch"),
-        "delete" => Some("delete"),
-        "head" => Some("head"),
-        "options" => Some("options"),
-        _ => None,
-    }
+    let methods = ["get", "post", "put", "patch", "delete", "head", "options"];
+    methods.into_iter().find(|m| *m == name)
 }
 
 fn skip_kind(dec: &str) -> Option<&'static str> {
@@ -65,415 +49,277 @@ fn skip_kind(dec: &str) -> Option<&'static str> {
     }
 }
 
-use grasp_syntax::{for_each_child, quote};
+/// What a call is given, in the order it is written.
+fn given(c: &ExprCall) -> impl Iterator<Item = ArgOrKeyword<'_>> {
+    c.arguments.iter_source_order()
+}
 
 struct Semantics<'a> {
-    src: &'a [u8],
-    ir: &'a mut Ir,
+    src: &'a Source<'a>,
+    ir: &'a mut Ir<Sym>,
+    names: &'a mut Names,
     want: Want,
-    owner: String,
-    scope: String,
-    sites: std::collections::HashMap<(usize, usize), u32>,
+    /// The function, class or module being read.
+    owner: Sym,
 }
 
-fn collect_sites(root: Node) -> std::collections::HashMap<(usize, usize), u32> {
-    let mut calls = vec![];
-    let mut stack = vec![root];
-    let mut c = root.walk();
-    while let Some(n) = stack.pop() {
-        if n.kind() == "call" {
-            let s = n.start_position();
-            let e = n.end_position();
-            calls.push((
-                s.row,
-                s.column,
-                e.row,
-                e.column,
-                n.start_byte(),
-                n.end_byte(),
-            ));
-        }
-        let kids: Vec<Node> = n.children(&mut c).collect();
-        stack.extend(kids.into_iter().rev());
-    }
-    calls.sort();
-    calls
-        .into_iter()
-        .enumerate()
-        .map(|(i, k)| ((k.4, k.5), i as u32 + 1))
-        .collect()
-}
-
-impl Semantics<'_> {
-    fn line(&self, n: Node) -> u32 {
-        (n.start_position().row + 1) as u32
-    }
-
-    fn at(&self, line: u32, site: u32) -> String {
+impl<'a> Semantics<'a> {
+    fn at(&self, call: &ExprCall) -> String {
+        let (line, site) = self.place(call);
         format!("at({},{line},{site})", quote(&self.ir.path))
     }
 
-    fn local(&self, name: &str) -> String {
-        format!("local({},{})", quote(&self.owner), quote(name))
+    fn place(&self, call: &ExprCall) -> (u32, u32) {
+        let range = call.range();
+        (self.src.line(range.start()), self.src.site(range))
     }
 
-    fn flow(&mut self, from: String, to: String, kind: &'static str) {
+    fn local(&self, name: &str) -> String {
+        format!("local({},{})", quote(&self.names[self.owner]), quote(name))
+    }
+
+    fn flow(&mut self, from: &E, to: &str) {
         if self.want.has(Want::FLOW) {
-            self.ir.flows.push(Flow { from, to, kind });
+            for (from, kind) in self.sources(from) {
+                let to = to.to_string();
+                self.ir.flows.push(Flow { from, to, kind });
+            }
         }
     }
 
-    fn walk(&mut self, n: Node) {
+    fn walk(&mut self, n: Node<'a>) {
         grasp_syntax::deep(|| self.visit(n));
     }
 
-    fn visit(&mut self, n: Node) {
-        match n.kind() {
-            "decorated_definition" => self.decorated(n),
-            "class_definition" => self.class(n, &[]),
-            "function_definition" => self.function(n, &[]),
-            "assignment" => self.assignment(n),
-            "return_statement" => self.ret_stmt(n),
-            "except_clause" | "except_group_clause" => self.except_clause(n),
-            "call" => self.call(n),
-            "import_from_statement" if self.ir.path.ends_with("__init__.py") => {
-                self.reexport(n);
-            }
-            _ => self.children(n),
-        }
+    fn body(&mut self, stmts: &'a [Stmt]) {
+        stmts.iter().for_each(|s| self.walk(Node::Stmt(s)));
     }
 
-    fn children(&mut self, n: Node) {
-        for_each_child(n, |k| self.walk(k));
-    }
-
-    fn decorated(&mut self, n: Node) {
-        let mut c = n.walk();
-        let mut decs = vec![];
-        for k in n.named_children(&mut c) {
-            if k.kind() == "decorator" {
-                decs.push(k);
-                self.walk(k);
-            } else if k.kind() == "function_definition" {
-                self.function(k, &decs);
-            } else if k.kind() == "class_definition" {
-                self.class(k, &decs);
-            } else {
-                self.walk(k);
-            }
-        }
-    }
-
-    fn class(&mut self, n: Node, _decs: &[Node]) {
-        let name = n
-            .child_by_field_name("name")
-            .map(|x| text(x, self.src).to_string())
-            .unwrap_or_default();
-        if name.is_empty() {
-            return;
-        }
-        let next_owner = format!("{}.{}", self.owner, name);
-        let next_scope = format!("{}.{}", self.scope, name);
-        let prev = (
-            std::mem::replace(&mut self.owner, next_owner),
-            std::mem::replace(&mut self.scope, next_scope),
-        );
-        if let Some(body) = n.child_by_field_name("body") {
-            let mut c = body.walk();
-            for stmt in body.named_children(&mut c) {
-                let inner = if stmt.kind() == "expression_statement" {
-                    stmt.named_child(0)
-                } else {
-                    Some(stmt)
-                };
-                if let Some(a) = inner.filter(|x| x.kind() == "assignment")
-                    && let (Some(l), Some(ty)) =
-                        (a.child_by_field_name("left"), a.child_by_field_name("type"))
-                    && l.kind() == "identifier"
-                {
-                    let fname = text(l, self.src).to_string();
-                    let tname = text(ty, self.src).trim().to_string();
-                    self.ir.field_types.push((
-                        self.owner.clone(),
-                        fname,
-                        Expr::Name(tname),
-                        self.scope.clone(),
-                    ));
+    fn visit(&mut self, n: Node<'a>) {
+        match n {
+            Node::Stmt(Stmt::ClassDef(c)) => self.class(c),
+            Node::Stmt(Stmt::FunctionDef(d)) => self.function(d),
+            Node::Stmt(Stmt::Assign(a)) => self.assignment(&a.targets, &a.value),
+            Node::Stmt(Stmt::AnnAssign(a)) => {
+                if let Some(value) = &a.value {
+                    self.assignment(std::slice::from_ref(&a.target), value);
                 }
-                self.walk(stmt);
             }
+            Node::Stmt(Stmt::Return(r)) => {
+                if let Some(value) = &r.value {
+                    let to = format!("ret({})", quote(&self.names[self.owner]));
+                    self.flow(value, &to);
+                    self.walk(Node::Expr(value));
+                }
+            }
+            Node::Stmt(Stmt::ImportFrom(i)) if self.ir.path.ends_with("__init__.py") => {
+                self.reexport(i);
+            }
+            Node::Handler(h) => self.except_clause(h),
+            Node::Stmt(Stmt::Expr(e)) => {
+                if let E::Call(c) = &*e.value {
+                    self.ir.discarded.push(self.place(c));
+                }
+                self.walk(Node::Expr(&e.value));
+            }
+            Node::Expr(E::Await(a)) => {
+                if let E::Call(c) = &*a.value {
+                    self.ir.awaited.push(self.place(c));
+                }
+                self.walk(Node::Expr(&a.value));
+            }
+            Node::Expr(E::Call(c)) => self.call(c),
+            n => n.children(&mut |c| self.walk(c)),
         }
-        (self.owner, self.scope) = prev;
     }
 
-    fn function(&mut self, n: Node, decs: &[Node]) {
-        let name = n
-            .child_by_field_name("name")
-            .map(|x| text(x, self.src).to_string())
-            .unwrap_or_default();
-        if name.is_empty() {
-            return;
+    fn class(&mut self, n: &'a ast::StmtClassDef) {
+        for d in &n.decorator_list {
+            self.walk(Node::Expr(&d.expression));
         }
-        let sym = format!("{}.{}", self.owner, name);
-        for d in decs {
-            let dt = text(*d, self.src).trim_start_matches('@');
-            let head = dt.split('(').next().unwrap_or(dt).trim();
-            if let Some(k) = skip_kind(head) {
-                self.ir.skipped.push((sym.clone(), k));
-            }
-            if let Some(inner) = d.named_child(0).filter(|x| x.kind() == "call")
-                && let Some(func) = inner.child_by_field_name("function")
-                && let Some(attr) = func.child_by_field_name("attribute")
-                && let Some(method) = http_method(text(attr, self.src))
-                && let Some(args) = inner.child_by_field_name("arguments")
-                && let Some(first) = args.named_child(0)
-                && let Some(raw) = unquote(text(first, self.src))
+        let inside = self.names.join(self.owner, '.', &n.name);
+        let owner = std::mem::replace(&mut self.owner, inside);
+        for s in &n.body {
+            if let Stmt::AnnAssign(a) = s
+                && let E::Name(field) = &*a.target
             {
-                self.ir
-                    .routes
-                    .push((sym.clone(), method.into(), canonical_path(raw)));
+                let ty = Expr::Name(self.names.get(self.src.at(&*a.annotation)));
+                let (class, field) = (self.owner, self.names.get(&field.id));
+                self.ir.field_types.push((class, field, ty, class));
             }
         }
-        let prev = (
-            std::mem::replace(&mut self.owner, sym.clone()),
-            std::mem::replace(&mut self.scope, sym.clone()),
-        );
-        if let Some(params) = n.child_by_field_name("parameters") {
-            let mut c = params.walk();
-            let mut idx = 0usize;
-            for p in params.named_children(&mut c) {
-                let pname = match p.kind() {
-                    "identifier" => text(p, self.src),
-                    "typed_parameter" | "default_parameter" | "typed_default_parameter" => p
-                        .child_by_field_name("name")
-                        .or_else(|| grasp_syntax::first_non_comment(p))
-                        .map(|x| text(x, self.src))
-                        .unwrap_or(""),
-                    _ => continue,
-                };
-                if !pname.is_empty() && pname != "self" && pname != "cls" {
-                    let from = format!("param({},{idx})", quote(&self.owner));
-                    let to = self.local(pname);
-                    self.flow(from, to, "copy");
-                }
-                idx += 1;
-            }
-        }
-        if let Some(body) = n.child_by_field_name("body") {
-            self.walk(body);
-        }
-        (self.owner, self.scope) = prev;
+        self.body(&n.body);
+        self.owner = owner;
     }
 
-    fn sources(&mut self, n: Node) -> Vec<(String, &'static str)> {
-        match n.kind() {
-            "identifier" => vec![(self.local(text(n, self.src)), "copy")],
-            "call" => {
-                let s = self.next_site(n);
-                vec![(format!("result({})", self.at(self.line(n), s)), "copy")]
+    fn function(&mut self, n: &'a ast::StmtFunctionDef) {
+        let sym = self.names.join(self.owner, '.', &n.name);
+        if n.is_async {
+            self.ir.asyncs.push(sym);
+        }
+        for d in &n.decorator_list {
+            self.walk(Node::Expr(&d.expression));
+            let text = self.src.at(&d.expression);
+            let head = text.split('(').next().unwrap_or(text).trim();
+            if let Some(k) = skip_kind(head) {
+                self.ir.skipped.push((sym, k));
             }
-            "binary_operator" | "concatenated_string" | "string" | "subscript" => {
-                let mut out = vec![];
-                let mut c = n.walk();
-                for k in n.named_children(&mut c) {
-                    for (src, _) in self.sources(k) {
-                        out.push((src, "derived"));
-                    }
+            if let E::Call(c) = &d.expression
+                && let E::Attribute(f) = &*c.func
+                && let Some((method, path)) = self.request(f, c)
+            {
+                let to = self.names[sym].to_string();
+                self.ir.routes.push((to, method, path));
+            }
+        }
+        let owner = std::mem::replace(&mut self.owner, sym);
+        let named = n.parameters.iter().filter(|p| !p.is_variadic());
+        for (i, p) in named.enumerate() {
+            let name = p.name().as_str();
+            if self.want.has(Want::FLOW) && name != "self" && name != "cls" {
+                self.ir.flows.push(Flow {
+                    from: format!("param({},{i})", quote(&self.names[self.owner])),
+                    to: self.local(name),
+                    kind: "copy",
+                });
+            }
+        }
+        self.body(&n.body);
+        self.owner = owner;
+    }
+
+    /// The method and path of `x.get("/path", ..)`.
+    fn request(&self, f: &ast::ExprAttribute, c: &ExprCall) -> Option<(String, String)> {
+        let method = http_method(&f.attr)?;
+        let path = unquote(self.src.at(given(c).next()?))?;
+        Some((method.to_string(), canonical_path(path)))
+    }
+
+    /// Where a value comes from, and whether as it is.
+    fn sources(&self, n: &E) -> Vec<(String, &'static str)> {
+        let derived = |parts: &mut dyn Iterator<Item = &E>| {
+            let from = parts.flat_map(|p| self.sources(p));
+            from.map(|(from, _)| (from, "derived")).collect()
+        };
+        match n {
+            E::Name(x) => vec![(self.local(&x.id), "copy")],
+            E::Call(c) => vec![(format!("result({})", self.at(c)), "copy")],
+            E::BinOp(b) => derived(&mut [&*b.left, &*b.right].into_iter()),
+            E::Subscript(s) => match &*s.slice {
+                E::Tuple(t) if !t.parenthesized => {
+                    derived(&mut [&*s.value].into_iter().chain(&t.elts))
                 }
-                out
-            }
-            "attribute" => {
-                let name = n
-                    .child_by_field_name("attribute")
-                    .map(|x| text(x, self.src))
-                    .unwrap_or("");
-                vec![(format!("field(\"any\",{})", quote(name)), "copy")]
-            }
-            "assignment" => n
-                .child_by_field_name("right")
-                .map_or_else(Vec::new, |r| self.sources(r)),
-            "keyword_argument" => n
-                .child_by_field_name("value")
-                .map_or_else(Vec::new, |v| self.sources(v)),
+                slice => derived(&mut [&*s.value, slice].into_iter()),
+            },
+            E::Attribute(a) => vec![(format!("field(\"any\",{})", quote(&a.attr)), "copy")],
             _ => vec![],
         }
     }
 
-    fn next_site(&mut self, n: Node) -> u32 {
-        self.sites
-            .get(&(n.start_byte(), n.end_byte()))
-            .copied()
-            .unwrap_or(0)
-    }
-
-    fn assignment(&mut self, n: Node) {
-        if let (Some(l), Some(r)) = (
-            n.child_by_field_name("left"),
-            n.child_by_field_name("right"),
-        ) {
-            let rhs = self.sources(r);
-            if l.kind() == "identifier" {
-                let dst = self.local(text(l, self.src));
-                for (src, kind) in rhs {
-                    self.flow(src, dst.clone(), kind);
-                }
-            } else {
-                self.walk(l);
-            }
-            self.walk(r);
-        }
-    }
-
-    fn ret_stmt(&mut self, n: Node) {
-        if let Some(expr) = n.named_child(0) {
-            let to = format!("ret({})", quote(&self.owner));
-            for (src, kind) in self.sources(expr) {
-                self.flow(src, to.clone(), kind);
-            }
-            self.walk(expr);
-        }
-    }
-
-    fn except_clause(&mut self, n: Node) {
-        let mut c = n.walk();
-        let mut exc = Expr::Name("BaseException".into());
-        let mut how = "handles";
-        for k in n.named_children(&mut c) {
-            if k.kind() == "block" {
-                if has_raise_stmt(k) {
-                    how = "reraises";
-                } else {
-                    let mut bc = k.walk();
-                    let empty = k
-                        .named_children(&mut bc)
-                        .filter(|s| s.kind() != "comment")
-                        .all(|s| {
-                            matches!(s.kind(), "pass_statement" | "expression_statement")
-                                && matches!(text(s, self.src).trim(), "pass" | "...")
-                        });
-                    if empty {
-                        how = "swallows";
-                    }
-                }
-                self.walk(k);
-            } else if k.kind() == "comment" {
-                continue;
-            } else if k.kind() == "as_pattern" {
-                if let Some(t) = grasp_syntax::first_non_comment(k) {
-                    exc = Expr::Name(text(t, self.src).to_string());
-                }
-            } else {
-                exc = Expr::Name(text(k, self.src).to_string());
+    fn assignment(&mut self, targets: &'a [E], value: &'a E) {
+        for t in targets {
+            match t {
+                E::Name(x) => self.flow(value, &self.local(&x.id)),
+                t => self.walk(Node::Expr(t)),
             }
         }
+        self.walk(Node::Expr(value));
+    }
+
+    fn except_clause(&mut self, n: &'a ast::ExceptHandlerExceptHandler) {
+        let nothing = |s: &Stmt| match s {
+            Stmt::Pass(_) => true,
+            Stmt::Expr(e) => e.value.is_ellipsis_literal_expr(),
+            _ => false,
+        };
+        let how = if n.body.iter().any(|s| raises(Node::Stmt(s))) {
+            "reraises"
+        } else if n.body.iter().all(nothing) {
+            // Nothing in such a handler but a comment has a `#`.
+            let text = &self.src.text[n.start().to_usize()..];
+            let to = (n.end() - n.start()).to_usize();
+            let line = text[to..].lines().next().map_or(0, str::len);
+            match text[..to + line].contains('#') {
+                true => "explained",
+                false => "swallows",
+            }
+        } else {
+            "handles"
+        };
+        self.body(&n.body);
+        let caught = n
+            .type_
+            .as_ref()
+            .map_or("BaseException", |t| self.src.at(&**t));
         self.ir.catches.push(Catch {
-            owner: self.owner.clone(),
-            line: self.line(n),
-            expr: exc,
-            scope: self.scope.clone(),
+            owner: self.owner,
+            line: self.src.line(n.start()),
+            expr: Expr::Name(self.names.get(caught)),
+            scope: self.owner,
             how,
         });
     }
 
-    fn call(&mut self, n: Node) {
-        let site = self.next_site(n);
-        let line = self.line(n);
-        if let Some(f) = n.child_by_field_name("function") {
-            let ft = text(f, self.src);
-            let dyn_kind = match ft {
-                "eval" | "exec" => Some("eval"),
-                "getattr" => Some("getattr"),
-                "__import__" | "importlib.import_module" => Some("dynamic_import"),
-                _ => None,
-            };
-            if let Some(k) = dyn_kind {
-                self.ir.dynamic.push((line, site, k));
-            }
-            if let Some(attr) = f.child_by_field_name("attribute")
-                && let Some(method) = http_method(text(attr, self.src))
-                && let Some(obj) = f.child_by_field_name("object")
-                && matches!(
-                    text(obj, self.src),
-                    "requests" | "httpx" | "client" | "session" | "async_client"
-                )
-                && let Some(args) = n.child_by_field_name("arguments")
-                && let Some(first) = args.named_child(0)
-                && let Some(raw) = unquote(text(first, self.src))
-            {
-                self.ir
-                    .requests
-                    .push((line, site, method.into(), canonical_path(raw)));
-            }
-            self.walk(f);
+    fn call(&mut self, n: &'a ExprCall) {
+        let (line, site) = self.place(n);
+        let kind = match self.src.at(&*n.func) {
+            "eval" | "exec" => Some("eval"),
+            "getattr" => Some("getattr"),
+            "__import__" | "importlib.import_module" => Some("dynamic_import"),
+            _ => None,
+        };
+        self.ir.dynamic.extend(kind.map(|k| (line, site, k)));
+        if let E::Attribute(f) = &*n.func
+            && let "requests" | "httpx" | "client" | "session" | "async_client" =
+                self.src.at(&*f.value)
+            && let Some((method, path)) = self.request(f, n)
+        {
+            self.ir.requests.push((line, site, method, path));
         }
-        if let Some(args) = n.child_by_field_name("arguments") {
-            let mut c = args.walk();
-            for (i, a) in args.named_children(&mut c).enumerate() {
-                let to = format!("input({},{i})", self.at(line, site));
-                for (src, kind) in self.sources(a) {
-                    self.flow(src, to.clone(), kind);
-                }
-                self.walk(a);
+        self.walk(Node::Expr(&n.func));
+        for (i, a) in given(n).enumerate() {
+            let value = match a.value() {
+                E::Generator(g) if !g.parenthesized => &*g.elt,
+                v => v,
+            };
+            if !a.is_variadic() && self.want.has(Want::FLOW) {
+                self.flow(value, &format!("input({},{i})", self.at(n)));
             }
+            self.walk(Node::Expr(a.value()));
         }
     }
 
-    fn reexport(&mut self, n: Node) {
-        let from = n
-            .child_by_field_name("module_name")
-            .map(|m| text(m, self.src).trim_start_matches('.').to_string())
-            .unwrap_or_default();
-        let mut c = n.walk();
-        for k in n.children_by_field_name("name", &mut c) {
-            let (target_name, alias) = match k.kind() {
-                "aliased_import" => (
-                    k.child_by_field_name("name")
-                        .map(|x| text(x, self.src))
-                        .unwrap_or(""),
-                    k.child_by_field_name("alias")
-                        .map(|x| text(x, self.src))
-                        .unwrap_or(""),
-                ),
-                _ => (text(k, self.src), text(k, self.src)),
+    fn reexport(&mut self, n: &ast::StmtImportFrom) {
+        let from = n.module.as_ref().map_or("", |m| m.as_str());
+        if from == "__future__" {
+            return;
+        }
+        for a in n.names.iter().filter(|a| a.name.as_str() != "*") {
+            let target = match from {
+                "" => self.names.get(&a.name),
+                from => {
+                    let from = self.names.get(from);
+                    self.names.join(from, '.', &a.name)
+                }
             };
-            if !target_name.is_empty() && !alias.is_empty() {
-                let full = if from.is_empty() {
-                    target_name.to_string()
-                } else {
-                    format!("{from}.{target_name}")
-                };
-                self.ir
-                    .reexports
-                    .push((self.ir.module.clone(), full, alias.to_string()));
-            }
+            let alias = self.names.get(a.asname.as_ref().unwrap_or(&a.name));
+            self.ir.reexports.push((self.ir.module, target, alias));
         }
     }
 }
 
-pub(crate) fn populate(ir: &mut Ir, root: Node, source: &[u8], want: Want) {
-    if !want.any_semantic() {
-        return;
-    }
+pub(crate) fn populate(file: &mut Numbered, body: &[Stmt], src: &Source, want: Want) {
     if want.has(Want::GENERATED) {
-        ir.generated = is_generated(source);
+        file.ir.generated = is_generated(src.text.as_bytes());
     }
-    let needs_walk = want.0 & !Want::GENERATED != 0;
-    if !needs_walk {
-        return;
+    if want.0 & Want::SEMANTIC_MASK & !Want::GENERATED != 0 {
+        let mut s = Semantics {
+            src,
+            want,
+            owner: file.ir.module,
+            ir: &mut file.ir,
+            names: &mut file.names,
+        };
+        s.body(body);
     }
-    let m = ir.module.clone();
-    let sites = if want.has(Want::FLOW) || want.has(Want::DYNAMIC) || want.has(Want::REQUESTS) {
-        collect_sites(root)
-    } else {
-        std::collections::HashMap::new()
-    };
-    let mut v = Semantics {
-        src: source,
-        ir,
-        want,
-        owner: m.clone(),
-        scope: m,
-        sites,
-    };
-    v.walk(root);
 }

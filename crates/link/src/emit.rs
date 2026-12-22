@@ -5,38 +5,52 @@
 use crate::emit_calls::{body_facts, call_facts, test_facts};
 use crate::memo::Kind;
 use crate::names::q;
+use crate::package::package;
 use crate::schema::CALL_FACTS;
 use crate::values::values;
-use crate::{A, Linker};
-use grasp_ir::{Binding, Expr, Ir, VarKind};
+use crate::{A, Binding, Expr, FileIr, Id, Linker};
+use grasp_ir::VarKind;
 use rustc_hash::FxHashSet;
 use std::collections::BTreeSet;
 
-/// Optional constant-position pre-filters derived from rule patterns to skip unused resolution.
-#[derive(Default)]
-pub struct EmitFilter {
-    /// Allowed rendered `arg` keys (`"0"`, `"\"foo\""`), or `None` when any key may match.
-    pub arg_keys: Option<FxHashSet<String>>,
-    /// True when every `arg` pattern requires a `str(...)` value.
-    pub arg_str_only: bool,
+/// Whether some rule can match a fact of this predicate with this argument at this position.
+pub type May<'f> = dyn Fn(&str, usize, &A) -> bool + 'f;
+
+/// Which calls' arguments rules look at, in ways that are the bits of a number.
+pub trait Args {
+    /// The ways that have use for a call in this context, of this name and with these targets.
+    fn of_call(&self, ctx: &str, name: A, targets: &[A]) -> u64;
+    /// Those of them that look under this key.
+    fn with_key(&self, among: u64, key: A) -> u64;
+    /// Whether none of them has use for a value that is not a string.
+    fn strings_only(&self, among: u64) -> bool;
+    /// Whether one of them has use for this value.
+    fn with_value(&self, among: u64, value: &A) -> bool;
 }
 
-impl EmitFilter {
-    pub const NONE: EmitFilter = EmitFilter {
-        arg_keys: None,
-        arg_str_only: false,
-    };
+/// What is known of the facts rules can match before any is made, to skip resolving names for
+/// those they cannot.
+#[derive(Clone, Copy, Default)]
+pub struct EmitFilter<'f> {
+    /// Without it any argument may match.
+    pub may: Option<&'f May<'f>>,
+    /// Without it every argument may match.
+    pub args: Option<&'f dyn Args>,
 }
 
 /// One file's facts and what they need: the predicates wanted, the file's quoted path, and sink.
 pub(crate) struct Out<'w> {
     wanted: &'w FxHashSet<&'w str>,
-    filter: &'w EmitFilter,
+    filter: EmitFilter<'w>,
     path: String,
     sink: &'w mut dyn FnMut(&'static str, &[A]),
 }
 
-impl Out<'_> {
+impl<'w> Out<'w> {
+    pub(crate) fn args(&self) -> Option<&'w dyn Args> {
+        self.filter.args
+    }
+
     pub(crate) fn w(&self, pred: &str) -> bool {
         self.wanted.contains(pred)
     }
@@ -45,15 +59,9 @@ impl Out<'_> {
         preds.iter().any(|p| self.wanted.contains(p))
     }
 
-    pub(crate) fn filter(&self) -> &EmitFilter {
-        self.filter
-    }
-
-    pub(crate) fn allow_arg_key(&self, key: &str) -> bool {
-        self.filter
-            .arg_keys
-            .as_ref()
-            .is_none_or(|ks| ks.contains(key))
+    /// Whether a fact of `pred` with this argument at `i` can be of use.
+    pub(crate) fn may(&self, pred: &str, i: usize, arg: A) -> bool {
+        self.filter.may.is_none_or(|may| may(pred, i, &arg))
     }
 
     pub(crate) fn at(&self, line: u32, n: u32) -> String {
@@ -72,20 +80,11 @@ impl Out<'_> {
 }
 
 /// Stream every wanted fact one file gives directly to `sink`.
-pub(crate) fn file_facts(
-    lk: &mut Linker,
-    ir: &Ir,
-    wanted: &FxHashSet<&str>,
-    sink: &mut dyn FnMut(&'static str, &[A]),
-) {
-    file_facts_filtered(lk, ir, wanted, &EmitFilter::NONE, sink);
-}
-
 pub(crate) fn file_facts_filtered(
     lk: &mut Linker,
-    ir: &Ir,
+    ir: &FileIr,
     wanted: &FxHashSet<&str>,
-    filter: &EmitFilter,
+    filter: EmitFilter,
     sink: &mut dyn FnMut(&'static str, &[A]),
 ) {
     let mut o = Out {
@@ -99,7 +98,7 @@ pub(crate) fn file_facts_filtered(
         o.push("parse_error", &[A::R(&p)]);
         return;
     }
-    module_facts(&mut o, ir);
+    module_facts(lk, &mut o, ir);
     if o.any(&[
         "def",
         "named",
@@ -115,14 +114,14 @@ pub(crate) fn file_facts_filtered(
     if o.any(&["optional", "param", "param_type", "decorated"]) {
         function_facts(lk, &mut o, ir);
     }
-    if o.any(&["imports", "import_source", "alias"]) {
+    if o.any(&["imports", "import_source", "imports_package", "alias"]) {
         import_facts(lk, &mut o, ir);
     }
     if o.any(&["raises", "compares", "access", "body", "ref", "param_ref"]) {
         body_facts(lk, &mut o, ir);
     }
     if o.any(&["test", "asserts"]) {
-        test_facts(&mut o, ir);
+        test_facts(lk, &mut o, ir);
     }
     crate::relations::emit(lk, &mut o, ir);
     if o.any(&CALL_FACTS) {
@@ -130,15 +129,23 @@ pub(crate) fn file_facts_filtered(
     }
 }
 
-fn module_facts(o: &mut Out, ir: &Ir) {
+fn module_facts(lk: &Linker, o: &mut Out, ir: &FileIr) {
     let p = o.path.clone();
     if o.w("lines") {
-        o.push("lines", &[A::Q(&ir.module), A::R(&ir.lines.to_string())]);
+        o.push("lines", &[lk.arg(ir.module), A::N(ir.lines)]);
+    }
+    if o.w("file") {
+        let kind = match ir.generated {
+            true => "generated",
+            false => grasp_ir::file_kind(&ir.path),
+        };
+        o.push("file", &[A::R(&p), A::R(kind), A::N(ir.lines)]);
     }
     let need_within = o.w("within");
     let need_segment = o.w("segment");
-    for m in std::iter::once(&ir.module).chain(ir.inline.keys()) {
-        o.push("module", &[A::Q(m), A::R(&p), A::R(ir.lang)]);
+    for m in std::iter::once(ir.module).chain(ir.inline.keys()) {
+        let (m, text) = (lk.arg(m), lk.name(m));
+        o.push("module", &[m, A::R(&p), A::R(ir.lang)]);
         if !need_within && !need_segment {
             continue;
         }
@@ -147,7 +154,7 @@ fn module_facts(o: &mut Out, ir: &Ir) {
         } else {
             '.'
         };
-        let parts: Vec<&str> = m.split(sep).collect();
+        let parts: Vec<&str> = text.split(sep).collect();
         if need_within {
             let mut prefix = String::new();
             for (i, part) in parts.iter().enumerate() {
@@ -155,42 +162,38 @@ fn module_facts(o: &mut Out, ir: &Ir) {
                     prefix.push(sep);
                 }
                 prefix.push_str(part);
-                o.push("within", &[A::Q(m), A::Q(&prefix)]);
+                o.push("within", &[m, A::Q(&prefix)]);
             }
         }
         if need_segment {
             for s in parts.iter().collect::<BTreeSet<_>>() {
-                o.push("segment", &[A::Q(m), A::Q(s)]);
+                o.push("segment", &[m, A::Q(s)]);
             }
         }
     }
 }
 
 /// The module a scope is in: the file's, or one written inside it.
-fn module_of<'a>(ir: &'a Ir, mut scope: &'a str) -> &'a str {
+fn module_of(ir: &FileIr, mut scope: Id) -> Id {
     if ir.inline.is_empty() {
-        return &ir.module;
+        return ir.module;
     }
     while let Some(s) = ir.scopes.get(scope) {
-        match (s.kind, &s.parent) {
+        match (s.kind, s.parent) {
             (grasp_ir::ScopeKind::Module, _) => return scope,
             (_, Some(p)) => scope = p,
             (_, None) => break,
         }
     }
-    &ir.module
-}
-
-fn last(s: &str) -> &str {
-    s.rsplit('.').next().unwrap_or(s)
+    ir.module
 }
 
 /// Definitions, with the types and values of variables, and class bases.
-fn def_facts(lk: &mut Linker, o: &mut Out, ir: &Ir) {
+fn def_facts(lk: &mut Linker, o: &mut Out, ir: &FileIr) {
     let p = o.path.clone();
     if o.w("visibility") {
         for (sym, v) in &ir.visibility {
-            o.push("visibility", &[A::Q(sym), A::R(v)]);
+            o.push("visibility", &[lk.arg(*sym), A::R(v)]);
         }
     }
     let need_def = o.w("def");
@@ -200,68 +203,59 @@ fn def_facts(lk: &mut Linker, o: &mut Out, ir: &Ir) {
     let need_value = o.w("value");
     if need_def || need_named || need_member || need_var_type || need_value {
         for d in &ir.defs {
-            let sym = d.sym.as_str();
             if need_def {
-                let m = module_of(ir, &d.scope);
+                let m = module_of(ir, d.scope);
                 o.push(
                     "def",
-                    &[A::Q(sym), A::R(d.kind), A::Q(m), A::At(&p, d.line, 0)],
+                    &[lk.arg(d.sym), A::R(d.kind), lk.arg(m), A::At(&p, d.line, 0)],
                 );
             }
             if need_named {
-                o.push("named", &[A::Q(sym), A::Q(last(sym))]);
+                let (_, name) = lk.cut(d.sym);
+                o.push("named", &[lk.arg(d.sym), lk.arg(name)]);
             }
             if need_member {
-                o.push("member", &[A::Q(sym), A::Q(&d.scope)]);
+                o.push("member", &[lk.arg(d.sym), lk.arg(d.scope)]);
             }
             let variable = matches!(d.kind, "variable" | "constant");
             if variable && need_var_type {
-                emit_var_type(lk, o, sym, &d.scope);
+                emit_var_type(lk, o, d.sym);
             }
             if variable && need_value {
-                emit_var_value(lk, o, sym, &d.scope);
+                emit_var_value(lk, o, d.sym, d.scope);
             }
         }
     }
     if o.w("implements") {
         for (ty, scope, trait_) in &ir.implements {
-            let scope = lk.sym(scope);
-            if let Some(s) = {
-                let r = lk.ev(trait_, scope);
-                lk.text(r.sym)
-            } {
-                o.push("implements", &[A::Q(ty), A::Q(&s)]);
+            if let Some(s) = lk.ev(trait_, *scope).named() {
+                o.push("implements", &[lk.arg(*ty), lk.arg(s)]);
             }
         }
     }
     if o.w("base") {
         for (cls, (scope, bases)) in &ir.bases {
-            let scope = lk.sym(scope);
             for b in bases {
-                if let Some(s) = {
-                    let r = lk.ev(b, scope);
-                    lk.text(r.sym)
-                } {
-                    o.push("base", &[A::Q(cls), A::Q(&s)]);
+                if let Some(s) = lk.ev(b, *scope).named() {
+                    o.push("base", &[lk.arg(*cls), lk.arg(s)]);
                 }
             }
         }
     }
 }
 
-fn emit_var_type(lk: &mut Linker, o: &mut Out, sym: &str, _dscope: &str) {
-    let (scope, name) = sym.rsplit_once('.').unwrap_or(("", sym));
-    let (scope, name) = (lk.sym(scope), lk.sym(name));
+fn emit_var_type(lk: &mut Linker, o: &mut Out, sym: Id) {
+    let (scope, name) = lk.cut(sym);
     let types = lk.lookup(name, scope).types;
     for &(k, t) in types.iter() {
         if k == Kind::Inst {
-            o.push("var_type", &[A::Q(sym), A::Q(&lk.name(t))]);
+            o.push("var_type", &[lk.arg(sym), lk.arg(t)]);
         }
     }
 }
 
-fn emit_var_value(lk: &mut Linker, o: &mut Out, sym: &str, dscope: &str) {
-    let (scope, name) = (lk.sym(dscope), lk.sym(last(sym)));
+fn emit_var_value(lk: &mut Linker, o: &mut Out, sym: Id, scope: Id) {
+    let (_, name) = lk.cut(sym);
     let Some(bs) = lk.bound(scope, name) else {
         return;
     };
@@ -273,19 +267,19 @@ fn emit_var_value(lk: &mut Linker, o: &mut Out, sym: &str, dscope: &str) {
             scope,
             ..
         } = b
-            && bsym == sym
+            && *bsym == sym
             && *value != Expr::Absent
         {
-            let scope = lk.sym(scope);
-            for v in values(lk, o, value, scope) {
-                o.push("value", &[A::Q(sym), A::R(&v)]);
+            let path = o.path().to_string();
+            for v in values(lk, value, *scope) {
+                o.push("value", &[lk.arg(sym), lk.value(&path, &v)]);
             }
         }
     }
 }
 
 /// Parameters and decorators.
-fn function_facts(lk: &mut Linker, o: &mut Out, ir: &Ir) {
+fn function_facts(lk: &mut Linker, o: &mut Out, ir: &FileIr) {
     let need_opt = o.w("optional");
     let need_param = o.w("param");
     let need_ptype = o.w("param_type");
@@ -293,15 +287,14 @@ fn function_facts(lk: &mut Linker, o: &mut Out, ir: &Ir) {
         for (f, d) in &ir.funcs {
             for (i, p) in d.params.iter().enumerate() {
                 if need_opt && p.has_default {
-                    o.push("optional", &[A::Q(f), A::Q(&p.name)]);
+                    o.push("optional", &[lk.arg(*f), lk.arg(p.name)]);
                 }
                 if need_param {
-                    o.push("param", &[A::Q(f), A::R(&i.to_string()), A::Q(&p.name)]);
+                    o.push("param", &[lk.arg(*f), A::N(i as u32), lk.arg(p.name)]);
                 }
                 if p.ann.is_some() && p.role.is_none_or(|r| r.is_empty()) && need_ptype {
-                    let scope = lk.sym(&d.scope);
-                    for &(_, t) in lk.ann(p.ann.as_ref(), scope, 0).iter() {
-                        o.push("param_type", &[A::Q(f), A::Q(&p.name), A::Q(&lk.name(t))]);
+                    for &(_, t) in lk.ann(p.ann.as_ref(), d.scope, 0).iter() {
+                        o.push("param_type", &[lk.arg(*f), lk.arg(p.name), lk.arg(t)]);
                     }
                 }
             }
@@ -309,88 +302,60 @@ fn function_facts(lk: &mut Linker, o: &mut Out, ir: &Ir) {
     }
     if o.w("decorated") {
         for (sym, x, scope) in &ir.decorators {
-            let scope = lk.sym(scope);
-            if let Some(s) = {
-                let r = lk.ev(x, scope);
-                lk.text(r.sym)
-            } {
-                o.push("decorated", &[A::Q(sym), A::Q(&s)]);
+            if let Some(s) = lk.ev(x, *scope).named() {
+                o.push("decorated", &[lk.arg(*sym), lk.arg(s)]);
             }
         }
     }
 }
 
-fn import_facts(lk: &mut Linker, o: &mut Out, ir: &Ir) {
+fn import_facts(lk: &mut Linker, o: &mut Out, ir: &FileIr) {
     let p = o.path.clone();
     for i in &ir.imports {
-        let m = i.module.as_deref().unwrap_or(&ir.module);
+        let m = i.module.unwrap_or(ir.module);
         let at = A::At(&p, i.line, 0);
         let where_ = if i.nested { "nested" } else { "top" };
-        o.push("imports", &[A::Q(m), A::Q(&i.target), at, A::R(where_)]);
+        o.push("imports", &[lk.arg(m), lk.arg(i.target), at, A::R(where_)]);
         if o.w("import_source") {
-            o.push(
-                "import_source",
-                &[A::Q(m), A::Q(&i.source), A::At(&p, i.line, 0)],
-            );
+            o.push("import_source", &[lk.arg(m), lk.arg(i.source), at]);
+        }
+        if o.w("imports_package")
+            && let Some(name) = package(ir.lang, lk.name(m), lk.name(i.source))
+        {
+            o.push("imports_package", &[lk.arg(m), A::Q(name), at]);
         }
         if o.w("alias") {
-            let target = lk.sym(&i.target);
-            let to = {
-                let r = lk.canon(target);
-                lk.text(r.sym)
-            };
-            let to = to.as_deref().unwrap_or(&i.target);
-            o.push(
-                "alias",
-                &[A::Q(m), A::Q(&i.local), A::Q(to), A::At(&p, i.line, 0)],
-            );
+            let to = lk.canon(i.target).named().unwrap_or(i.target);
+            o.push("alias", &[lk.arg(m), lk.arg(i.local), lk.arg(to), at]);
         }
     }
 }
 
 /// Non-comparison, non-ref body facts: raises, access, and body.
-pub(crate) fn body_facts_rest(lk: &mut Linker, o: &mut Out, ir: &Ir) {
+pub(crate) fn body_facts_rest(lk: &mut Linker, o: &mut Out, ir: &FileIr) {
     let p = o.path.clone();
     if o.w("raises") {
         for r in &ir.raises {
-            let scope = lk.sym(&r.scope);
-            if let Some(s) = {
-                let r = lk.ev(&r.expr, scope);
-                lk.text(r.sym)
-            }
-            .or_else(|| match (ir.lang, &r.expr) {
-                ("go", Expr::Name(n)) => Some(n.as_str().into()),
+            let raised = lk.ev(&r.expr, r.scope).named();
+            if let Some(s) = raised.or(match (ir.lang, &r.expr) {
+                ("go", Expr::Name(n)) => Some(*n),
                 _ => None,
             }) {
                 let how = if r.in_handler { "handler" } else { "plain" };
-                o.push(
-                    "raises",
-                    &[A::Q(&r.owner), A::Q(&s), A::At(&p, r.line, 0), A::R(how)],
-                );
+                let at = A::At(&p, r.line, 0);
+                o.push("raises", &[lk.arg(r.owner), lk.arg(s), at, A::R(how)]);
             }
         }
     }
     if o.w("access") {
         for a in &ir.access {
-            let [x, y, z] = &a.names;
-            o.push(
-                "access",
-                &[
-                    A::Q(&a.owner),
-                    A::Q(x),
-                    A::Q(y),
-                    A::Q(z),
-                    A::At(&p, a.line, 0),
-                ],
-            );
+            let [x, y, z] = a.names.map(|n| lk.arg(n));
+            o.push("access", &[lk.arg(a.owner), x, y, z, A::At(&p, a.line, 0)]);
         }
     }
     if o.w("body") {
         for b in &ir.bodies {
-            o.push(
-                "body",
-                &[A::Q(&b.sym), A::Q(&b.hash), A::R(&b.size.to_string())],
-            );
+            o.push("body", &[lk.arg(b.sym), A::Q(&b.hash), A::N(b.size)]);
         }
     }
 }

@@ -17,7 +17,7 @@ predicates. See [FACTS.md](../FACTS.md) for the full predicate table.
 ## Pipeline
 
 ```
-extractor (tree-sitter, per file) -> IR
+extractor (a parser per language, per file) -> IR
 linker (one per language)         -> resolved facts (target, types, implements, inter-procedural flow)
 external JSONL / SCIP             -> external facts (commit-checked)
 rules (.grasp/*.lp)               -> verdicts (`check`) and agent contract (`spec`)

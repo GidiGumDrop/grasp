@@ -163,8 +163,8 @@ test.only('focused', () => {
         "process.env.CI should emit access fact"
     );
     assert!(
-        facts.contains(r#"catches("src/checks.risky","any",at("src/checks.ts",9,0),swallows)"#),
-        "comment-only catch should be swallows"
+        facts.contains(r#"catches("src/checks.risky","any",at("src/checks.ts",9,0),explained)"#),
+        "a catch with only a comment says why"
     );
     assert!(
         facts.contains(r#"catches("src/checks.risky","any",at("src/checks.ts",10,0),handles)"#),

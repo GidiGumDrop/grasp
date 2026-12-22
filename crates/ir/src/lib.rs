@@ -2,10 +2,25 @@
 //! scopes, bindings, calls, imports, references, and semantic facts. Expressions stay unresolved;
 //! the linker resolves them across files.
 
+mod names;
+pub mod pack;
 mod pystr;
+pub use names::{NameSet, Named, Names, Numbered, Sym, name_hash};
 pub use pystr::PyStr;
 
+use pack::{Pack, Unpack};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// How an IR holds names: as text, or as numbers in a table beside it.
+pub trait Name: Pack + Unpack {
+    type Map<V: Pack + Unpack>: Pack + Unpack;
+    type Set: Pack + Unpack;
+}
+
+impl Name for String {
+    type Map<V: Pack + Unpack> = BTreeMap<String, V>;
+    type Set = BTreeSet<String>;
+}
 
 /// Which optional facts rules actually read. Extractors skip or trim everything unset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -40,16 +55,13 @@ impl Want {
     pub const BASES: u32 = 1 << 24;
     pub const PARAMS: u32 = 1 << 25;
     pub const LINK: u32 = 1 << 26;
-    pub const SEMANTIC_MASK: u32 = (1 << 12) - 1;
-    pub const AST_MASK: u32 = ((1 << 27) - 1) & !Self::GENERATED;
-    pub const ALL: Want = Want((1 << 27) - 1);
+    pub const ASYNC: u32 = 1 << 27;
+    pub const SEMANTIC_MASK: u32 = ((1 << 12) - 1) | Self::ASYNC;
+    pub const AST_MASK: u32 = ((1 << 28) - 1) & !Self::GENERATED;
+    pub const ALL: Want = Want((1 << 28) - 1);
 
     pub fn has(self, flag: u32) -> bool {
         self.0 & flag != 0
-    }
-
-    pub fn any_semantic(self) -> bool {
-        self.0 & Self::SEMANTIC_MASK != 0
     }
 
     pub fn needs_ast(self) -> bool {
@@ -60,11 +72,12 @@ impl Want {
         let mut w = 0u32;
         for p in preds {
             w |= match p {
-                "generated" => Self::GENERATED,
+                "generated" | "file" => Self::GENERATED,
                 "field_type" => Self::FIELD_TYPES | Self::LINK,
                 "reexports" => Self::REEXPORTS,
                 "dynamic" => Self::DYNAMIC,
                 "discarded" => Self::DISCARDED,
+                "async" | "awaited" => Self::ASYNC,
                 "catches" => Self::CATCHES | Self::LINK,
                 "propagates" => Self::PROPAGATES,
                 "skipped" => Self::SKIPPED,
@@ -89,7 +102,7 @@ impl Want {
                 "decorated" => Self::DECORATORS | Self::LINK,
                 "def" | "named" | "member" | "visibility" => Self::DEFS,
                 "var_type" | "value" => Self::DEFS | Self::LINK,
-                "imports" | "import_source" => Self::IMPORTS,
+                "imports" | "import_source" | "imports_package" => Self::IMPORTS,
                 "alias" => Self::IMPORTS | Self::LINK,
                 "base" | "implements" => Self::BASES | Self::LINK,
                 "param" | "optional" => Self::PARAMS,
@@ -104,22 +117,22 @@ impl Want {
 
 /// An unresolved expression.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Expr {
-    Name(String),
-    Attr(Box<Expr>, String),
+pub enum Expr<N = String> {
+    Name(N),
+    Attr(Box<Expr<N>>, N),
     /// The callee, the call's site number in its file, and its line.
-    Call(Box<Expr>, u32, u32),
-    Sub(Box<Expr>, Box<Expr>),
-    Union(Vec<Expr>),
-    List(Vec<Expr>),
-    Dict(Vec<(Option<Expr>, Expr)>),
+    Call(Box<Expr<N>>, u32, u32),
+    Sub(Box<Expr<N>>, Box<Expr<N>>),
+    Union(Vec<Expr<N>>),
+    List(Vec<Expr<N>>),
+    Dict(Vec<(Option<Expr<N>>, Expr<N>)>),
     Str(PyStr),
     Int(i128),
     /// An integer too large for i128, in decimal.
     BigInt(String),
     None,
     /// The interpolated expressions of an f-string.
-    FStr(Vec<Expr>),
+    FStr(Vec<Expr<N>>),
     /// An annotated name with no value.
     Absent,
     Ellipsis,
@@ -135,20 +148,20 @@ pub enum VarKind {
 
 /// What a name in a scope is bound to.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Binding {
+pub enum Binding<N = String> {
     Var {
         kind: VarKind,
-        sym: String,
-        value: Expr,
-        ann: Option<Expr>,
-        scope: String,
+        sym: N,
+        value: Expr<N>,
+        ann: Option<Expr<N>>,
+        scope: N,
     },
-    Import(String),
-    Def(String),
+    Import(N),
+    Def(N),
     Param {
-        sym: String,
-        ann: Option<Expr>,
-        outer: String,
+        sym: N,
+        ann: Option<Expr<N>>,
+        outer: N,
         role: Option<&'static str>,
     },
 }
@@ -161,125 +174,125 @@ pub enum ScopeKind {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Scope {
+pub struct Scope<N: Name = String> {
     pub kind: ScopeKind,
-    pub parent: Option<String>,
-    pub names: BTreeMap<String, Vec<Binding>>,
+    pub parent: Option<N>,
+    pub names: N::Map<Vec<Binding<N>>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Param {
-    pub name: String,
-    pub ann: Option<Expr>,
+pub struct Param<N = String> {
+    pub name: N,
+    pub ann: Option<Expr<N>>,
     pub role: Option<&'static str>,
     pub has_default: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Func {
-    pub params: Vec<Param>,
-    pub scope: String,
-    pub cls: Option<String>,
-    pub ret: Option<Expr>,
+pub struct Func<N = String> {
+    pub params: Vec<Param<N>>,
+    pub scope: N,
+    pub cls: Option<N>,
+    pub ret: Option<Expr<N>>,
     pub prop: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Def {
-    pub sym: String,
+pub struct Def<N = String> {
+    pub sym: N,
     pub kind: &'static str,
     pub line: u32,
-    pub scope: String,
+    pub scope: N,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum ArgKey {
+pub enum ArgKey<N = String> {
     Pos(usize),
     /// A keyword, or `**` for `**kwargs`.
-    Kw(String),
+    Kw(N),
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Call {
+pub struct Call<N = String> {
     pub site: u32,
     pub line: u32,
-    pub owner: String,
+    pub owner: N,
     pub ctx: &'static str,
-    pub param: Option<String>,
-    pub name: String,
-    pub func: Expr,
-    pub args: Vec<(ArgKey, Expr)>,
-    pub scope: String,
+    pub param: Option<N>,
+    pub name: N,
+    pub func: Expr<N>,
+    pub args: Vec<(ArgKey<N>, Expr<N>)>,
+    pub scope: N,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Ref {
-    pub owner: String,
+pub struct Ref<N = String> {
+    pub owner: N,
     pub line: u32,
     pub ctx: &'static str,
-    pub param: Option<String>,
-    pub expr: Expr,
-    pub scope: String,
+    pub param: Option<N>,
+    pub expr: Expr<N>,
+    pub scope: N,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Import {
-    pub target: String,
+pub struct Import<N = String> {
+    pub target: N,
     pub line: u32,
     pub nested: bool,
-    pub local: String,
-    pub source: String,
+    pub local: N,
+    pub source: N,
     /// Enclosing inline module when different from `Ir.module`.
-    pub module: Option<String>,
+    pub module: Option<N>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Test {
-    pub sym: String,
+pub struct Test<N = String> {
+    pub sym: N,
     pub collected: bool,
     pub strong: u32,
     pub weak: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Raise {
-    pub owner: String,
+pub struct Raise<N = String> {
+    pub owner: N,
     pub line: u32,
     pub in_handler: bool,
-    pub expr: Expr,
-    pub scope: String,
+    pub expr: Expr<N>,
+    pub scope: N,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Compare {
-    pub owner: String,
+pub struct Compare<N = String> {
+    pub owner: N,
     pub line: u32,
-    pub left: Vec<Expr>,
-    pub right: Vec<Expr>,
-    pub scope: String,
+    pub left: Vec<Expr<N>>,
+    pub right: Vec<Expr<N>>,
+    pub scope: N,
 }
 
 /// `a.b.c` read inside `owner`: three consecutive names of an attribute chain.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Access {
-    pub owner: String,
+pub struct Access<N = String> {
+    pub owner: N,
     pub line: u32,
-    pub names: [String; 3],
+    pub names: [N; 3],
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Body {
-    pub sym: String,
+pub struct Body<N = String> {
+    pub sym: N,
     pub hash: String,
     pub size: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Catch {
-    pub owner: String,
+pub struct Catch<N = String> {
+    pub owner: N,
     pub line: u32,
-    pub expr: Expr,
-    pub scope: String,
+    pub expr: Expr<N>,
+    pub scope: N,
     pub how: &'static str,
 }
 
@@ -309,6 +322,44 @@ pub fn canonical_path(raw: &str) -> String {
     if out.is_empty() { "/".into() } else { out }
 }
 
+/// What a file is for, by where it is and what it is called: `test`, `example` or `code`.
+pub fn file_kind(path: &str) -> &'static str {
+    const TESTS: [&str; 14] = [
+        "test",
+        "tests",
+        "__tests__",
+        "testing",
+        "testdata",
+        "test_utils",
+        "__fixtures__",
+        "fixtures",
+        "__mocks__",
+        "e2e",
+        "spec",
+        "bench",
+        "benches",
+        "benchmarks",
+    ];
+    let mut parts = path.rsplit('/');
+    let name = parts.next().unwrap_or(path);
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let named = stem.starts_with("test_")
+        || stem.ends_with("_test")
+        || stem == "conftest"
+        || stem.contains(".test")
+        || stem.contains(".spec");
+    let mut kind = "code";
+    for dir in parts {
+        if TESTS.contains(&dir) {
+            return "test";
+        }
+        if matches!(dir, "examples" | "example") {
+            kind = "example";
+        }
+    }
+    if named { "test" } else { kind }
+}
+
 /// Whether the leading lines of a source file mark it as generated code.
 pub fn is_generated(src: &[u8]) -> bool {
     let head = &src[..src.len().min(1024)];
@@ -323,54 +374,58 @@ pub fn is_generated(src: &[u8]) -> bool {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Ir {
+pub struct Ir<N: Name = String> {
     pub path: String,
-    pub module: String,
+    pub module: N,
     /// Set when the file does not parse; nothing else is then filled in.
     pub error: Option<String>,
     pub lines: u32,
-    pub defs: Vec<Def>,
+    pub defs: Vec<Def<N>>,
     /// Class -> (its scope, its base expressions).
-    pub bases: BTreeMap<String, (String, Vec<Expr>)>,
-    pub funcs: BTreeMap<String, Func>,
+    pub bases: N::Map<(N, Vec<Expr<N>>)>,
+    pub funcs: N::Map<Func<N>>,
     /// (decorated symbol, decorator, scope)
-    pub decorators: Vec<(String, Expr, String)>,
-    pub calls: Vec<Call>,
-    pub refs: Vec<Ref>,
-    pub imports: Vec<Import>,
-    pub stars: Vec<String>,
-    pub tests: Vec<Test>,
-    pub raises: Vec<Raise>,
-    pub compares: Vec<Compare>,
-    pub access: Vec<Access>,
-    pub bodies: Vec<Body>,
-    pub mentioned: BTreeSet<String>,
-    pub names: BTreeSet<String>,
-    pub scopes: BTreeMap<String, Scope>,
+    pub decorators: Vec<(N, Expr<N>, N)>,
+    pub calls: Vec<Call<N>>,
+    pub refs: Vec<Ref<N>>,
+    pub imports: Vec<Import<N>>,
+    pub stars: Vec<N>,
+    pub tests: Vec<Test<N>>,
+    pub raises: Vec<Raise<N>>,
+    pub compares: Vec<Compare<N>>,
+    pub access: Vec<Access<N>>,
+    pub bodies: Vec<Body<N>>,
+    pub mentioned: N::Set,
+    pub names: N::Set,
+    pub scopes: N::Map<Scope<N>>,
     /// The language the file is written in: `python`, `rust`.
     pub lang: &'static str,
     /// Modules written inside the file (Rust's `mod x { .. }`), each with its glob imports.
-    pub inline: BTreeMap<String, Vec<String>>,
+    pub inline: N::Map<Vec<N>>,
     /// (type, scope, interface): `impl Trait for Type`, the trait evaluated in scope. The linker
     /// looks up methods through it as through a base class.
-    pub implements: Vec<(String, String, Expr)>,
+    pub implements: Vec<(N, N, Expr<N>)>,
     /// A symbol's visibility, where the language declares it: `public`, `package`, `private`.
-    pub visibility: Vec<(String, &'static str)>,
+    pub visibility: Vec<(N, &'static str)>,
     /// File header declares it generated (`@generated`, `Code generated ... DO NOT EDIT.`).
     pub generated: bool,
     /// (owner, field_name, type_expr, scope)
-    pub field_types: Vec<(String, String, Expr, String)>,
+    pub field_types: Vec<(N, N, Expr<N>, N)>,
     /// (module, target, exported_name)
-    pub reexports: Vec<(String, String, String)>,
+    pub reexports: Vec<(N, N, N)>,
     /// (line, site, kind): eval, reflection, dynamic_import, getattr, macro, unsafe, any.
     pub dynamic: Vec<(u32, u32, &'static str)>,
     /// (line, site) whose call result is thrown away.
     pub discarded: Vec<(u32, u32)>,
-    pub catches: Vec<Catch>,
+    /// Functions whose call gives a future, promise or coroutine.
+    pub asyncs: Vec<N>,
+    /// (line, site) whose call result is awaited on the spot.
+    pub awaited: Vec<(u32, u32)>,
+    pub catches: Vec<Catch<N>>,
     /// (owner, line) where an error is propagated to the caller (`?`, `return ..., err`).
-    pub propagates: Vec<(String, u32)>,
+    pub propagates: Vec<(N, u32)>,
     /// (test_sym, how) for skipped tests.
-    pub skipped: Vec<(String, &'static str)>,
+    pub skipped: Vec<(N, &'static str)>,
     /// Intra-procedural data-flow edges.
     pub flows: Vec<Flow>,
     /// (fn_sym, method, canonical_path_key)
@@ -378,10 +433,10 @@ pub struct Ir {
     /// (line, site, method, canonical_path_key)
     pub requests: Vec<(u32, u32, String, String)>,
     /// (from_sym, to_sym, kind): ffi, http, rpc.
-    pub bindings: Vec<(String, String, &'static str)>,
+    pub bindings: Vec<(N, N, &'static str)>,
 }
 
-impl Ir {
+impl<N: Name<Set: Default>> Ir<N> {
     /// Drop fields that neither the linker nor any active rule reads, reclaiming memory per file
     /// before results leave the extractor worker thread.
     pub fn trim(&mut self, want: Want) {
@@ -408,14 +463,38 @@ impl Ir {
             self.bodies = Vec::new();
         }
         if !want.has(Want::NAMES) {
-            self.mentioned = BTreeSet::new();
-            self.names = BTreeSet::new();
+            self.mentioned = Default::default();
+            self.names = Default::default();
         }
         if !want.has(Want::TESTS) {
             self.tests = Vec::new();
         }
         if !want.has(Want::DECORATORS) {
             self.decorators = Vec::new();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_kind;
+
+    #[test]
+    fn files_are_told_apart_by_place_and_name() {
+        for (path, kind) in [
+            ("src/a.py", "code"),
+            ("src/latest.py", "code"),
+            ("test_a.py", "test"),
+            ("pkg/a_test.go", "test"),
+            ("tests/helpers.py", "test"),
+            ("src/a.test.ts", "test"),
+            ("src/a.spec.tsx", "test"),
+            ("examples/b/main.rs", "example"),
+            ("examples/b/tests/main.rs", "test"),
+            ("crates/x/benches/y.rs", "test"),
+            ("src/contest/a.ts", "code"),
+        ] {
+            assert_eq!(file_kind(path), kind, "{path}");
         }
     }
 }

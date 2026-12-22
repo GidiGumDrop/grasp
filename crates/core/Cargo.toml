@@ -10,6 +10,7 @@ name = "grasp"
 path = "src/main.rs"
 
 [dependencies]
+grasp-bytes.workspace = true
 grasp-engine.workspace = true
 grasp-go.workspace = true
 grasp-ir.workspace = true
@@ -19,3 +20,6 @@ grasp-rust.workspace = true
 grasp-typescript.workspace = true
 rustc-hash.workspace = true
 sha2.workspace = true
+
+[build-dependencies]
+sha2 = { workspace = true }

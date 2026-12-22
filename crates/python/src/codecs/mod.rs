@@ -22,7 +22,7 @@ const BOM: &[u8] = b"\xEF\xBB\xBF";
 const UNDEFINED: u16 = 0xFFFF;
 
 /// The source as UTF-8, a byte order mark kept: as it is when no codec is named, else decoded.
-pub fn decode(source: &[u8]) -> Result<Cow<'_, [u8]>, String> {
+pub fn decode(source: &[u8]) -> Result<Cow<'_, str>, String> {
     let bom = source.starts_with(BOM);
     let body = &source[if bom { BOM.len() } else { 0 }..];
     let (first, rest) = line(body);
@@ -64,7 +64,7 @@ pub fn decode(source: &[u8]) -> Result<Cow<'_, [u8]>, String> {
                     }
                 }
             }
-            Ok(Cow::Owned(out.into_bytes()))
+            Ok(Cow::Owned(out))
         }
         Some(Codec::Unsupported) => Err(format!(
             "SyntaxError: source encoding {spec} is not supported"
@@ -73,9 +73,9 @@ pub fn decode(source: &[u8]) -> Result<Cow<'_, [u8]>, String> {
     }
 }
 
-fn utf8(source: &[u8]) -> Result<Cow<'_, [u8]>, String> {
-    std::str::from_utf8(source).map_err(|e| format!("SyntaxError: {e}"))?;
-    Ok(Cow::Borrowed(source))
+fn utf8(source: &[u8]) -> Result<Cow<'_, str>, String> {
+    let text = std::str::from_utf8(source).map_err(|e| format!("SyntaxError: {e}"))?;
+    Ok(Cow::Borrowed(text))
 }
 
 /// The first line, its line break read as `\n` (CPython translates `\r\n` and `\r` first) and
@@ -205,7 +205,7 @@ mod tests {
 
     #[test]
     fn cookies() {
-        let d = |s: &[u8]| decode(s).map(|c| String::from_utf8(c.into_owned()).unwrap());
+        let d = |s: &[u8]| decode(s).map(Cow::into_owned);
         assert_eq!(
             d(b"# coding: latin-1\nx = '\xe9'\n").unwrap(),
             "# coding: latin-1\nx = 'é'\n"

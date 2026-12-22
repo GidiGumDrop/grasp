@@ -2,34 +2,40 @@
 
 use crate::emit::{Out, body_facts_rest};
 use crate::memo::Kind;
-use crate::names::q;
-use crate::values::{origins, values};
-use crate::{A, Id, Linker};
-use grasp_ir::{ArgKey, Expr, Ir};
-use std::collections::BTreeSet;
+use crate::values::{origins, text, values};
+use crate::{A, Expr, FileIr, Id, Linker, Value};
+use grasp_ir::{ArgKey, Call};
 
-pub(crate) fn body_facts(lk: &mut Linker, o: &mut Out, ir: &Ir) {
+pub(crate) fn body_facts(lk: &mut Linker, o: &mut Out, ir: &FileIr) {
     body_facts_rest(lk, o, ir);
     if o.w("compares") {
         let p = o.path().to_string();
         let is_ts = ir.lang == "typescript";
         for c in &ir.compares {
-            let scope = lk.sym(&c.scope);
-            let left = if is_ts {
-                ts_mentions(lk, &c.left, scope)
-            } else {
-                mentions(lk, &c.left, scope)
+            let mut side = |xs: &[Expr], i: usize| {
+                let mut found = match is_ts {
+                    true => ts_mentions(lk, xs, c.scope),
+                    false => mentions(lk, xs, c.scope),
+                };
+                found.retain(|&s| o.may("compares", i, lk.arg(s)));
+                found
             };
-            let right = if is_ts {
-                ts_mentions(lk, &c.right, scope)
-            } else {
-                mentions(lk, &c.right, scope)
-            };
+            // Most rules look for something on the right.
+            let right = side(&c.right, 2);
+            if right.is_empty() {
+                continue;
+            }
+            let left = side(&c.left, 1);
             for a in &left {
                 for b in &right {
                     o.push(
                         "compares",
-                        &[A::Q(&c.owner), A::Q(a), A::Q(b), A::At(&p, c.line, 0)],
+                        &[
+                            lk.arg(c.owner),
+                            lk.arg(*a),
+                            lk.arg(*b),
+                            A::At(&p, c.line, 0),
+                        ],
                     );
                 }
             }
@@ -37,82 +43,84 @@ pub(crate) fn body_facts(lk: &mut Linker, o: &mut Out, ir: &Ir) {
     }
     if o.w("ref") || o.w("param_ref") {
         for r in &ir.refs {
-            let scope = lk.sym(&r.scope);
-            if let Some(s) = {
-                let r = lk.ev(&r.expr, scope);
-                lk.text(r.sym)
-            } {
-                o.push("ref", &[A::Q(&r.owner), A::Q(&s), A::R(r.ctx)]);
+            let of_param = r.ctx == "param" && o.w("param_ref");
+            if !of_param && !(o.w("ref") && o.may("ref", 2, A::R(r.ctx))) {
+                continue;
+            }
+            if let Some(s) = lk.ev(&r.expr, r.scope).named() {
+                o.push("ref", &[lk.arg(r.owner), lk.arg(s), A::R(r.ctx)]);
                 if r.ctx == "param" {
-                    let param = r.param.as_deref().unwrap_or("None");
-                    o.push("param_ref", &[A::Q(&r.owner), A::Q(param), A::Q(&s)]);
+                    let param = r.param.map_or(A::Q("None"), |p| lk.arg(p));
+                    o.push("param_ref", &[lk.arg(r.owner), param, lk.arg(s)]);
                 }
             }
         }
     }
 }
 
-pub(crate) fn test_facts(o: &mut Out, ir: &Ir) {
+pub(crate) fn test_facts(lk: &Linker, o: &mut Out, ir: &FileIr) {
     let need_test = o.w("test");
     let need_asserts = o.w("asserts");
     for t in &ir.tests {
         if need_test && t.collected {
-            o.push("test", &[A::Q(&t.sym)]);
+            o.push("test", &[lk.arg(t.sym)]);
         }
         if need_asserts {
-            o.push(
-                "asserts",
-                &[A::Q(&t.sym), A::R("strong"), A::R(&t.strong.to_string())],
-            );
-            o.push(
-                "asserts",
-                &[A::Q(&t.sym), A::R("weak"), A::R(&t.weak.to_string())],
-            );
+            for (how, n) in [("strong", t.strong), ("weak", t.weak)] {
+                o.push("asserts", &[lk.arg(t.sym), A::R(how), A::N(n)]);
+            }
+        }
+    }
+}
+
+/// Names, each once. There are few.
+#[derive(Default)]
+struct Few(Vec<Id>);
+
+impl Few {
+    fn add(&mut self, id: Id) {
+        if !self.0.contains(&id) {
+            self.0.push(id);
         }
     }
 }
 
 /// Every symbol and type the expressions involve.
-fn mentions(lk: &mut Linker, xs: &[Expr], scope: Id) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+fn mentions(lk: &mut Linker, xs: &[Expr], scope: Id) -> Vec<Id> {
+    let mut out = Few::default();
     for x in xs {
         let r = lk.ev(x, scope);
-        out.extend(r.types.iter().map(|&(_, t)| lk.name(t).to_string()));
-        out.extend(lk.text(r.sym).map(|s| s.to_string()));
+        r.types.iter().for_each(|&(_, t)| out.add(t));
+        r.named().into_iter().for_each(|s| out.add(s));
     }
-    out
+    out.0
 }
 
-fn expr_path(x: &Expr) -> Option<String> {
+fn expr_path(lk: &Linker, x: &Expr) -> Option<String> {
     match x {
-        Expr::Name(n) => Some(n.clone()),
-        Expr::Attr(o, attr) => Some(format!("{}.{attr}", expr_path(o)?)),
+        Expr::Name(n) => Some(lk.name(*n).to_string()),
+        Expr::Attr(o, attr) => Some(format!("{}.{}", expr_path(lk, o)?, lk.name(*attr))),
         _ => None,
     }
 }
 
-fn ts_mentions(lk: &mut Linker, xs: &[Expr], scope: Id) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+fn ts_mentions(lk: &mut Linker, xs: &[Expr], scope: Id) -> Vec<Id> {
+    let mut out = Few::default();
     for x in xs {
-        let before = out.len();
-        let r = lk.ev(x, scope);
-        out.extend(r.types.iter().map(|&(_, t)| lk.name(t).to_string()));
-        out.extend(lk.text(r.sym).map(|s| s.to_string()));
-        match x {
-            Expr::Str(s) => {
-                if let Some(t) = s.as_str() {
-                    out.insert(t.to_string());
-                }
-            }
-            Expr::Attr(..) if out.len() == before => {
-                if let Some(p) = expr_path(x) {
-                    out.insert(p);
-                }
-            }
-            _ => {}
+        let before = out.0.len();
+        for id in mentions(lk, std::slice::from_ref(x), scope) {
+            out.add(id);
+        }
+        let more = match x {
+            Expr::Str(s) => s.as_str().map(String::from),
+            Expr::Attr(..) if out.0.len() == before => expr_path(lk, x),
+            _ => None,
+        };
+        if let Some(text) = more {
+            out.add(lk.sym(&text));
         }
     }
-    out
+    out.0
 }
 
 fn can_yield_str(x: &Expr) -> bool {
@@ -122,7 +130,7 @@ fn can_yield_str(x: &Expr) -> bool {
     )
 }
 
-pub(crate) fn call_facts(lk: &mut Linker, o: &mut Out, ir: &Ir) {
+pub(crate) fn call_facts(lk: &mut Linker, o: &mut Out, ir: &FileIr) {
     let need_resolve = o.w("target") || o.w("unresolved") || o.w("dispatch") || o.w("flow");
     let need_chain = o.w("chain");
     let need_recv = o.w("on") || o.w("receiver");
@@ -131,15 +139,19 @@ pub(crate) fn call_facts(lk: &mut Linker, o: &mut Out, ir: &Ir) {
     for c in &ir.calls {
         let site = A::At(&p, c.line, c.site);
         if o.w("call") {
-            o.push("call", &[site, A::Q(&c.owner), A::R(c.ctx), A::Q(&c.name)]);
+            o.push(
+                "call",
+                &[site, lk.arg(c.owner), A::R(c.ctx), lk.arg(c.name)],
+            );
         }
         if !need_resolve && !need_chain && !need_recv && !need_arg {
             continue;
         }
-        let scope = lk.sym(&c.scope);
-        if need_resolve {
-            resolve_call(lk, o, c, scope, site);
-        }
+        let scope = c.scope;
+        let targets = match need_resolve {
+            true => resolve_call(lk, o, c, scope, site),
+            false => vec![],
+        };
         if let Expr::Attr(recv, _) = &c.func {
             if need_chain {
                 for (osite, oline) in origins(lk, recv, scope) {
@@ -151,110 +163,95 @@ pub(crate) fn call_facts(lk: &mut Linker, o: &mut Out, ir: &Ir) {
             }
         }
         if need_arg {
-            let str_only = o.filter().arg_str_only;
-            for (key, x) in &c.args {
-                if str_only && !can_yield_str(x) {
-                    continue;
-                }
-                let k = match key {
-                    ArgKey::Pos(i) => i.to_string(),
-                    ArgKey::Kw(k) => q(k),
-                };
-                if !o.allow_arg_key(&k) {
-                    continue;
-                }
-                if let Expr::Str(v) = x {
-                    let s = format!("str({})", q(&v.to_marked()));
-                    o.push("arg", &[site, A::R(&k), A::R(&s)]);
-                    continue;
-                }
-                for v in values(lk, o, x, scope) {
-                    o.push("arg", &[site, A::R(&k), A::R(&v)]);
-                }
-            }
+            arg_facts(lk, o, c, &targets, site, &p);
         }
     }
 }
 
-fn resolve_call(lk: &mut Linker, o: &mut Out, c: &grasp_ir::Call, scope: Id, site: A<'_>) {
-    let r = lk.ev(&c.func, scope);
-    let mut single: Option<String> = None;
-    let mut multi: Option<BTreeSet<String>> = None;
-    let mut add = |s: String| {
-        if let Some(set) = &mut multi {
-            set.insert(s);
-        } else if let Some(prev) = &single {
-            if *prev != s {
-                let mut set = BTreeSet::new();
-                if let Some(first) = single.take() {
-                    set.insert(first);
-                }
-                set.insert(s);
-                multi = Some(set);
-            }
-        } else {
-            single = Some(s);
+fn arg_facts(lk: &mut Linker, o: &mut Out, c: &Call<Id>, targets: &[Id], site: A, path: &str) {
+    const ALL: u64 = u64::MAX;
+    let reads = o.args();
+    let ways = reads.map_or(ALL, |r| {
+        let targets: Vec<A> = targets.iter().map(|&t| lk.arg(t)).collect();
+        match c.site {
+            // Calls in quoted annotations share this one.
+            0 => ALL,
+            _ => r.of_call(c.ctx, lk.arg(c.name), &targets),
         }
-    };
+    });
+    if ways == 0 {
+        return;
+    }
+    for (key, x) in &c.args {
+        let ways = reads.map_or(ALL, |r| r.with_key(ways, arg_key(lk, key)));
+        if ways == 0 || reads.is_some_and(|r| r.strings_only(ways)) && !can_yield_str(x) {
+            continue;
+        }
+        let mut push = |lk: &Linker, v: &Value| {
+            let value = lk.value(path, v);
+            if reads.is_none_or(|r| r.with_value(ways, &value)) {
+                o.push("arg", &[site, arg_key(lk, key), value]);
+            }
+        };
+        match x {
+            Expr::Str(v) => push(lk, &text(v)),
+            _ => values(lk, x, c.scope).iter().for_each(|v| push(lk, v)),
+        }
+    }
+}
+
+pub(crate) fn arg_key<'l>(lk: &'l Linker, key: &ArgKey<Id>) -> A<'l> {
+    match key {
+        ArgKey::Pos(i) => A::N(*i as u32),
+        ArgKey::Kw(k) => lk.arg(*k),
+    }
+}
+
+/// The targets of a call, after saying what they are.
+fn resolve_call(lk: &mut Linker, o: &mut Out, c: &Call<Id>, scope: Id, site: A<'_>) -> Vec<Id> {
+    let r = lk.ev(&c.func, scope);
+    let mut known = Few::default();
     for &(k, t) in r.types.iter() {
         if k == Kind::Cls {
-            add(lk.name(t).to_string());
+            known.add(t);
         }
     }
-    if let Some(sym) = r.sym.filter(|&s| s != crate::EMPTY) {
-        let text = lk.name(sym);
-        let local = text.starts_with(&c.scope)
-            && text.as_bytes().get(c.scope.len()) == Some(&b'.')
-            && r.types.is_empty()
+    if let Some(sym) = r.named() {
+        let inside = lk.name(sym).strip_prefix(lk.name(scope));
+        let local = r.types.is_empty()
+            && inside.is_some_and(|rest| rest.starts_with('.'))
             && !lk.is_func(sym);
         if !local {
-            add(text.to_string());
+            known.add(sym);
         }
     }
-    let need_target = o.w("target");
-    let need_rel = o.w("dispatch") || o.w("flow");
-    if let Some(set) = &multi {
-        if need_target {
-            for t in set {
-                o.push("target", &[site, A::Q(t)]);
-            }
-        }
-        if need_rel {
-            let s = o.at(c.line, c.site);
-            crate::relations::call(o, c, &s, set);
-        }
-    } else if let Some(t) = single {
-        if need_target {
-            o.push("target", &[site, A::Q(&t)]);
-        }
-        if need_rel {
-            let mut set = BTreeSet::new();
-            set.insert(t);
-            let s = o.at(c.line, c.site);
-            crate::relations::call(o, c, &s, &set);
-        }
-    } else {
+    let known = known.0;
+    if known.is_empty() {
         o.push("unresolved", &[site]);
-        if need_rel {
-            let s = o.at(c.line, c.site);
-            crate::relations::call(o, c, &s, &BTreeSet::new());
-        }
     }
+    for &t in &known {
+        o.push("target", &[site, lk.arg(t)]);
+    }
+    if o.w("dispatch") || o.w("flow") {
+        let at = o.at(c.line, c.site);
+        crate::relations::call(lk, o, c, &at, &known);
+    }
+    known
 }
 
 fn emit_recv(lk: &mut Linker, o: &mut Out, lang: &str, recv: &Expr, scope: Id, site: A<'_>) {
     let rr = lk.ev(recv, scope);
-    if let Some(rs) = lk.text(rr.sym) {
-        o.push("on", &[site, A::Q(&rs)]);
+    if let Some(s) = rr.named() {
+        o.push("on", &[site, lk.arg(s)]);
     } else if lang == "typescript"
         && let Expr::Name(n) = recv
-        && !matches!(n.as_str(), "this" | "super")
+        && !matches!(lk.name(*n), "this" | "super")
     {
-        o.push("on", &[site, A::Q(n)]);
+        o.push("on", &[site, lk.arg(*n)]);
     }
     for &(k, t) in rr.types.iter() {
         if matches!(k, Kind::Inst | Kind::Cls) {
-            o.push("receiver", &[site, A::Q(&lk.name(t))]);
+            o.push("receiver", &[site, lk.arg(t)]);
         }
     }
 }

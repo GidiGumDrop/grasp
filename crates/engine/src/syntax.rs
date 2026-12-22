@@ -1,7 +1,7 @@
 //! The accepted subset of the clingo language as a syntax tree: facts, normal rules, integer
 //! arithmetic and #count/#sum/#min/#max aggregates in bodies. `read` parses it.
 
-use crate::store::{Term, Terms};
+use crate::store::Terms;
 use std::fmt;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,7 +34,7 @@ impl fmt::Display for Ast {
             Ast::Str(s) => {
                 let mut out = String::new();
                 let mut terms = Terms::default();
-                let id = terms.intern(Term::Str(s.as_str().into()));
+                let id = terms.intern_str(s);
                 terms.show(id, &mut out);
                 f.write_str(&out)
             }

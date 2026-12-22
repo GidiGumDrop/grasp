@@ -6,10 +6,11 @@
 
 use crate::ir::{Aggregate, Goal, Rule, Stratum};
 use crate::pat::UNSET;
-use crate::plan::{Plan, Start};
+use crate::plan::{Op, Plan, Start};
 use crate::read;
 use crate::run::Run;
 use crate::store::{Id, NEW, OLD, Rel, Terms};
+use crate::syntax;
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
 
@@ -33,8 +34,12 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(text: &str) -> Result<Self, String> {
+        Engine::from_rules(read::parse(text)?)
+    }
+
+    pub fn from_rules(rules: Vec<syntax::Rule>) -> Result<Self, String> {
         let mut e = Engine::default();
-        for r in read::parse(text)? {
+        for r in rules {
             e.compile(r)?;
         }
         for r in 0..e.rules.len() {
@@ -60,6 +65,17 @@ impl Engine {
         let plan = self
             .plan(rule, start)
             .expect("checked when the rules were loaded");
+        for op in &plan.ops {
+            match op {
+                Op::Join {
+                    rel,
+                    index: Some(i),
+                    ..
+                } => self.rels[*rel].catch_up(*i),
+                Op::Agg { agg, .. } => self.aggs[*agg].catch_up(&mut self.rels),
+                _ => {}
+            }
+        }
         let r = &self.rules[rule];
         let (mut env, mut trail) = (vec![UNSET; r.names.len()], vec![]);
         if !plan
@@ -85,6 +101,11 @@ impl Engine {
         };
         run.go(0);
         (run.count, run.out)
+    }
+
+    /// Head tuples `rule` derives from all that is present.
+    pub(crate) fn derive_all(&mut self, rule: usize) -> (usize, Vec<Id>) {
+        self.derive(rule, Start::Nothing, &[], NEW, false)
     }
 
     /// Goals of this stratum's rules that read relation `rel` positively.
@@ -154,7 +175,12 @@ impl Engine {
         out
     }
 
-    fn add(&mut self, rel: usize, (n, flat): (usize, Vec<Id>), queue: &mut Vec<(usize, u32)>) {
+    pub(crate) fn add(
+        &mut self,
+        rel: usize,
+        (n, flat): (usize, Vec<Id>),
+        queue: &mut Vec<(usize, u32)>,
+    ) {
         let a = self.rels[rel].arity;
         for i in 0..n {
             if let Some(row) = self.rels[rel].insert(&flat[i * a..(i + 1) * a]) {
@@ -174,7 +200,7 @@ impl Engine {
         }
     }
 
-    fn spread(&mut self, s: usize, mut queue: Vec<(usize, u32)>) {
+    pub(crate) fn spread(&mut self, s: usize, mut queue: Vec<(usize, u32)>) {
         while let Some((rel, row)) = queue.pop() {
             let readers = self.readers(s, rel);
             if readers.is_empty() {
@@ -188,21 +214,12 @@ impl Engine {
         }
     }
 
-    fn first_load(&mut self) {
-        for s in 0..self.strata.len() {
-            for a in self.strata[s].aggs.clone() {
-                self.refresh(a);
-            }
-            let mut queue = vec![];
-            for r in self.strata[s].rules.clone() {
-                let found = self.derive(r, Start::Nothing, &[], NEW, false);
-                self.add(self.rules[r].head, found, &mut queue);
-            }
-            self.spread(s, queue);
-        }
+    /// What was evaluated for the first time is what later changes start from.
+    pub(crate) fn settle(&mut self) {
         // These plans were chosen while relations were still filling up.
         self.forget_plans();
         self.loaded = true;
+        self.rels.iter_mut().for_each(Rel::commit);
     }
 
     fn maintain(&mut self, s: usize) {
@@ -258,42 +275,6 @@ impl Engine {
         self.stage_rel(rel, &name, present, buf)
     }
 
-    /// Resolve a source relation id once so callers can stage many rows without name hashing.
-    pub fn source_rel(&mut self, pred: &str, is_was: bool, arity: usize) -> Result<usize, String> {
-        let name;
-        let label = if is_was {
-            name = crate::syntax::was(pred);
-            name.as_str()
-        } else {
-            pred
-        };
-        let rel = self.rel(label, arity);
-        if self.derived[rel] {
-            return Err(format!(
-                "`{label}` is derived by rules and cannot be given as a fact"
-            ));
-        }
-        if self.stratum_of.len() < self.rels.len() {
-            self.stratum_of.resize(self.rels.len(), usize::MAX);
-        }
-        Ok(rel)
-    }
-
-    /// Insert a tuple directly into a relation returned by `source_rel`.
-    pub fn insert_rel(&mut self, rel: usize, args: &[Id]) {
-        self.rels[rel].insert(args);
-    }
-
-    /// Total rows across all non-derived (source) relations.
-    pub fn source_fact_count(&self) -> usize {
-        self.rels
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !self.derived[*i])
-            .map(|(_, r)| r.len())
-            .sum()
-    }
-
     fn stage_rel(
         &mut self,
         rel: usize,
@@ -337,10 +318,11 @@ impl Engine {
             for s in 0..self.strata.len() {
                 self.maintain(s);
             }
+            self.rels.iter_mut().for_each(Rel::commit);
         } else {
-            self.first_load();
+            self.first_strata();
+            self.settle();
         }
-        self.rels.iter_mut().for_each(Rel::commit);
     }
 
     pub fn rows(&self, name: &str, arity: usize) -> Vec<&[Id]> {

@@ -4,11 +4,13 @@
 //! (Claude Code, Codex, Cursor, OpenCode) can call `grasp_spec`, `grasp_check`, `grasp_test`,
 //! and `grasp_explain` directly as tools without shell hook glue.
 
-use crate::cli::{self, Args, Failure};
+use crate::cli::{self, Failure};
 use crate::guard::Profile;
 use crate::json::Json;
 use crate::json_parse::{self, Value};
+use crate::options::Args;
 use crate::serve;
+use crate::style::Style;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
@@ -118,7 +120,7 @@ fn run_args(base_args: &Args, mut a: Args) -> (i32, String, String) {
     let (mut out, mut err) = (vec![], vec![]);
     let code = match cli::run(&a, &mut out, None) {
         Ok(c) => c,
-        Err(f) => serve::report(f, &mut err),
+        Err(f) => serve::report(f, Style::default(), &mut err),
     };
     (
         code,

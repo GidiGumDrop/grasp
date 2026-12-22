@@ -11,145 +11,59 @@
 mod annotations;
 mod emit;
 mod emit_calls;
+mod fact;
+pub mod graph;
 mod index;
+pub mod links;
 mod memo;
 mod names;
+mod package;
 mod relations;
 mod resolve;
 mod schema;
+mod strings;
 mod tables;
 mod values;
 
-pub use emit::EmitFilter;
+pub use emit::{Args, EmitFilter, May};
+pub use fact::{A, Fact, Value};
 pub use index::needs_link;
-pub use names::{clean_str, name_facts, name_facts_into, q, q_into};
-pub use schema::{CALL_FACTS, SCHEMA};
+pub use names::{clean_str, q, q_into};
+pub use schema::{CALL_FACTS, SCHEMA, owners, source};
 
 use grasp_ir::Ir;
+use grasp_ir::pack::unpack_with;
 use index::{Index, Prep};
-use memo::{Frame, Key, Reader, Val};
+use memo::{Frame, Key, Local, Reader, Res, Shared};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
-use std::fmt::Write;
 use std::rc::Rc;
+use std::sync::Arc;
+use strings::Strings;
 
 /// A file's path.
 pub type Path = Rc<str>;
 
 /// An interned name.
-pub(crate) type Id = u32;
+pub(crate) use grasp_ir::Sym as Id;
 
 /// The empty name, which Python counts as false.
-pub(crate) const EMPTY: Id = 0;
+pub(crate) const EMPTY: Id = Id(0);
 
-/// An argument of a fact: text to quote, text as it is, or a position `at(path,line,n)` whose
-/// path is already quoted.
-#[derive(Clone, Copy)]
-pub enum A<'a> {
-    Q(&'a str),
-    R(&'a str),
-    At(&'a str, u32, u32),
-}
+/// The IR with its names interned.
+pub(crate) type Expr = grasp_ir::Expr<Id>;
+pub(crate) type Binding = grasp_ir::Binding<Id>;
+pub(crate) type Func = grasp_ir::Func<Id>;
+pub(crate) type FileIr = grasp_ir::Ir<Id>;
 
-/// A fact as the engine reads it, `pred(a,b)`, knowing where each argument starts.
-#[derive(Clone, Debug)]
-pub struct Fact {
-    pub pred: &'static str,
-    text: String,
-    cuts: [u32; 6],
-    n: u8,
-}
-
-impl Fact {
-    pub fn new(pred: &'static str, args: &[A]) -> Fact {
-        let size = |a: &A| match *a {
-            A::Q(s) => s.len() + 2,
-            A::R(s) => s.len(),
-            A::At(p, ..) => p.len() + 16,
-        };
-        let mut text =
-            String::with_capacity(pred.len() + 2 + args.iter().map(|a| size(a) + 1).sum::<usize>());
-        let mut cuts = [0; 6];
-        text.push_str(pred);
-        for (i, a) in args.iter().enumerate() {
-            text.push(if i == 0 { '(' } else { ',' });
-            cuts[i] = text.len() as u32;
-            match *a {
-                A::Q(s) => names::q_into(&mut text, s),
-                A::R(s) => text.push_str(s),
-                A::At(p, line, n) => {
-                    let _ = write!(text, "at({p},{line},{n})");
-                }
-            }
-        }
-        cuts[args.len()] = text.len() as u32 + 1;
-        text.push(')');
-        Fact {
-            pred,
-            text,
-            cuts,
-            n: args.len() as u8,
-        }
-    }
-
-    /// The i-th argument, as rendered.
-    pub fn arg(&self, i: usize) -> Option<&str> {
-        (i < self.n as usize)
-            .then(|| &self.text[self.cuts[i] as usize..self.cuts[i + 1] as usize - 1])
-    }
-
-    /// `pred(a,b)`, as the engine reads it.
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-}
-
-impl PartialEq for Fact {
-    fn eq(&self, other: &Self) -> bool {
-        self.text == other.text
-    }
-}
-
-impl Eq for Fact {}
-
-impl std::hash::Hash for Fact {
-    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
-        self.text.hash(h)
-    }
-}
-
-/// Each name once, numbered.
-pub(crate) struct Strings {
-    ids: FxHashMap<Rc<str>, Id>,
-    names: Vec<Rc<str>>,
-}
-
-impl Default for Strings {
-    fn default() -> Self {
-        let mut s = Strings {
-            ids: FxHashMap::default(),
-            names: vec![],
-        };
-        s.get("");
-        s
-    }
-}
-
-impl Strings {
-    pub(crate) fn get(&mut self, s: &str) -> Id {
-        if let Some(&x) = self.ids.get(s) {
-            return x;
-        }
-        let x: Rc<str> = s.into();
-        let id = self.names.len() as Id;
-        self.names.push(x.clone());
-        self.ids.insert(x, id);
-        id
-    }
-
-    pub(crate) fn name(&self, id: Id) -> &Rc<str> {
-        &self.names[id as usize]
-    }
+/// Which symbols the current file has links for.
+#[derive(Default)]
+struct Own {
+    /// Sorted.
+    hashes: Arc<[u64]>,
+    /// By a name's number, the last file it was asked for and the answer.
+    known: Vec<(u32, bool)>,
+    file: u32,
 }
 
 #[derive(Default)]
@@ -161,15 +75,30 @@ pub struct Linker {
     index: Index,
     strings: Strings,
     /// result -> value; input or result -> who read it
-    shared: FxHashMap<Key, Val>,
+    shared: FxHashMap<Key, Shared>,
     readers: FxHashMap<Key, FxHashSet<Reader>>,
-    /// Results valid for the current file only, with what they read and whether they went
-    /// around a cycle.
-    local: FxHashMap<Key, (Val, Rc<[Key]>, bool)>,
+    /// Results valid for the current file only.
+    local: FxHashMap<Key, Local>,
     /// Record cross-file dependency edges for incremental updates. False in one-shot runs.
     track: bool,
+    /// Where dependency edges go instead of `readers` when they are to outlive the linker.
+    graph: Option<graph::Tracker>,
+    /// What names meant to the current file, by scope and name.
+    looked_up: FxHashMap<(Id, Id), Res>,
     busy: FxHashSet<Key>,
     cur: Frame,
+    /// How many evaluations there have been.
+    frames: u32,
+    own: Own,
+    /// The words of names, and the builtin each name is, if any.
+    words: FxHashMap<Id, Rc<names::Words>>,
+    builtins: FxHashMap<Id, Option<Id>>,
+}
+
+/// Whether several files can add to one scope: a Rust type by its `impl` blocks, a Go package and
+/// its types by every file of the package.
+pub fn merges(lang: &str) -> bool {
+    matches!(lang, "rust" | "go")
 }
 
 impl Linker {
@@ -186,13 +115,45 @@ impl Linker {
         }
     }
 
-    /// A one-shot linker that skips dependency tracking and incremental prep caches.
-    pub fn one_shot(lang: &'static str) -> Self {
+    /// A one-shot linker over every file's modules and `links`. With `track` it keeps what each
+    /// file's facts were made from, for `take_graph`.
+    pub fn over<'m>(
+        lang: &'static str,
+        modules: impl Iterator<Item = &'m (String, Vec<String>)>,
+        links: Arc<dyn links::Links>,
+        track: bool,
+    ) -> Self {
+        let mut strings = Strings::default();
         Linker {
             lang,
-            track: false,
+            track,
+            graph: track.then(graph::Tracker::default),
+            index: Index::lazy(modules, links, &mut strings, merges(lang)),
+            strings,
             ..Self::default()
         }
+    }
+
+    /// How much it holds on to, in names and results.
+    pub fn size(&self) -> usize {
+        self.strings.len() + self.shared.len()
+    }
+
+    /// Record what the file just streamed was made from.
+    pub fn end_file(&mut self, path: &str) {
+        let reads = std::mem::take(&mut self.cur.reads).done();
+        if let Some(g) = &mut self.graph {
+            g.file(path, reads, &self.strings);
+        }
+    }
+
+    /// Forget what held for the last file only. `own` are the symbols this one has links for.
+    fn start_file(&mut self, own: Arc<[u64]>) {
+        self.local.clear();
+        self.looked_up.clear();
+        self.cur = self.frame();
+        self.own.hashes = own;
+        self.own.file += 1;
     }
 
     pub fn lang(&self) -> &'static str {
@@ -203,14 +164,24 @@ impl Linker {
         self.strings.get(s)
     }
 
-    /// The text of a name.
-    pub(crate) fn name(&self, id: Id) -> Rc<str> {
-        self.strings.name(id).clone()
+    /// A name as an argument.
+    pub(crate) fn arg(&self, id: Id) -> A<'_> {
+        A::S(id, self.name(id))
     }
 
-    /// The text of a symbol Python would count as true: present and not empty.
-    pub(crate) fn text(&self, id: Option<Id>) -> Option<Rc<str>> {
-        id.filter(|&s| s != EMPTY).map(|s| self.name(s))
+    /// A value as an argument, in the file with that quoted path.
+    pub(crate) fn value<'a>(&'a self, path: &'a str, v: &'a Value) -> A<'a> {
+        A::V(path, &self.strings, v)
+    }
+
+    /// The text of a name.
+    pub(crate) fn name(&self, id: Id) -> &str {
+        &self.strings[id]
+    }
+
+    /// The scope a symbol is in and its name there.
+    pub(crate) fn cut(&mut self, sym: Id) -> (Id, Id) {
+        self.strings.cut(sym, '.')
     }
 
     pub fn files(&self) -> impl Iterator<Item = (&Path, &Rc<Ir>)> {
@@ -226,8 +197,7 @@ impl Linker {
     pub fn update(&mut self, irs: impl IntoIterator<Item = Rc<Ir>>) -> FxHashSet<Path> {
         let mut files = BTreeMap::new();
         for ir in irs {
-            let id = self.strings.get(&ir.path);
-            let p = self.strings.name(id).clone();
+            let p = Path::from(&*ir.path);
             let prep = match self.files.get(&p) {
                 Some((old, prep)) if Rc::ptr_eq(old, &ir) => prep.clone(),
                 _ => Rc::new(Prep::new(&ir, &mut self.strings)),
@@ -250,7 +220,7 @@ impl Linker {
             return changed;
         }
         let before = std::mem::take(&mut self.index);
-        self.index = Index::build(&self.files, &mut self.strings, self.lang == "rust");
+        self.index = Index::build(&self.files, &mut self.strings, merges(self.lang));
         if old.is_empty() || !self.track {
             return changed;
         }
@@ -262,7 +232,8 @@ impl Linker {
             .cloned()
             .collect();
         let preps: Vec<Rc<Prep>> = parts.iter().map(|(_, p)| p.clone()).collect();
-        let inputs = index::changed_inputs(&preps, &before, &self.index);
+        let names = index::part_names(&preps);
+        let inputs = index::changed_inputs(&names, &before, &self.index);
         let mut dirty = self.invalidate(inputs);
         dirty.extend(changed);
         // Two files can define one symbol. Files do not track reads of their own names, so redo both.
@@ -282,7 +253,7 @@ impl Linker {
             for r in self.readers.remove(&k).unwrap_or_default() {
                 match r {
                     Reader::File(p) => {
-                        files.insert(self.name(p));
+                        files.insert(self.name(p).into());
                     }
                     Reader::Result(r) => {
                         if self.shared.remove(&r).is_some() {
@@ -295,39 +266,22 @@ impl Linker {
         files
     }
 
-    /// Load owned IRs directly into `self.index` for a one-shot run, moving maps out of each
-    /// `Ir` instead of allocating `Prep` copies. Preserves sorted-path insertion order.
-    pub fn load_one_shot(&mut self, irs: &mut [Ir], wanted: &FxHashSet<&str>) {
-        let mut order: Vec<usize> = (0..irs.len()).collect();
-        order.sort_by(|&a, &b| irs[a].path.cmp(&irs[b].path));
-        self.index = Index::default();
-        let merge = self.lang == "rust";
-        for i in order {
-            self.index
-                .insert_owned(&mut irs[i], wanted, &mut self.strings, merge);
-        }
-    }
-
-    /// Incrementally add a sorted batch of owned IRs into `self.index` during a one-shot run.
-    pub fn add_one_shot(&mut self, irs: &mut [Ir], wanted: &FxHashSet<&str>) {
-        let merge = self.lang == "rust";
-        for ir in irs {
-            self.index
-                .insert_owned(ir, wanted, &mut self.strings, merge);
-        }
-    }
-
-    /// Stream wanted facts using optional constant-position pre-filters.
-    pub fn stream_ir_facts_filtered(
+    /// Stream the wanted facts of a packed IR, those about its names included, using optional
+    /// constant-position pre-filters. None when the pack is damaged. `own` are the hashes of the
+    /// symbols the file has links for, sorted.
+    pub fn stream_packed_facts(
         &mut self,
-        ir: &Ir,
+        packed: &[u8],
+        own: Arc<[u64]>,
         wanted: &FxHashSet<&str>,
-        filter: &EmitFilter,
+        filter: EmitFilter,
         sink: &mut dyn FnMut(&'static str, &[A]),
-    ) {
-        self.local.clear();
-        self.cur = Frame::default();
-        emit::file_facts_filtered(self, ir, wanted, filter, sink);
+    ) -> Option<()> {
+        self.start_file(own);
+        let ir: FileIr = unpack_with(packed, &mut self.strings)?;
+        emit::file_facts_filtered(self, &ir, wanted, filter, sink);
+        self.name_facts(&ir, wanted, filter, sink);
+        Some(())
     }
 
     /// Stream every wanted fact one file gives directly to `sink`, recording what it depends on
@@ -338,28 +292,24 @@ impl Linker {
         wanted: &FxHashSet<&str>,
         sink: &mut dyn FnMut(&'static str, &[A]),
     ) {
-        let Some((ir, _)) = self.files.get(path).cloned() else {
+        let Some((ir, prep)) = self.files.get(path).cloned() else {
             return;
         };
-        self.local.clear();
-        self.cur = Frame::default();
-        emit::file_facts(self, &ir, wanted, sink);
+        let own = prep.scopes().filter(|_| ir.error.is_none());
+        let mut own: Vec<u64> = own.map(|s| self.strings.hash(s)).collect();
+        own.sort_unstable();
+        self.start_file(own.into());
+        emit::file_facts_filtered(self, &prep.ir, wanted, EmitFilter::default(), sink);
         if !self.track {
             return;
         }
-        let reads = std::mem::take(&mut self.cur.reads);
+        let reads = std::mem::take(&mut self.cur.reads).done();
         let path = self.sym(path);
         for x in reads {
-            // A change to the file itself always redoes it, so reads of its own names need no record.
-            let own = x.own_input().is_some_and(|s| {
-                ir.error.is_none() && ir.scopes.contains_key(&**self.strings.name(s))
-            });
-            if !own {
-                self.readers
-                    .entry(x)
-                    .or_default()
-                    .insert(Reader::File(path));
-            }
+            self.readers
+                .entry(x)
+                .or_default()
+                .insert(Reader::File(path));
         }
     }
 
@@ -373,6 +323,18 @@ impl Linker {
         out
     }
 
+    /// Stream the facts about names of one file. The same name in two files gives the same facts.
+    pub fn stream_file_names(
+        &mut self,
+        path: &str,
+        wanted: &FxHashSet<&str>,
+        sink: &mut dyn FnMut(&'static str, &[A]),
+    ) {
+        if let Some((_, prep)) = self.files.get(path).cloned() {
+            self.name_facts(&prep.ir, wanted, EmitFilter::default(), sink);
+        }
+    }
+
     /// Everything, from scratch.
     pub fn facts(&mut self, wanted: &FxHashSet<&str>) -> Vec<Fact> {
         let paths: Vec<Path> = self.files.keys().cloned().collect();
@@ -380,7 +342,9 @@ impl Linker {
         let mut names = FxHashSet::default();
         for p in paths {
             out.extend(self.file_facts(&p, wanted));
-            names.extend(name_facts(&self.files[&p].0));
+            self.stream_file_names(&p, wanted, &mut |pred, args| {
+                names.insert(Fact::new(pred, args));
+            });
         }
         out.extend(names);
         out

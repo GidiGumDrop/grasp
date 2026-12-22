@@ -1,14 +1,11 @@
-//! TypeScript / JavaScript source to grasp IR, with tree-sitter (docs/schema.md).
+//! TypeScript / JavaScript source to grasp IR (docs/schema.md).
 
+mod parse;
 mod walk;
 
-use grasp_ir::{Ir, Want};
-use tree_sitter::{Node, Parser};
-
-thread_local! {
-    static TS_PARSER: std::cell::RefCell<Option<Parser>> = const { std::cell::RefCell::new(None) };
-    static TSX_PARSER: std::cell::RefCell<Option<Parser>> = const { std::cell::RefCell::new(None) };
-}
+use grasp_ir::{Ir, Numbered, Want};
+use grasp_syntax::tree::Tree;
+use parse::Kind;
 
 pub fn is_source(path: &str) -> bool {
     [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
@@ -33,24 +30,13 @@ pub fn module_name(path: &str) -> String {
     base.to_string()
 }
 
-fn tree(path: &str, source: &[u8]) -> Result<tree_sitter::Tree, String> {
-    let tsx = path.ends_with(".tsx") || path.ends_with(".jsx");
-    let cell = if tsx { &TSX_PARSER } else { &TS_PARSER };
-    cell.with_borrow_mut(|slot| {
-        if slot.is_none() {
-            let mut p = Parser::new();
-            let lang = if tsx {
-                tree_sitter_typescript::LANGUAGE_TSX.into()
-            } else {
-                tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()
-            };
-            p.set_language(&lang).map_err(|e| e.to_string())?;
-            *slot = Some(p);
-        }
-        slot.as_mut()
-            .and_then(|p| p.parse(source, None))
-            .ok_or_else(|| "the parser gave up".to_string())
-    })
+/// The tree of a file, or the line of its first syntax error. In a `.ts` file `<T>x` is a cast;
+/// in the others, those with plain JavaScript among them, `<` begins an element.
+fn tree<'s>(path: &str, text: &'s str) -> Result<Tree<'s, Kind>, u32> {
+    let jsx = ![".ts", ".mts", ".cts"]
+        .iter()
+        .any(|ext| path.ends_with(ext));
+    parse::parse(text, jsx)
 }
 
 pub fn parse(path: &str, source: &[u8]) -> Ir {
@@ -58,31 +44,27 @@ pub fn parse(path: &str, source: &[u8]) -> Ir {
 }
 
 pub fn parse_with(path: &str, source: &[u8], want: Want) -> Ir {
-    let module = module_name(path);
-    let fail = |e: String| Ir {
-        path: path.into(),
-        module: module.clone(),
-        error: Some(e),
-        lang: "typescript",
-        ..Default::default()
-    };
+    read(path, source, want).text()
+}
+
+/// The same with its names in a table.
+pub fn read(path: &str, source: &[u8], want: Want) -> Numbered {
+    let empty = |error| Numbered::empty(path, &module_name(path), "typescript", error);
+    let fail = |e: String| empty(Some(e));
     let Ok(text) = std::str::from_utf8(source) else {
         return fail("SyntaxError: the file is not UTF-8".into());
     };
-    let t = match tree(path, source) {
+    let t = match tree(path, text) {
         Ok(t) => t,
-        Err(e) => return fail(e),
+        Err(line) => return fail(format!("SyntaxError: line {line}")),
     };
-    if t.root_node().has_error() {
-        return fail(format!(
-            "SyntaxError: line {}",
-            grasp_syntax::first_error(t.root_node())
-        ));
+    let file = empty(None);
+    let mut file = grasp_syntax::deep(|| walk::Walk::run(file, text, t.root(), want));
+    if want.has(Want::NAMES) {
+        grasp_syntax::mention::note(&mut file, text, t.comments(0, u32::MAX));
     }
-    let mut ir = grasp_syntax::deep(|| walk::Walk::run(path, &module, text, t.root_node(), want));
-    let newlines = source.iter().filter(|&&c| c == b'\n').count();
-    ir.lines = (newlines + usize::from(!source.is_empty() && !source.ends_with(b"\n"))) as u32;
-    ir
+    file.ir.lines = t.line_count();
+    file
 }
 
 pub fn parse_many(files: &[(String, Vec<u8>)]) -> Vec<Ir> {
@@ -94,24 +76,24 @@ pub fn parse_many_with(files: &[(String, Vec<u8>)], want: Want) -> Vec<Ir> {
 }
 
 pub fn definition(source: &[u8], path: &str, line: usize) -> Option<(usize, usize)> {
-    let t = tree(path, source).ok()?;
-    let mut c = t.root_node().walk();
-    let mut todo = vec![t.root_node()];
+    let t = tree(path, std::str::from_utf8(source).ok()?).ok()?;
+    let mut todo = vec![t.root()];
     while let Some(n) = todo.pop() {
         let item = matches!(
             n.kind(),
-            "function_declaration"
-                | "method_definition"
-                | "class_declaration"
-                | "interface_declaration"
-                | "type_alias_declaration"
-                | "enum_declaration"
+            Kind::Function
+                | Kind::Method
+                | Kind::Class
+                | Kind::Interface
+                | Kind::TypeAlias
+                | Kind::Enum
         );
-        if item && n.start_position().row + 1 == line {
-            return Some((line, n.end_position().row + 1));
+        let (first, last) = (n.line() as usize, n.end_line() as usize);
+        if item && first == line {
+            return Some((line, last));
         }
-        if n.start_position().row < line && n.end_position().row + 1 >= line {
-            let kids: Vec<Node> = n.children(&mut c).collect();
+        if first <= line && last >= line {
+            let kids: Vec<_> = n.children().collect();
             todo.extend(kids.into_iter().rev());
         }
     }

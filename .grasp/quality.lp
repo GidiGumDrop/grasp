@@ -9,6 +9,10 @@ applies("no-dead-code", "crates/*.rs").
 % By name: one mention anywhere, even in a string, counts as a use.
 candidate(S,N) :- lib_def(S,(function;method;class),_,_), named(S,N), not entry(S).
 entry(S) :- named(S,"main").
+% `*x` and `x.f()` call these, and never by name.
+entry(S) :- unnamed(N,I), named(S,N), member(S,T), implements(T,I).
+unnamed("deref","std.ops.Deref").
+unnamed("deref_mut","std.ops.DerefMut").
 scope("no-dead-code", S) :- candidate(S,_).
 violation("no-dead-code", S, At) :- candidate(S,N), not mentioned(N), def(S,_,_,At).
 

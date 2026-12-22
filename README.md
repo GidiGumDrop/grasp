@@ -12,50 +12,117 @@ and **Go**.
 Judgement calls and workflows that cannot be checked automatically stay beside them as `advice(Id).`,
 which `grasp spec` displays under *Not checked by grasp*.
 
-## Install (10 seconds)
-
-Linux / macOS (`x86_64` and `aarch64`):
+## Install
 
 ```bash
-TAG=$(curl -fsSL https://api.github.com/repos/GidiGumDrop/grasp/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p') && \
-  case "$(uname -s)-$(uname -m)" in Linux-x86_64) T=x86_64-unknown-linux-gnu;; Linux-aarch64|Linux-arm64) T=aarch64-unknown-linux-gnu;; Darwin-arm64) T=aarch64-apple-darwin;; Darwin-x86_64) T=x86_64-apple-darwin;; esac && \
-  mkdir -p ~/.local/bin && \
-  curl -fsSL "https://github.com/GidiGumDrop/grasp/releases/download/${TAG}/grasp-${TAG}-${T}.tar.gz" | tar -xz -C ~/.local/bin --strip-components=1 "grasp-${TAG}-${T}/grasp"
+curl -fsSL https://raw.githubusercontent.com/GidiGumDrop/grasp/main/install.sh | sh
+# or: cargo install --git https://github.com/GidiGumDrop/grasp grasp-core
 ```
 
-Or via Cargo / Releases:
+Linux and macOS, `x86_64` and `aarch64`. The script checks the download against the release's checksum.
+
+## Start on the code you have
 
 ```bash
-cargo install --git https://github.com/GidiGumDrop/grasp grasp-core
-# or download an archive directly from https://github.com/GidiGumDrop/grasp/releases
+grasp init                         # rules for this codebase, made from what it does already
+grasp connect claude git github    # have your coding agent, git and CI run them
 ```
 
-## Quickstart (no need to write `.lp` by hand)
+There is nothing to configure or write first. This is `grasp init` on
+[hono](https://github.com/honojs/hono):
 
-1. Bootstrap `.grasp/` in your repo (optionally pick starter packs):
+```
+Read 429 files of TypeScript
+
+Rules that hold anywhere
+  tests         deleted, skipped, weakened and empty tests
+  errors        errors that disappear
+  security      shell injection, eval, unsafe pickles, guessable tokens
+  async         missing await, blocking calls in async code
+  cleanup       unused and duplicated functions, breakpoints, todo!()
+
+Learned from this code, which already does it
+  layers        src/router imports nothing built on it
+  processes     only in build/release-adapter
+  prints        only in build/release-adapter, src/helper/dev, src/jsx/streaming and 2 more
+
+Found today
+  error    no-shell-injection       2  build/release-adapter.ts:22
+  error    no-missing-await         4  src/helper/streaming/sse.ts:98
+  error    no-swallowed-errors      6  adapters/ant/src/serve-static.ts:23
+  warning  no-unused-functions      1  src/jsx/jsx-runtime.ts:47
+  warning  tests-assert             1  src/hono.test.ts:579
+  warning  no-duplicate-functions   2  adapters/lambda-edge/src/handler.ts:247
+
+What these rules would have flagged
+  2 of the last 59 commits
+  ade16fe Merge pull request #5708 from honojs/v5 2 weeks ago
+    no-deleted-tests src/adapter/cloudflare-pages/conninfo.test.ts:5  it('Should return the client IP from cf-connecting-ip...
+    no-deleted-tests src/adapter/cloudflare-pages/conninfo.test.ts:20  it('Should return undefined when cf-connecting-ip hea...
+    and 39 more
+  5704c75 fix(mount): keep the malformed path guard in the built output (#5675) 4 weeks ago
+    no-swallowed-errors src/utils/mount.ts:97  } catch {}
+
+Ready: 19 rules in .grasp, made in 5.5s
+16 findings accepted in baseline.lp: only new ones fail from now on.
+```
+
+It does four things:
+
+1. **Installs the packs that fit** the languages and frameworks it finds, and leaves vendored and
+   generated code out.
+2. **Learns the conventions the code follows without exception** and writes them down as rules in
+   `.grasp/learned.lp`, each with the evidence and with a good and a bad example: which parts the
+   others are built on, which package is used through one module only, how classes are named, where
+   programs are started and the environment is read.
+3. **Accepts what breaks a rule today** in `.grasp/baseline.lp`, so that nothing old has to be fixed and
+   only what is new fails.
+4. **Replays the last commits** to show what the rules would have flagged. `grasp history` goes further
+   back.
+
+The rules are plain files in your repository, and yours to change: `off("rule").` in
+`.grasp/settings.lp` turns one off. If you have an `AGENTS.md` or `CLAUDE.md`, `init` ends with a prompt
+that has your agent turn the rules in it into checked ones.
+
+| Pack | What it finds |
+|---|---|
+| `tests` | tests that were deleted, skipped, marked `only`, lost assertions or never had one |
+| `errors` | handlers that catch everything and say nothing |
+| `security` | shell commands built from values, `eval`, unsafe deserialization, disabled TLS, weak hashes, guessable tokens |
+| `async` | coroutines and promises nobody awaits, blocking calls in async functions, directly or through a helper |
+| `cleanup` | functions nothing uses, second copies of a function, breakpoints and `todo!()` |
+| `go` | contexts stored in structs |
+| `fastapi` | routes without authentication, and routes that lost it |
+| `size` | long files and functions (not installed unless asked) |
+| `cve` | vulnerable packages the code really imports (not installed unless asked) |
+
+`grasp init --pack NAME` adds one later.
+
+## Every day
 
 ```bash
-grasp init --list-packs            # see built-in rule packs (tests, hygiene, security, cve, go-errors, fastapi)
-grasp init --pack tests --pack security
-grasp baseline                     # accept existing findings so only new violations fail
+grasp                              # where things stand
+grasp check --base HEAD            # check the code, and what changed since HEAD
+grasp spec --path src/app.py       # the rules for a file, for an agent before it edits
+grasp rules                        # every rule and what it finds
+grasp explain no-swallowed-errors  # one rule: its reason, its text, its examples, its findings
+grasp baseline                     # accept today's findings
 ```
 
-`grasp init` detects languages, existing linters (`ruff`, `eslint`, `oxlint`, `biome`, `clippy`,
-`golangci-lint`, `semgrep`, `ast-grep`), and test layout, then prints a tailored prompt for your
-coding agent so `grasp` complements them instead of duplicating them:
+Findings are grouped by rule, errors last, with the verdict at the end:
 
-> Read `AGENTS.md` and `FACTS.md`. Turn 3 repo-specific code rules into `.grasp/*.lp` files, add one
-> good and one bad fixture per rule under `.grasp/fixtures/<rule>/`, run `grasp test`, and keep
-> anything that cannot be checked statically as `advice(Id).`.
-
-2. Run it in your workflow (or wire up the hooks or MCP server below):
-
-```bash
-grasp spec  --path path/to/file.py # what an agent reads before editing a file
-grasp check --base HEAD            # verify (exit 0 pass, 1 violation, 2 broken rules, 3 undecided)
-grasp check --format sarif         # SARIF 2.1.0 for GitHub Code Scanning / PR annotations
-grasp test                         # verify every rule catches its bad fixtures and passes its good ones
 ```
+error[no-session-commit]: Never call session.commit()
+  polar/order/service.py:3941  await session.commit()
+  fix: Remove the commit. Use `await session.flush()` if you need generated values.
+
+Failed: 1 new error
+41 rules in 0.50s, 1,809 known findings in the baseline, 6 more rules with --base REV
+```
+
+On a terminal this is coloured; `--color never` or `NO_COLOR=1` turns that off. `-v` shows every
+finding and why its rule exists. `grasp check` exits with 0 when it passed, 1 when a rule is broken, 2
+when the rules or options are invalid and 3 when something could not be decided.
 
 ## What a rule looks like
 
@@ -75,17 +142,13 @@ scope("module-registers-in-init", Parent) :- is_caddy_module(_, Parent).
 violation("module-registers-in-init", Parent, At) :- is_caddy_module(M, Parent), def(Parent, _, M, At), not pkg_registers(M).
 ```
 
-Other commands:
+To write your own, `grasp facts` lists all that a rule can ask about, `grasp facts --path FILE` shows
+what grasp sees in a file, and `grasp test` checks every rule against its good and bad examples in
+`.grasp/fixtures/`.
 
-```bash
-grasp check --profile strict       # enforce rules.sha256, block on unknowns, fail on baseline
-grasp check --format json          # structured findings with severity, title, why, fix, snippet
-grasp check --format sarif         # SARIF 2.1.0 output for GitHub Code Scanning
-grasp lock                         # write .grasp/rules.sha256 for tamper detection
-grasp scip index.scip --out f.jsonl # convert a .scip index to external JSONL facts
-grasp osv audit.json --out v.jsonl # convert OSV, cargo-audit, pip-audit, or npm audit JSON
-grasp mcp                          # stdio MCP server exposing grasp_spec, grasp_check, grasp_test
-```
+`grasp help` lists the other commands: `lock` and `--profile strict` notice changes to the rules,
+`check --format sarif` writes SARIF 2.1.0 for GitHub Code Scanning, `scip` and `osv` turn other tools'
+output into facts, and `mcp` serves agents that prefer tools to a shell.
 
 ### Reachable CVE checks (zero database bloat)
 
@@ -100,11 +163,27 @@ grasp osv report.json --out .grasp/vulns.jsonl
 grasp check --facts .grasp/vulns.jsonl
 ```
 
-The Rust binary reads **Python**, **Rust**, **TypeScript/JavaScript**, and **Go** via tree-sitter,
-with one incremental linker per language.
-`check` and `spec` talk to a per-repository background server (`grasp serve`) that keeps sessions warm
-and enforces a memory cap (`GRASP_MAX_MEMORY_MB`, default `3500`). Use `--no-server` (or
-`GRASP_NO_SERVER=1`) for one-shot runs.
+The Rust binary reads **Python**, **Rust**, **TypeScript/JavaScript**, and **Go**, with one
+incremental linker per language. Python is parsed by [Ruff](https://github.com/astral-sh/ruff)'s
+parser, the others by grasp's own.
+
+### Speed
+
+A check saves what it worked out about each file. The next one parses only files that changed, and
+works out again only what those files affect. The result is always the same as that of a check from
+scratch; `--no-cache` runs one.
+
+- The cache is in `~/.cache/grasp` (or `$XDG_CACHE_HOME/grasp`, or `$GRASP_CACHE_DIR`), up to 64
+  files that can be deleted at any time. A new worktree starts from what another copy of the
+  repository saved.
+- Whoever can write to the cache can change what a check finds. Where a check must hold against the
+  agent it checks, use `--no-cache` or `--profile strict`, which does without.
+- The cache works on any machine with the same grasp release and rules, wherever the repository is.
+  In CI, `cache: "true"` in the action keeps it between runs; elsewhere, keep or copy the directory
+  `GRASP_CACHE_DIR` names.
+- `grasp serve` keeps everything in memory instead, for the fastest checks after an edit on large
+  repositories. It takes gigabytes there (`GRASP_MAX_MEMORY_MB`, default `3500`), so it runs only
+  if you start it. `--no-server` or `GRASP_NO_SERVER=1` ignores a running one.
 
 CLI profiles (`--profile fast|balanced|strict`) control defaults for `--baseline-mode`
 (`warn`, `error`, `ignore`, `ratchet`), `--max-memory-mb`, unknown blocking, and `--verify-rules`.
@@ -124,7 +203,7 @@ cross-file gate (`grasp check`).
 
 | Tool | Cross-file / relational rules | Diff / change rules (`--base`) | Pre-edit agent spec (`spec`) | Rule fixtures (`test`) | Ratchet baseline | Languages | Agent-loop speed |
 |---|---|---|---|---|---|---|---|
-| **grasp** | Yes (`.lp` logic rules) | Yes | Yes | Yes | Yes | Python, Rust, TS/JS, Go | ~1s (Go/TS), <0.5s warm |
+| **grasp** | Yes (`.lp` logic rules) | Yes | Yes | Yes | Yes | Python, Rust, TS/JS, Go | 0.02s to 0.6s after the first check |
 | `ast-grep` | No (single-file AST) | No | No | Yes | No | Many | Fast |
 | `Semgrep` (OSS) | Limited (cross-file is Pro) | No | No | Yes | No | Many | Fast |
 | `CodeQL` | Yes (QL over DB) | No | No | Yes | No | Many | Slow (minutes to build DB) |
@@ -138,12 +217,21 @@ cross-file gate (`grasp check`).
 - **vs. `CodeQL`:** closest conceptually (relational facts + logic queries), built for async security audits rather than sub-second edits inside an agent loop.
 - **vs. `ratchet` and `fallow`:** `ratchet` guards tool calls and markdown hygiene, while `fallow` ships fixed JS/TS checks. `grasp` lets you author custom relational rules across Python, Rust, TypeScript, and Go.
 
-## Agent hooks, MCP, and GitHub Action
+## Agents, git and CI
 
-Run `grasp mcp` as a stdio MCP server in Claude Code, Codex, Cursor, or OpenCode to expose
-`grasp_spec`, `grasp_check`, `grasp_test`, and `grasp_explain` as native tools (no shell glue).
+`grasp connect` shows what runs grasp by itself, and `grasp connect NAME...` turns it on. It adds to the
+files that are there and lists what it changed:
 
-In CI, use the included [action.yml](action.yml) to check PRs and upload SARIF 2.1.0 annotations:
+| Name | What it does |
+|---|---|
+| `claude` | hooks in `.claude/settings.json`: Claude Code hears of a broken rule right after the edit, cannot finish while one is broken, and cannot edit the baseline |
+| `agents` | a section in `AGENTS.md` that tells every agent to read the rules before an edit and check after it |
+| `git` | a pre-commit hook, or the lines to add where Husky, pre-commit or a hook of your own is there already |
+| `github` | a workflow that checks each pull request against its base |
+
+Agents that take MCP servers can run `grasp mcp`, which offers `grasp_spec`, `grasp_check`, `grasp_test`
+and `grasp_explain`. The [GitHub action](action.yml) can also write SARIF for annotations on a pull
+request:
 
 ```yaml
 - uses: GidiGumDrop/grasp@v0.1.0
@@ -152,34 +240,9 @@ In CI, use the included [action.yml](action.yml) to check PRs and upload SARIF 2
     sarif-file: grasp.sarif
 ```
 
-To enforce rules while an agent edits code, wire [scripts/hook-edit](scripts/hook-edit) (post-edit
-feedback) and [scripts/hook-stop](scripts/hook-stop) (full gate before finishing) into your agent
-config. See [.claude/settings.json](.claude/settings.json) for the Claude Code hook layout:
-
-```json
-{
-  "permissions": {
-    "deny": ["Edit(**/.grasp/baseline.lp)", "Write(**/.grasp/baseline.lp)"]
-  },
-  "hooks": {
-    "PostToolUse": [
-      {
-        "matcher": "Edit|Write|MultiEdit",
-        "hooks": [{ "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/hook-edit", "timeout": 60 }]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [{ "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/hook-stop", "timeout": 900 }]
-      }
-    ]
-  }
-}
-```
-
 ## grasp checks itself
 
-grasp is developed under its own rules: [.grasp/](.grasp) holds 11 rules covering pure extractors,
+grasp is developed under its own rules: [.grasp/](.grasp) holds 26 rules covering pure extractors,
 quiet library crates, determinism, function/file size, dead and duplicated code, regression tests,
 and tests that may not be deleted, skipped or weakened. They check `crates/*.rs` directly (excluding
 generated tables).
@@ -196,13 +259,13 @@ generated tables).
 Rule packs live in [grasp-examples](https://github.com/GidiGumDrop/grasp-examples) and are derived directly from each repository's own `AGENTS.md`
 (and `.agents/skills/` for tRPC). No target source code is included in either repository.
 
-| Repository | Lang | Source files | Rules in scope | Rules violated | Findings | Cold wall | Peak RSS |
-|---|---|---:|---:|---:|---:|---:|---:|
-| [caddyserver/caddy](https://github.com/caddyserver/caddy) ([`caddy`](https://github.com/GidiGumDrop/grasp-examples/tree/main/caddy)) | Go | 429 | 7 | 5 / 7 | 139 | 1.11s | 59.5 MB |
-| [colinhacks/zod](https://github.com/colinhacks/zod) ([`zod`](https://github.com/GidiGumDrop/grasp-examples/tree/main/zod)) | TypeScript | 515 | 4 | 3 / 4 | 522 | 0.84s | 56.5 MB |
-| [astral-sh/uv](https://github.com/astral-sh/uv) ([`uv`](https://github.com/GidiGumDrop/grasp-examples/tree/main/uv)) | Rust | 789 | 6 | 6 / 6 | 1,033 | 8.02s | 278.8 MB |
-| [trpc/trpc](https://github.com/trpc/trpc) ([`trpc`](https://github.com/GidiGumDrop/grasp-examples/tree/main/trpc)) | TypeScript | 1,333 | 5 | 3 / 5 | 375 | 1.00s | 59.2 MB |
-| [polarsource/polar](https://github.com/polarsource/polar) ([`polar`](https://github.com/GidiGumDrop/grasp-examples/tree/main/polar), `server/`) | Python | 2,471 | 41 | 29 / 41 | 1,806 | 12.68s | 425.1 MB |
+| Repository | Lang | Source files | Rules in scope | Rules violated | Findings (v0.1.0) | First check | Repeat | After an edit |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| [caddyserver/caddy](https://github.com/caddyserver/caddy) ([`caddy`](https://github.com/GidiGumDrop/grasp-examples/tree/main/caddy)) | Go | 429 | 7 | 5 / 7 | 139 | 0.10s, 15 MB | 0.02s, 7 MB | 0.04s, 9 MB |
+| [colinhacks/zod](https://github.com/colinhacks/zod) ([`zod`](https://github.com/GidiGumDrop/grasp-examples/tree/main/zod)) | TypeScript | 515 | 4 | 3 / 4 | 522 | 0.07s, 13 MB | 0.02s, 7 MB | 0.03s, 8 MB |
+| [astral-sh/uv](https://github.com/astral-sh/uv) ([`uv`](https://github.com/GidiGumDrop/grasp-examples/tree/main/uv)) | Rust | 789 | 6 | 6 / 6 | 1,033 | 0.34s, 31 MB | 0.07s, 14 MB | 0.08s, 17 MB |
+| [trpc/trpc](https://github.com/trpc/trpc) ([`trpc`](https://github.com/GidiGumDrop/grasp-examples/tree/main/trpc)) | TypeScript | 1,333 | 5 | 3 / 5 | 375 | 0.09s, 12 MB | 0.02s, 7 MB | 0.03s, 8 MB |
+| [polarsource/polar](https://github.com/polarsource/polar) ([`polar`](https://github.com/GidiGumDrop/grasp-examples/tree/main/polar), `server/`) | Python | 2,471 | 41 | 29 / 41 | 1,806 | 1.53s, 54 MB | 0.22s, 28 MB | 0.33s, 36 MB |
 
 Rules that live only in prose leak even in active repositories, while machine-enforced rules stay clean
 (e.g., tRPC's `oxlint`-enforced `no-test-hooks`: 0 / 655 vs. prose-only `no-internal-optional-params`:
@@ -234,22 +297,22 @@ What was left out, and why: [polar/README.md](https://github.com/GidiGumDrop/gra
   - Rust engine vs clingo on Polar (2.4M facts): identical on all 274,228 conclusions, and again with every seeded edit
     applied. First load 10s against 60s.
 - Performance of the current Rust binary:
-  - Polar `server/` (47 rules, 1,794,320 facts): **12.29s / 436 MB** cold CLI (`--no-server`, two-phase
-    streaming; `parse 5.8s · link 4.6s · rules 0.4s`), **194–201 ms** warm `grasp serve` repeat check.
+  - Measured on 4 shared cores with other work running. Against one-shot checks by v0.1.0: a repeat
+    takes 96 to 99% less time and 83 to 95% less memory, a check after an edit 95 to 99% and 77 to
+    93%, a first check 87 to 95% and 62 to 88%. About 5 MB is what any run takes. With the cache of
+    another machine or an earlier CI run, a first check parses nothing: 0.04s to 0.50s and 7 to
+    30 MB on the five above.
   - [garrytan/gstack](https://github.com/garrytan/gstack) ([`gstack`](https://github.com/GidiGumDrop/grasp-examples/tree/main/gstack), 3,211 TS/TSX files, 1,506,372 facts):
-    **15.74s / 377 MB** cold CLI (`parse 10.90s · link 2.82s · rules 0.71s`).
-  - CPython stdlib 1-rule `module/3` (572 facts): **0.64s / 37 MB** cold.
-  - `grasp` self-check (`--base HEAD~5`, ~67k facts): **0.55s / 51 MB** cold.
+    **15.74s / 377 MB** for a first check, before the cache.
 
 ## Known holes
 
 - Missed: an edited expected value in a test, a write on a read session through an untyped helper.
 - `endpoint-auth` proves an authenticator is reached, not that it rejects anonymous users or checks the right scope.
 - Name resolution is flow-insensitive. Multiple types for one name are merged.
-- `no-dead-code` goes by name: one mention anywhere counts as a use.
+- Unused functions are found by name: one mention anywhere, even in a string, counts as a use. A use in a
+  file grasp does not read, such as a template or MDX, does not.
 - Cross-language symbol strings share one namespace (join through `module(M, _, Lang)` when two languages share a crate/package name).
-- `tree-sitter-python` 0.25 does not yet support PEP 696 type parameter defaults (`class A[T = int]`).
-- `tree-sitter-typescript` 0.23 rejects TypeScript `in`/`out` variance modifiers on interface type parameters (4 files in Zod, 2 in tRPC).
 - Run the enforcing check where the agent cannot write the rules, baseline, grasp or its cache (`--profile strict` verifies `rules.sha256`).
 
 ## License

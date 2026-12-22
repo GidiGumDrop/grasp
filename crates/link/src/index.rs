@@ -1,28 +1,109 @@
 //! Where each module, scope, function and class is defined, and which of those an edit changed.
 
 use crate::memo::Key;
-use crate::{Id, Path, Strings};
-use grasp_ir::{Binding, Expr, Func, Ir, ScopeKind};
+use crate::{Binding, Expr, FileIr, Func, Id, Path, Strings};
+use grasp_ir::pack::{Unpack, Unpacker, pack, unpack_with};
+use grasp_ir::{Ir, ScopeKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-/// A scope as the linker reads it: names interned, bindings shared.
+/// A scope as the linker reads it.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Scope {
     pub kind: ScopeKind,
     pub parent: Option<Id>,
-    pub names: FxHashMap<Id, Rc<[Binding]>>,
+    /// Each name with where its bindings are in `all`, sorted.
+    names: Vec<(Id, u32, u32)>,
+    all: Vec<Binding>,
+}
+
+impl Scope {
+    fn new(kind: ScopeKind, parent: Option<Id>) -> Scope {
+        Scope {
+            kind,
+            parent,
+            names: vec![],
+            all: vec![],
+        }
+    }
+
+    /// Add a name that is not there yet; `done` once all are.
+    fn add(&mut self, name: Id, bindings: impl IntoIterator<Item = Binding>) {
+        let from = self.all.len() as u32;
+        self.all.extend(bindings);
+        self.names.push((name, from, self.all.len() as u32));
+    }
+
+    fn done(mut self) -> Scope {
+        self.names.sort_unstable();
+        self
+    }
+
+    fn of(s: &grasp_ir::Scope<Id>) -> Scope {
+        let mut out = Scope::new(s.kind, s.parent);
+        for (name, bindings) in &s.names {
+            out.add(*name, bindings.iter().cloned());
+        }
+        out.done()
+    }
+
+    fn at(&self, name: Id) -> Option<(u32, u32)> {
+        let i = self.names.binary_search_by_key(&name, |n| n.0).ok()?;
+        Some((self.names[i].1, self.names[i].2))
+    }
+
+    fn slice(&self, (from, to): (u32, u32)) -> &[Binding] {
+        &self.all[from as usize..to as usize]
+    }
+
+    pub fn get(&self, name: Id) -> Option<&[Binding]> {
+        self.at(name).map(|at| self.slice(at))
+    }
+}
+
+/// Read as a scope of the IR was written.
+impl Unpack for Scope {
+    fn get(u: &mut Unpacker) -> Option<Self> {
+        let mut s = Scope::new(Unpack::get(u)?, Unpack::get(u)?);
+        for _ in 0..u.count()? {
+            let (name, from) = (Unpack::get(u)?, s.all.len() as u32);
+            for _ in 0..u.count()? {
+                s.all.push(Unpack::get(u)?);
+            }
+            s.names.push((name, from, s.all.len() as u32));
+        }
+        Some(s.done())
+    }
+}
+
+/// A name's bindings, holding on to the scope they are in.
+pub(crate) struct Bound {
+    scope: Rc<Scope>,
+    at: (u32, u32),
+}
+
+impl Bound {
+    /// Those of `name`, if it has any.
+    pub fn of(scope: &Rc<Scope>, name: Id) -> Option<Bound> {
+        let at = scope.at(name).filter(|(from, to)| from < to)?;
+        Some(Bound {
+            scope: scope.clone(),
+            at,
+        })
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, Binding> {
+        self.scope.slice(self.at).iter()
+    }
 }
 
 /// A class's scope and its base expressions.
-pub(crate) type Bases = Rc<(String, Vec<Expr>)>;
+pub(crate) type Bases = Rc<(Id, Vec<Expr>)>;
 
 /// One file's definitions, interned once when the file is first seen.
 pub(crate) struct Prep {
-    module: Id,
-    /// Modules written inside the file, with their glob imports.
-    inline: Vec<(Id, Rc<[String]>)>,
+    pub ir: FileIr,
     scopes: Vec<(Id, Rc<Scope>)>,
     funcs: Vec<(Id, Rc<Func>)>,
     /// Class bases, and the interfaces of `impl Trait for Type`, which are looked through alike.
@@ -33,57 +114,42 @@ pub(crate) struct Prep {
 
 impl Prep {
     pub fn new(ir: &Ir, strings: &mut Strings) -> Prep {
-        let mut n = |s: &str| strings.get(s);
-        let scopes = ir
-            .scopes
-            .iter()
-            .map(|(name, s)| {
-                let names = s
-                    .names
-                    .iter()
-                    .map(|(k, v)| (n(k), Rc::from(v.as_slice())))
-                    .collect();
-                let parent = s.parent.as_deref().map(&mut n);
-                (
-                    n(name),
-                    Rc::new(Scope {
-                        kind: s.kind,
-                        parent,
-                        names,
-                    }),
-                )
-            })
-            .collect();
-        let mut bases: Vec<(Id, Bases)> = ir
-            .bases
-            .iter()
-            .map(|(k, b)| (n(k), Rc::new(b.clone())))
-            .collect();
-        for (ty, scope, trait_) in &ir.implements {
-            bases.push((n(ty), Rc::new((scope.clone(), vec![trait_.clone()]))));
-        }
+        let ir: FileIr = unpack_with(&pack(ir), strings).expect("a pack reads back");
+        let bases = ir.bases.iter().map(|(c, b)| (*c, Rc::new(b.clone())));
+        let traits = ir.implements.iter();
+        let traits = traits.map(|(ty, scope, x)| (*ty, Rc::new((*scope, vec![x.clone()]))));
         Prep {
-            module: n(&ir.module),
-            inline: ir
-                .inline
+            scopes: ir
+                .scopes
                 .iter()
-                .map(|(m, stars)| (n(m), Rc::from(stars.as_slice())))
+                .map(|(n, s)| (*n, Rc::new(Scope::of(s))))
                 .collect(),
-            scopes,
             funcs: ir
                 .funcs
                 .iter()
-                .map(|(k, f)| (n(k), Rc::new(f.clone())))
+                .map(|(n, f)| (*n, Rc::new(f.clone())))
                 .collect(),
-            bases,
-            defines: ir.defs.iter().map(|d| n(&d.sym)).collect(),
+            bases: bases.chain(traits).collect(),
+            defines: ir.defs.iter().map(|d| d.sym).collect(),
+            ir,
         }
+    }
+
+    /// The scopes it says something about.
+    pub fn scopes(&self) -> impl Iterator<Item = Id> {
+        self.scopes.iter().map(|(s, _)| *s)
+    }
+
+    /// The modules it holds, with their glob imports.
+    fn modules(&self) -> impl Iterator<Item = (Id, &[Id])> {
+        let own = (self.ir.module, &self.ir.stars[..]);
+        std::iter::once(own).chain(self.ir.inline.iter().map(|(m, s)| (*m, &s[..])))
     }
 }
 
 /// Each name maps to the file that defines it. `src/m.py` and `m.py` share a module name:
-/// the later path wins, but both stay linkable. With `merge` (Rust, whose `impl` blocks add
-/// members to a type from other files), the scopes and bases of one symbol are joined instead.
+/// the later path wins, but both stay linkable. With `merge`, which `merges` decides,
+/// the scopes and bases of one symbol are joined instead.
 #[derive(Default)]
 pub(crate) struct Index {
     pub mods: FxHashSet<Id>,
@@ -93,7 +159,9 @@ pub(crate) struct Index {
     pub funcs: FxHashMap<Id, Rc<Func>>,
     pub bases: FxHashMap<Id, Vec<Bases>>,
     /// Module -> its glob imports, where it has any.
-    pub stars: FxHashMap<Id, Rc<[String]>>,
+    pub stars: FxHashMap<Id, Rc<[Id]>>,
+    /// Set when symbols are looked up as they are asked for.
+    pub lazy: Option<crate::links::Lazy>,
     /// Scope -> every file that defines it.
     defined_in: FxHashMap<Id, Vec<Path>>,
 }
@@ -134,30 +202,14 @@ impl Index {
         merge: bool,
     ) -> Index {
         let mut ix = Index::default();
-        for (path, (ir, prep)) in files.iter().filter(|(_, (ir, _))| ir.error.is_none()) {
-            let mut modules: Vec<(Id, String, Rc<[String]>)> = vec![(
-                prep.module,
-                ir.module.clone(),
-                Rc::from(ir.stars.as_slice()),
-            )];
-            for (m, s) in &prep.inline {
-                modules.push((*m, strings.name(*m).to_string(), s.clone()));
-            }
-            for (m, name, stars) in modules {
-                ix.mods.insert(m);
-                for (i, _) in name.match_indices('.') {
-                    ix.pkgs.insert(strings.get(&name[..i]));
-                }
-                if stars.is_empty() {
-                    ix.stars.remove(&m);
-                } else {
-                    ix.stars.insert(m, stars);
-                }
+        for (path, (_, prep)) in files.iter().filter(|(_, (ir, _))| ir.error.is_none()) {
+            for (m, stars) in prep.modules() {
+                ix.register_module(m, stars.into(), strings);
             }
             for (s, scope) in &prep.scopes {
                 ix.defined_in.entry(*s).or_default().push(path.clone());
                 let joined = match ix.scopes.get(s) {
-                    Some(old) if merge => join(old, scope, prep.defines.contains(s)),
+                    Some(old) if merge => Rc::new(join(old, scope, prep.defines.contains(s))),
                     _ => scope.clone(),
                 };
                 ix.scopes.insert(*s, joined);
@@ -174,109 +226,13 @@ impl Index {
         ix
     }
 
-    /// Move link-time maps out of `ir` straight into `self` with no `Prep` copy. Only maps
-    /// that `emit` still reads for predicates in `wanted` stay in `ir`.
-    pub fn insert_owned(
-        &mut self,
-        ir: &mut Ir,
-        wanted: &FxHashSet<&str>,
-        strings: &mut Strings,
-        merge: bool,
-    ) {
-        if ir.error.is_some() {
-            return;
-        }
-        let m = strings.get(&ir.module);
-        let stars: Rc<[String]> = std::mem::take(&mut ir.stars).into();
-        self.register_module(m, &ir.module, stars, strings);
-        for (im, istars) in &ir.inline {
-            let im_id = strings.get(im);
-            self.register_module(im_id, im, Rc::from(istars.as_slice()), strings);
-        }
-        let defines: FxHashSet<Id> = if merge {
-            ir.defs.iter().map(|d| strings.get(&d.sym)).collect()
-        } else {
-            FxHashSet::default()
-        };
-        let scopes = if ir.inline.is_empty() {
-            std::mem::take(&mut ir.scopes)
-        } else {
-            ir.scopes.clone()
-        };
-        for (name, s) in scopes {
-            let id = strings.get(&name);
-            let names = s
-                .names
-                .into_iter()
-                .map(|(k, v)| (strings.get(&k), Rc::from(v)))
-                .collect();
-            let parent = s.parent.as_deref().map(|p| strings.get(p));
-            let scope = Rc::new(Scope {
-                kind: s.kind,
-                parent,
-                names,
-            });
-            let joined = match self.scopes.get(&id) {
-                Some(old) if merge => join(old, &scope, defines.contains(&id)),
-                _ => scope,
-            };
-            self.scopes.insert(id, joined);
-        }
-        self.insert_owned_types(ir, wanted, strings, merge);
-    }
-
-    fn insert_owned_types(
-        &mut self,
-        ir: &mut Ir,
-        wanted: &FxHashSet<&str>,
-        strings: &mut Strings,
-        merge: bool,
-    ) {
-        let keep_funcs = wanted.contains("param")
-            || wanted.contains("optional")
-            || wanted.contains("param_type")
-            || wanted.contains("returns");
-        let funcs = if keep_funcs {
-            ir.funcs.clone()
-        } else {
-            std::mem::take(&mut ir.funcs)
-        };
-        for (k, f) in funcs {
-            self.funcs.insert(strings.get(&k), Rc::new(f));
-        }
-        let mut cleared: FxHashSet<Id> = FxHashSet::default();
-        let bases = if wanted.contains("base") {
-            ir.bases.clone()
-        } else {
-            std::mem::take(&mut ir.bases)
-        };
-        for (k, b) in bases {
-            let id = strings.get(&k);
-            let list = self.bases.entry(id).or_default();
-            if !merge && cleared.insert(id) {
-                list.clear();
-            }
-            list.push(Rc::new(b));
-        }
-        let impls = if wanted.contains("implements") {
-            ir.implements.clone()
-        } else {
-            std::mem::take(&mut ir.implements)
-        };
-        for (ty, scope, trait_) in impls {
-            let id = strings.get(&ty);
-            let list = self.bases.entry(id).or_default();
-            if !merge && cleared.insert(id) {
-                list.clear();
-            }
-            list.push(Rc::new((scope, vec![trait_])));
-        }
-    }
-
-    fn register_module(&mut self, m: Id, name: &str, stars: Rc<[String]>, strings: &mut Strings) {
+    pub fn register_module(&mut self, m: Id, stars: Rc<[Id]>, strings: &mut Strings) {
         self.mods.insert(m);
-        for (i, _) in name.match_indices('.') {
-            self.pkgs.insert(strings.get(&name[..i]));
+        let mut below = m;
+        while let Some((package, _)) = strings.parts(below, '.')
+            && self.pkgs.insert(package)
+        {
+            below = package;
         }
         if stars.is_empty() {
             self.stars.remove(&m);
@@ -292,80 +248,70 @@ impl Index {
 
 /// One scope with the names of another added; `defines`: the other's file defines it, so its
 /// kind and parent are the scope's.
-fn join(old: &Scope, new: &Scope, defines: bool) -> Rc<Scope> {
+pub(crate) fn join(old: &Scope, new: &Scope, defines: bool) -> Scope {
     let (first, second) = if defines { (new, old) } else { (old, new) };
-    let mut names = first.names.clone();
-    for (n, bs) in &second.names {
-        names
-            .entry(*n)
-            .and_modify(|v| *v = v.iter().chain(bs.iter()).cloned().collect())
-            .or_insert_with(|| bs.clone());
+    let mut out = Scope::new(first.kind, first.parent);
+    for &(n, from, to) in &first.names {
+        let more = second.get(n).unwrap_or_default();
+        out.add(n, first.slice((from, to)).iter().chain(more).cloned());
     }
-    Rc::new(Scope {
-        kind: first.kind,
-        parent: first.parent,
-        names,
-    })
+    for &(n, from, to) in &second.names {
+        if first.at(n).is_none() {
+            out.add(n, second.slice((from, to)).iter().cloned());
+        }
+    }
+    out.done()
 }
 
-/// Inputs that differ between two indexes, looking only at the parts of the changed files.
-pub(crate) fn changed_inputs(parts: &[Rc<Prep>], a: &Index, b: &Index) -> Vec<Key> {
-    let mut out: FxHashSet<Key> = FxHashSet::default();
-    for m in a.mods.iter().filter(|m| !b.mods.contains(*m)) {
-        out.insert(Key::M(*m));
-    }
-    for m in b.mods.iter().filter(|m| !a.mods.contains(*m)) {
-        out.insert(Key::M(*m));
-    }
-    for m in a.pkgs.symmetric_difference(&b.pkgs) {
-        out.insert(Key::M(*m));
-    }
+/// Every name one of `parts` says something about.
+pub(crate) fn part_names(parts: &[Rc<Prep>]) -> FxHashSet<Id> {
+    let mut out = FxHashSet::default();
     for p in parts {
-        for m in std::iter::once(&p.module).chain(p.inline.iter().map(|(m, _)| m)) {
-            if a.stars.get(m) != b.stars.get(m) {
-                out.insert(Key::Star(*m));
+        out.extend(p.modules().map(|(m, _)| m));
+        out.extend(p.scopes.iter().map(|(s, _)| *s));
+        out.extend(p.funcs.iter().map(|(f, _)| *f));
+        out.extend(p.bases.iter().map(|(c, _)| *c));
+    }
+    out
+}
+
+/// Inputs that differ between two indexes, which can only be about `names` or which modules
+/// there are.
+pub(crate) fn changed_inputs(names: &FxHashSet<Id>, a: &Index, b: &Index) -> Vec<Key> {
+    let mut out: FxHashSet<Key> = FxHashSet::default();
+    out.extend(a.mods.symmetric_difference(&b.mods).map(|m| Key::M(*m)));
+    out.extend(a.pkgs.symmetric_difference(&b.pkgs).map(|m| Key::M(*m)));
+    for s in names {
+        if a.stars.get(s) != b.stars.get(s) {
+            out.insert(Key::Star(*s));
+        }
+        let (x, y) = (a.scopes.get(s), b.scopes.get(s));
+        if x.map(|x| (x.kind, x.parent)) != y.map(|y| (y.kind, y.parent)) {
+            out.insert(Key::S(*s));
+        }
+        for (n, ..) in x.into_iter().chain(y).flat_map(|s| &s.names) {
+            let (v, w) = (x.and_then(|x| x.get(*n)), y.and_then(|y| y.get(*n)));
+            if !same_list(v, w, same_binding) {
+                out.insert(Key::B(*s, *n));
             }
         }
-        for (s, _) in &p.scopes {
-            let (x, y) = (a.scopes.get(s), b.scopes.get(s));
-            if x.map(|x| (x.kind, &x.parent)) != y.map(|y| (y.kind, &y.parent)) {
-                out.insert(Key::S(*s));
+        let same_func = match (a.funcs.get(s), b.funcs.get(s)) {
+            (Some(x), Some(y)) => {
+                same_opt(&x.ret, &y.ret) && x.scope == y.scope && x.prop == y.prop
             }
-            let empty = FxHashMap::default();
-            let (xn, yn) = (
-                x.map_or(&empty, |x| &x.names),
-                y.map_or(&empty, |y| &y.names),
-            );
-            for n in xn.keys().chain(yn.keys()) {
-                if !same_list(
-                    xn.get(n).map(|v| &v[..]),
-                    yn.get(n).map(|v| &v[..]),
-                    same_binding,
-                ) {
-                    out.insert(Key::B(*s, *n));
-                }
-            }
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_func {
+            out.insert(Key::F(*s));
         }
-        for (f, _) in &p.funcs {
-            let same = match (a.funcs.get(f), b.funcs.get(f)) {
-                (Some(x), Some(y)) => {
-                    same_opt(&x.ret, &y.ret) && x.scope == y.scope && x.prop == y.prop
-                }
-                _ => false,
-            };
-            if !same {
-                out.insert(Key::F(*f));
-            }
-        }
-        for (c, _) in &p.bases {
-            let same = same_list(
-                a.bases.get(c).map(|v| &v[..]),
-                b.bases.get(c).map(|v| &v[..]),
-                |x, y| x.0 == y.0 && same_list(Some(&x.1), Some(&y.1), same),
-            );
-            if !same {
-                out.insert(Key::C(*c));
-            }
+        let same_bases = same_list(
+            a.bases.get(s).map(|v| &v[..]),
+            b.bases.get(s).map(|v| &v[..]),
+            |x, y| x.0 == y.0 && same_list(Some(&x.1), Some(&y.1), same),
+        );
+        if !same_bases {
+            out.insert(Key::C(*s));
         }
     }
     out.into_iter().collect()
@@ -388,7 +334,7 @@ fn same_opt(a: &Option<Expr>, b: &Option<Expr>) -> bool {
 }
 
 fn same_binding(a: &Binding, b: &Binding) -> bool {
-    use Binding::*;
+    use grasp_ir::Binding::*;
     match (a, b) {
         (
             Var {
@@ -427,7 +373,7 @@ fn same_binding(a: &Binding, b: &Binding) -> bool {
 /// Equal but for call positions: other files never see them, so moving a line changes nothing
 /// for them.
 pub(crate) fn same(a: &Expr, b: &Expr) -> bool {
-    use Expr::*;
+    use grasp_ir::Expr::*;
     let all =
         |x: &[Expr], y: &[Expr]| x.len() == y.len() && x.iter().zip(y).all(|(p, q)| same(p, q));
     match (a, b) {

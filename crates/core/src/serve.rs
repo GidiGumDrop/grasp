@@ -1,13 +1,17 @@
-//! A long-running process per repository: it keeps each session (trees, IRs, links, facts,
-//! derived conclusions) in memory, so a check costs what changed since the last one.
+//! `grasp serve`: a long-running process per repository that keeps each session (trees, IRs,
+//! links, facts, derived conclusions) in memory, so a check costs what changed since the last
+//! one. That takes far more memory than the state a check leaves on disk, so one runs only
+//! where someone starts it.
 //!
-//! `grasp check` and `grasp spec` ask the server over a Unix socket. When none is running they
-//! start one and answer this time in-process, so no call waits for a server to warm up. A
-//! server answers only clients built from the same binary and stops when the binary changes,
-//! after an idle hour, or when its socket is taken away.
+//! `grasp check` and `grasp spec` ask a running server over a Unix socket, and answer
+//! themselves when there is none. A server answers only clients built from the same binary and
+//! stops when the binary changes, after an idle hour, or when its socket is taken away.
 
 use crate::check::Session;
-use crate::cli::{self, Args, Failure};
+use crate::cli::{self, Failure};
+use crate::help::help;
+use crate::options::Args;
+use crate::style::Style;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
@@ -90,6 +94,7 @@ fn encode(a: &Args) -> Vec<u8> {
         flag(a.errors_only),
         opt(&a.path),
         flag(a.no_examples),
+        flag(a.color == Some(true)),
     ];
     fields.join("\0").into_bytes()
 }
@@ -109,6 +114,7 @@ fn decode(raw: &[u8]) -> Option<(String, Args)> {
         errors_only,
         path,
         no_examples,
+        color,
     ] = f[..]
     else {
         return None;
@@ -125,6 +131,7 @@ fn decode(raw: &[u8]) -> Option<(String, Args)> {
         errors_only: !errors_only.is_empty(),
         path: some(path),
         no_examples: !no_examples.is_empty(),
+        color: Some(!color.is_empty()),
         no_server: true,
         ..Default::default()
     };
@@ -145,50 +152,12 @@ fn request(sock: &Path, a: &Args) -> Option<Reply> {
     Some((code, body.get(..len)?.to_vec(), body.get(len..)?.to_vec()))
 }
 
-/// The server's answer, starting a server when none is running, or None when no server could
-/// be reached: then the caller answers itself.
+/// The answer of a running server, or None when there is none of this build: then the caller
+/// answers itself.
 pub fn ask(a: &Args) -> Option<Reply> {
     let (a, rules) = absolute(a).ok()?;
-    let sock = socket(&a.root, &rules);
-    for attempt in 0..2 {
-        match request(&sock, &a) {
-            // A server from another build answers -1 and stops: start this build's.
-            Some((-1, ..)) => wait(|| !sock.exists()),
-            Some(r) => return Some(r),
-            None => {}
-        }
-        if attempt == 0 {
-            start(&a.root, &rules);
-            wait(|| sock.exists());
-        }
-    }
-    None
-}
-
-/// Until `done`, for at most three seconds.
-fn wait(done: impl Fn() -> bool) {
-    let t = Instant::now();
-    while !done() && t.elapsed() < Duration::from_secs(3) {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-fn start(root: &Path, rules: &Path) {
-    use std::os::unix::process::CommandExt;
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
-    let _ = std::process::Command::new(exe)
-        .arg("serve")
-        .arg(root)
-        .arg("--rules")
-        .arg(rules)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        // Its own process group: a hook that is stopped must not stop the server with it.
-        .process_group(0)
-        .spawn();
+    // A server from another build answers -1 and stops.
+    request(&socket(&a.root, &rules), &a).filter(|(code, ..)| *code >= 0)
 }
 
 /// When each rule file last changed: rules are reloaded when this does.
@@ -249,7 +218,7 @@ impl Server {
         let (mut out, mut err) = (vec![], vec![]);
         let code = match self.run(a, &mut out) {
             Ok(code) => code,
-            Err(f) => report(f, &mut err),
+            Err(f) => report(f, Style::of(a), &mut err),
         };
         (code, out, err)
     }
@@ -292,12 +261,21 @@ impl Server {
 }
 
 /// How main reports a failure: the message, and the exit code.
-pub fn report(f: Failure, err: &mut dyn Write) -> i32 {
+pub fn report(f: Failure, style: Style, err: &mut dyn Write) -> i32 {
+    let error = style.bad("error");
     let _ = match f {
-        Failure::Usage(m) if m.is_empty() => writeln!(err, "{}", cli::USAGE),
-        Failure::Usage(m) => writeln!(err, "{}\ngrasp: error: {m}", cli::USAGE),
-        Failure::Rules(m) => writeln!(err, "invalid rules:\n{m}"),
-        Failure::Other(m) => writeln!(err, "error: {m}"),
+        Failure::Help(command) => {
+            let _ = writeln!(err, "{}", help(command.as_deref(), style));
+            return 0;
+        }
+        Failure::Version => {
+            let _ = writeln!(err, "grasp {}", env!("CARGO_PKG_VERSION"));
+            return 0;
+        }
+        Failure::Closed => Ok(()),
+        Failure::Usage(m) => writeln!(err, "{error}: {m}\ngrasp --help shows how to use it."),
+        Failure::Rules(m) => writeln!(err, "{error}: the rules are not valid\n{m}"),
+        Failure::Other(m) => writeln!(err, "{error}: {m}"),
     };
     2
 }

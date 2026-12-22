@@ -1,13 +1,10 @@
-//! Go source to grasp IR, with tree-sitter (docs/schema.md).
+//! Go source to grasp IR (docs/schema.md).
 
+mod parse;
 mod walk;
 
-use grasp_ir::{Ir, Want};
-use tree_sitter::{Node, Parser};
-
-thread_local! {
-    static PARSER: std::cell::RefCell<Option<Parser>> = const { std::cell::RefCell::new(None) };
-}
+use grasp_ir::{Ir, Numbered, Want};
+use parse::Kind;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct GoModule {
@@ -60,49 +57,31 @@ pub fn package_name(path: &str, mods: &[GoModule]) -> String {
     }
 }
 
-fn tree(source: &[u8]) -> Result<tree_sitter::Tree, String> {
-    PARSER.with_borrow_mut(|slot| {
-        if slot.is_none() {
-            let mut p = Parser::new();
-            p.set_language(&tree_sitter_go::LANGUAGE.into())
-                .map_err(|e| e.to_string())?;
-            *slot = Some(p);
-        }
-        slot.as_mut()
-            .and_then(|p| p.parse(source, None))
-            .ok_or_else(|| "the parser gave up".to_string())
-    })
-}
-
 pub fn parse(path: &str, module: &str, source: &[u8]) -> Ir {
     parse_with(path, module, source, Want::ALL)
 }
 
 pub fn parse_with(path: &str, module: &str, source: &[u8], want: Want) -> Ir {
-    let fail = |e: String| Ir {
-        path: path.into(),
-        module: module.into(),
-        error: Some(e),
-        lang: "go",
-        ..Default::default()
-    };
+    read(path, module, source, want).text()
+}
+
+/// The same with its names in a table.
+pub fn read(path: &str, module: &str, source: &[u8], want: Want) -> Numbered {
+    let fail = |e: String| Numbered::empty(path, module, "go", Some(e));
     let Ok(text) = std::str::from_utf8(source) else {
         return fail("SyntaxError: the file is not UTF-8".into());
     };
-    let t = match tree(source) {
+    let tree = match parse::parse(text) {
         Ok(t) => t,
-        Err(e) => return fail(e),
+        Err(line) => return fail(format!("SyntaxError: line {line}")),
     };
-    if t.root_node().has_error() {
-        return fail(format!(
-            "SyntaxError: line {}",
-            grasp_syntax::first_error(t.root_node())
-        ));
+    let file = Numbered::empty(path, module, "go", None);
+    let mut file = grasp_syntax::deep(|| walk::Walk::run(file, text, tree.root(), want));
+    if want.has(Want::NAMES) {
+        grasp_syntax::mention::note(&mut file, text, tree.comments(0, u32::MAX));
     }
-    let mut ir = grasp_syntax::deep(|| walk::Walk::run(path, module, text, t.root_node(), want));
-    let newlines = source.iter().filter(|&&c| c == b'\n').count();
-    ir.lines = (newlines + usize::from(!source.is_empty() && !source.ends_with(b"\n"))) as u32;
-    ir
+    file.ir.lines = tree.line_count();
+    file
 }
 
 pub fn parse_many(files: &[(String, String, Vec<u8>)]) -> Vec<Ir> {
@@ -113,21 +92,17 @@ pub fn parse_many_with(files: &[(String, String, Vec<u8>)], want: Want) -> Vec<I
     grasp_syntax::par_map(files, |(p, m, s)| parse_with(p, m, s, want))
 }
 
+/// The lines of the function, method or type that starts on `line`: (first, last).
 pub fn definition(source: &[u8], line: usize) -> Option<(usize, usize)> {
-    let t = tree(source).ok()?;
-    let mut c = t.root_node().walk();
-    let mut todo = vec![t.root_node()];
+    let tree = parse::parse(std::str::from_utf8(source).ok()?).ok()?;
+    let mut todo = vec![tree.root()];
     while let Some(n) = todo.pop() {
-        let item = matches!(
-            n.kind(),
-            "function_declaration" | "method_declaration" | "type_declaration"
-        );
-        if item && n.start_position().row + 1 == line {
-            return Some((line, n.end_position().row + 1));
+        let (first, last) = (n.line() as usize, n.end_line() as usize);
+        if first == line && matches!(n.kind(), Kind::Function | Kind::Method | Kind::TypeSpec) {
+            return Some((line, last));
         }
-        if n.start_position().row < line && n.end_position().row + 1 >= line {
-            let kids: Vec<Node> = n.children(&mut c).collect();
-            todo.extend(kids.into_iter().rev());
+        if n.kind() == Kind::SourceFile || first <= line && last >= line {
+            todo.extend(n.children());
         }
     }
     None

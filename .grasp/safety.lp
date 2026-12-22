@@ -37,7 +37,7 @@ fix("no-swallowed-err-arm", "Return or log the error, or replace the match with 
 applies("no-swallowed-err-arm", "crates/*.rs").
 
 scope("no-swallowed-err-arm", M) :- rs_lib(M).
-violation("no-swallowed-err-arm", F, At) :- catches(F,_,At,swallows), def(F,_,M,_), rs_lib(M).
+violation("no-swallowed-err-arm", F, At) :- catches(F,_,At,(swallows;explained)), def(F,_,M,_), rs_lib(M).
 
 rule("no-blocking-sleep-in-lib", error).
 title("no-blocking-sleep-in-lib", "Library code does not call std::thread::sleep outside grasp_core.serve").

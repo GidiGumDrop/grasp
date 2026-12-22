@@ -1,15 +1,17 @@
-//! Tree-sitter Go AST -> grasp IR.
+//! Go tree -> grasp IR.
 
+use crate::parse::{Kind, Node};
 use grasp_ir::{
-    ArgKey, Binding, Body, Call, Catch, Def, Expr, Flow, Func, Import, Ir, Param, Raise, ScopeKind,
-    Test, Want, canonical_path, is_generated,
+    ArgKey, Binding, Body, Call, Catch, Def, Flow, Func, Import, Ir, Names, Numbered, Param, Raise,
+    ScopeKind, Sym, Test, Want, canonical_path, is_generated,
 };
-use grasp_syntax::{first_non_comment, for_each_child, hex8, quote};
+use grasp_syntax::tree::{Field, Sites};
+use grasp_syntax::{hex8, quote};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
-use tree_sitter::Node;
 
 mod calls;
+
+type Expr = grasp_ir::Expr<Sym>;
 
 fn unquote(s: &str) -> &str {
     s.strip_prefix('"')
@@ -39,95 +41,101 @@ fn parse_int(raw: &str) -> Option<i128> {
     }
 }
 
-fn recv_type_name(mut n: Node, src: &str) -> Option<String> {
+fn recv_type_name(mut n: Node<'_>) -> Option<&str> {
     loop {
         match n.kind() {
-            "pointer_type" => {
-                n = first_non_comment(n)?;
+            Kind::Pointer => {
+                n = n.first()?;
             }
-            "generic_type" => {
-                n = n.child_by_field_name("type")?;
+            Kind::GenericType => {
+                n = n.get(Field::Type)?;
             }
-            "type_identifier" | "qualified_type" => return Some(src[n.byte_range()].to_string()),
-            _ => return first_non_comment(n).and_then(|k| recv_type_name(k, src)),
+            Kind::TypeIdentifier | Kind::QualifiedType => return Some(n.text()),
+            _ => return n.first().and_then(recv_type_name),
         }
     }
 }
 
-pub(crate) struct Walk<'a> {
-    src: &'a str,
+pub(crate) struct Walk {
     want: Want,
-    ir: Ir,
-    module: String,
-    scope: String,
-    owner: String,
-    sites: HashMap<(usize, usize), u32>,
+    ir: Ir<Sym>,
+    names: Names,
+    module: Sym,
+    /// The scope of the file, which has its imports: a package has several files.
+    file: Sym,
+    scope: Sym,
+    owner: Sym,
+    sites: Sites,
     asserts: (u32, u32),
     skipped: bool,
 }
 
-impl<'a> Walk<'a> {
-    pub fn run(path: &str, module: &str, src: &'a str, root: Node, want: Want) -> Ir {
+impl Walk {
+    /// Reads the tree into the empty `file`.
+    pub fn run(file: Numbered, src: &str, root: Node, want: Want) -> Numbered {
+        let Numbered { ir, mut names } = file;
+        let module = ir.module;
+        let file = names.join(module, ':', &ir.path);
         let mut w = Walk {
-            src,
             want,
-            ir: Ir {
-                path: path.into(),
-                module: module.into(),
-                lang: "go",
-                generated: want.has(Want::GENERATED) && is_generated(src.as_bytes()),
-                ..Default::default()
-            },
-            module: module.into(),
-            scope: module.into(),
-            owner: module.into(),
-            sites: HashMap::new(),
+            ir,
+            names,
+            module,
+            file,
+            scope: file,
+            owner: module,
+            sites: Sites::default(),
             asserts: (0, 0),
             skipped: false,
         };
-        grasp_syntax::new_scope(&mut w.ir, module, ScopeKind::Module, None);
+        w.ir.generated = want.has(Want::GENERATED) && is_generated(src.as_bytes());
+        w.ir.new_scope(module, ScopeKind::Module, None);
+        w.ir.new_scope(file, ScopeKind::Function, Some(module));
         w.visit(root);
-        w.ir
-    }
-
-    fn text(&self, n: Node) -> &str {
-        &self.src[n.byte_range()]
-    }
-
-    fn line(&self, n: Node) -> u32 {
-        (n.start_position().row + 1) as u32
+        let (ir, names) = (w.ir, w.names);
+        Numbered { ir, names }
     }
 
     fn at(&self, line: u32, site: u32) -> String {
         format!("at({},{line},{site})", quote(&self.ir.path))
     }
 
-    fn def(&mut self, n: Node, sym: &str, short: &str, kind: &'static str, scope: &str) {
-        self.ir.defs.push(Def {
-            sym: sym.into(),
-            kind,
-            line: self.line(n),
-            scope: scope.into(),
-        });
-        self.ir.visibility.push((sym.into(), go_vis(short)));
+    fn local(&self, name: &str) -> String {
+        format!("local({},{})", quote(&self.names[self.owner]), quote(name))
     }
 
-    fn expr(&self, n: Node) -> Expr {
+    /// Record that `n` defines `name` in a scope, and give its symbol.
+    fn def(&mut self, n: Node, name: &str, kind: &'static str, scope: Sym) -> Sym {
+        let sym = self.names.join(scope, '.', name);
+        self.ir.defs.push(Def {
+            sym,
+            kind,
+            line: n.line(),
+            scope,
+        });
+        self.ir.visibility.push((sym, go_vis(name)));
+        sym
+    }
+
+    /// The same for what the scope's other code can name.
+    fn declare(&mut self, n: Node, name: &str, kind: &'static str, scope: Sym) -> Sym {
+        let sym = self.def(n, name, kind, scope);
+        let name = self.names.get(name);
+        self.ir.bind(scope, name, Binding::Def(sym));
+        sym
+    }
+
+    fn expr(&mut self, n: Node) -> Expr {
         match n.kind() {
-            "identifier" | "type_identifier" | "field_identifier" => {
-                Expr::Name(self.text(n).into())
+            Kind::Identifier | Kind::TypeIdentifier | Kind::FieldIdentifier => {
+                Expr::Name(self.names.get(n.text()))
             }
-            "selector_expression" => match (
-                n.child_by_field_name("operand"),
-                n.child_by_field_name("field"),
-            ) {
-                (Some(o), Some(f)) => Expr::Attr(Box::new(self.expr(o)), self.text(f).into()),
+            Kind::Selector => match (n.get(Field::Value), n.get(Field::Field)) {
+                (Some(o), Some(f)) => Expr::Attr(Box::new(self.expr(o)), self.names.get(f.text())),
                 _ => Expr::Unknown,
             },
-            "interpreted_string_literal" | "raw_string_literal" => {
-                Expr::Str(grasp_ir::PyStr::from_utf8(unquote(self.text(n))))
-            }
-            "int_literal" => parse_int(self.text(n)).map_or(Expr::Unknown, Expr::Int),
+            Kind::Str => Expr::Str(grasp_ir::PyStr::from_utf8(unquote(n.text()))),
+            Kind::Int => parse_int(n.text()).map_or(Expr::Unknown, Expr::Int),
             _ => Expr::Unknown,
         }
     }
@@ -137,46 +145,42 @@ impl<'a> Walk<'a> {
     }
 
     fn children(&mut self, n: Node) {
-        for_each_child(n, |k| self.visit(k));
+        for k in n.children() {
+            self.visit(k);
+        }
     }
 
     fn node(&mut self, n: Node) {
         match n.kind() {
-            "import_spec" => self.import_spec(n),
-            "type_spec" | "type_alias" => self.type_spec(n),
-            "function_declaration" => self.func_decl(n, None),
-            "method_declaration" => self.method_decl(n),
-            "const_spec" => self.val_spec(n, "constant"),
-            "var_spec" => self.val_spec(n, "variable"),
-            "if_statement" => self.if_stmt(n),
-            "return_statement" => self.ret_stmt(n),
-            "expression_statement" => self.expr_stmt(n),
-            "call_expression" => self.call(n),
-            "short_var_declaration" | "assignment_statement" => self.assign(n),
+            Kind::Import => self.import_spec(n),
+            Kind::TypeSpec => self.type_spec(n),
+            Kind::Function => self.func_decl(n, None),
+            Kind::Method => self.method_decl(n),
+            Kind::ConstSpec => self.val_spec(n, "constant"),
+            Kind::VarSpec => self.val_spec(n, "variable"),
+            Kind::If => self.if_stmt(n),
+            Kind::Return => self.ret_stmt(n),
+            Kind::ExpressionStatement => self.expr_stmt(n),
+            Kind::Call => self.call(n),
+            Kind::Assign => self.assign(n),
             _ => self.children(n),
         }
     }
 
     fn import_spec(&mut self, n: Node) {
-        let Some(p) = n.child_by_field_name("path") else {
+        let Some(p) = n.get(Field::Path) else {
             return;
         };
-        let target = unquote(self.text(p)).to_string();
-        let local = n
-            .child_by_field_name("name")
-            .map(|x| self.text(x).to_string())
-            .unwrap_or_else(|| target.rsplit('/').next().unwrap_or(&target).to_string());
-        self.ir.mentioned.insert(local.clone());
-        self.ir.names.insert(local.clone());
-        grasp_syntax::bind(
-            &mut self.ir,
-            &self.module,
-            &local,
-            Binding::Import(target.clone()),
-        );
+        let path = unquote(p.text());
+        let last = path.rsplit('/').next().unwrap_or(path);
+        let local = n.get(Field::Name).map_or(last, Node::text);
+        let (target, local) = (self.names.get(path), self.names.get(local));
+        self.ir.mentioned.insert(local);
+        self.ir.names.insert(local);
+        self.ir.bind(self.file, local, Binding::Import(target));
         self.ir.imports.push(Import {
-            target: target.clone(),
-            line: self.line(n),
+            target,
+            line: n.line(),
             nested: false,
             local,
             source: target,
@@ -185,179 +189,130 @@ impl<'a> Walk<'a> {
     }
 
     fn type_spec(&mut self, n: Node) {
-        let Some(nm) = n
-            .child_by_field_name("name")
-            .map(|x| self.text(x).to_string())
-        else {
+        let Some(name) = n.get(Field::Name).map(Node::text) else {
             return;
         };
-        let sym = format!("{}.{nm}", self.module);
-        let ty = n.child_by_field_name("type");
+        let ty = n.get(Field::Type);
         let kind = match ty.map(|t| t.kind()) {
-            Some("struct_type") => "struct",
-            Some("interface_type") => "interface",
+            Some(Kind::Struct) => "struct",
+            Some(Kind::Interface) => "interface",
             _ => "type",
         };
-        self.def(n, &sym, &nm, kind, &self.module.clone());
-        grasp_syntax::bind(&mut self.ir, &self.module, &nm, Binding::Def(sym.clone()));
+        let sym = self.declare(n, name, kind, self.module);
         if kind == "struct"
             && let Some(st) = ty
         {
-            self.struct_fields(st, &sym);
+            self.struct_fields(st, sym);
         }
     }
 
-    fn struct_fields(&mut self, st: Node, sym: &str) {
-        grasp_syntax::new_scope(&mut self.ir, sym, ScopeKind::Class, Some(&self.module));
-        let mut c = st.walk();
-        for list in st.named_children(&mut c) {
-            if list.kind() != "field_declaration_list" {
+    fn struct_fields(&mut self, st: Node, sym: Sym) {
+        self.ir.new_scope(sym, ScopeKind::Class, Some(self.file));
+        for x in st.children() {
+            let Some(ty) = x.get(Field::Type) else {
                 continue;
-            }
-            let mut lc = list.walk();
-            for x in list.named_children(&mut lc) {
-                if x.kind() != "field_declaration" {
-                    continue;
-                }
-                let Some(ft) = x.child_by_field_name("type") else {
-                    continue;
-                };
-                let ft_expr = Expr::Name(self.text(ft).trim().to_string());
-                let mut fc = x.walk();
-                for fnm in x.children_by_field_name("name", &mut fc) {
-                    let fname = self.text(fnm).to_string();
-                    self.def(x, &format!("{sym}.{fname}"), &fname, "field", sym);
-                    self.ir.field_types.push((
-                        sym.to_string(),
-                        fname,
-                        ft_expr.clone(),
-                        self.module.clone(),
-                    ));
-                }
+            };
+            let ty = self.names.get(ty.text());
+            for name in x.children().filter(|c| c.is(Field::Name)) {
+                self.def(x, name.text(), "field", sym);
+                let field = (sym, self.names.get(name.text()), Expr::Name(ty), self.file);
+                self.ir.field_types.push(field);
             }
         }
     }
 
     fn val_spec(&mut self, n: Node, kind: &'static str) {
-        if self.scope == self.module {
-            let mut c = n.walk();
-            let names: Vec<String> = n
-                .children_by_field_name("name", &mut c)
-                .map(|nm| self.text(nm).to_string())
-                .collect();
-            for name in names {
-                let sym = format!("{}.{name}", self.module);
-                self.def(n, &sym, &name, kind, &self.module.clone());
-                grasp_syntax::bind(&mut self.ir, &self.module, &name, Binding::Def(sym));
+        if self.scope == self.file {
+            for name in n.children().filter(|c| c.is(Field::Name)) {
+                self.declare(n, name.text(), kind, self.module);
             }
         }
-        if let Some(val) = n.child_by_field_name("value") {
+        if let Some(val) = n.get(Field::Value) {
             self.visit(val);
         }
     }
 
     fn method_decl(&mut self, n: Node) {
         let recv = n
-            .child_by_field_name("receiver")
-            .and_then(first_non_comment)
-            .and_then(|p| p.child_by_field_name("type"))
-            .and_then(|t| recv_type_name(t, self.src));
-        self.func_decl(n, recv.as_deref());
+            .get(Field::Left)
+            .and_then(Node::first)
+            .and_then(|p| p.get(Field::Type))
+            .and_then(recv_type_name);
+        self.func_decl(n, recv);
     }
 
-    fn params(&mut self, n: Node, sym: &str) -> Vec<Param> {
+    fn params(&mut self, n: Node, sym: Sym) -> Vec<Param<Sym>> {
         let mut params = vec![];
-        if let Some(ps) = n.child_by_field_name("parameters") {
-            let mut c = ps.walk();
-            let mut idx = 0usize;
-            for p in ps.named_children(&mut c) {
-                if p.kind() == "comment" {
-                    continue;
-                }
-                let ann = p
-                    .child_by_field_name("type")
-                    .map(|t| Expr::Name(self.text(t).to_string()));
-                let mut nc = p.walk();
-                let pnames: Vec<String> = p
-                    .children_by_field_name("name", &mut nc)
-                    .map(|x| self.text(x).to_string())
-                    .collect();
-                for pname in pnames {
-                    params.push(Param {
-                        name: pname.clone(),
-                        ann: ann.clone(),
-                        role: None,
-                        has_default: false,
+        for p in n
+            .get(Field::Parameters)
+            .into_iter()
+            .flat_map(Node::children)
+        {
+            let ann = p.get(Field::Type).map(|t| self.names.get(t.text()));
+            for x in p.children().filter(|c| c.is(Field::Name)) {
+                if self.want.has(Want::FLOW) {
+                    let (of, i) = (quote(&self.names[sym]), params.len());
+                    self.ir.flows.push(Flow {
+                        from: format!("param({of},{i})"),
+                        to: format!("local({of},{})", quote(x.text())),
+                        kind: "copy",
                     });
-                    if self.want.has(Want::FLOW) {
-                        self.ir.flows.push(Flow {
-                            from: format!("param({},{idx})", quote(sym)),
-                            to: format!("local({},{})", quote(sym), quote(&pname)),
-                            kind: "copy",
-                        });
-                    }
-                    idx += 1;
                 }
+                params.push(Param {
+                    name: self.names.get(x.text()),
+                    ann: ann.map(Expr::Name),
+                    role: None,
+                    has_default: false,
+                });
             }
         }
         params
     }
 
     fn func_decl(&mut self, n: Node, recv: Option<&str>) {
-        let Some(nm) = n
-            .child_by_field_name("name")
-            .map(|x| self.text(x).to_string())
-        else {
+        let Some(name) = n.get(Field::Name).map(Node::text) else {
             return;
         };
-        let (parent, kind) = match recv {
-            Some(r) => (format!("{}.{r}", self.module), "method"),
-            None => (self.module.clone(), "function"),
+        let cls = recv.map(|r| self.names.join(self.module, '.', r));
+        if let Some(cls) = cls {
+            // The type may be in another file of the package.
+            self.ir.new_scope(cls, ScopeKind::Class, Some(self.file));
+        }
+        let kind = if cls.is_some() { "method" } else { "function" };
+        let sym = self.declare(n, name, kind, cls.unwrap_or(self.module));
+        self.ir.new_scope(sym, ScopeKind::Function, Some(self.file));
+        let params = self.params(n, sym);
+        let ret = n.get(Field::Result);
+        let func = Func {
+            params,
+            scope: self.file,
+            cls,
+            ret: ret.map(|t| Expr::Name(self.names.get(t.text()))),
+            prop: false,
         };
-        let sym = format!("{parent}.{nm}");
-        self.def(n, &sym, &nm, kind, &parent);
-        grasp_syntax::bind(&mut self.ir, &parent, &nm, Binding::Def(sym.clone()));
-        grasp_syntax::new_scope(&mut self.ir, &sym, ScopeKind::Function, Some(&self.module));
-        let params = self.params(n, &sym);
-        let ret = n
-            .child_by_field_name("result")
-            .map(|t| Expr::Name(self.text(t).to_string()));
-        self.ir.funcs.insert(
-            sym.clone(),
-            Func {
-                params,
-                scope: self.module.clone(),
-                cls: recv.map(|r| format!("{}.{r}", self.module)),
-                ret,
-                prop: false,
-            },
-        );
-        self.func_body(n, &sym, &nm, recv.is_none());
+        self.ir.funcs.insert(sym, func);
+        self.func_body(n, sym, name, recv.is_none());
     }
 
-    fn func_body(&mut self, n: Node, sym: &str, nm: &str, no_recv: bool) {
+    fn func_body(&mut self, n: Node, sym: Sym, nm: &str, no_recv: bool) {
         let is_test = no_recv
             && self.ir.path.ends_with("_test.go")
             && nm.strip_prefix("Test").is_some_and(|rest| {
                 rest.is_empty() || rest.chars().next().is_some_and(|c| !c.is_lowercase())
             });
         let prev = (
-            std::mem::replace(&mut self.scope, sym.to_string()),
-            std::mem::replace(&mut self.owner, sym.to_string()),
+            std::mem::replace(&mut self.scope, sym),
+            std::mem::replace(&mut self.owner, sym),
             std::mem::take(&mut self.asserts),
             std::mem::take(&mut self.skipped),
         );
-        if let Some(body) = n.child_by_field_name("body") {
-            let text = &self.src[body.byte_range()];
+        if let Some(body) = n.get(Field::Body) {
+            let text = body.text();
             if self.want.has(Want::BODIES) {
                 let digest = Sha256::digest(text.as_bytes());
                 let hash = hex8(&digest);
                 let size = text.lines().count() as u32;
-                self.ir.bodies.push(Body {
-                    sym: sym.to_string(),
-                    hash,
-                    size,
-                });
+                self.ir.bodies.push(Body { sym, hash, size });
             }
             let body_want = Want::CALLS
                 | Want::ARGS
@@ -379,14 +334,14 @@ impl<'a> Walk<'a> {
         (self.scope, self.owner, self.asserts, self.skipped) = prev;
         if is_test && self.want.has(Want::TESTS) {
             self.ir.tests.push(Test {
-                sym: sym.to_string(),
+                sym,
                 collected: true,
                 strong: asserts.0,
                 weak: asserts.1,
             });
         }
         if is_test && skipped && self.want.has(Want::SKIPPED) {
-            self.ir.skipped.push((sym.to_string(), "skip"));
+            self.ir.skipped.push((sym, "skip"));
         }
     }
 }

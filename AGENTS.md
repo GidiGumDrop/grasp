@@ -18,9 +18,16 @@ shows the case, and say so when you finish.
 ## Layout
 
 ```
-crates/      Rust workspace: ir (the IR), syntax (shared tree-sitter helpers), python, rust,
-             typescript and go (tree-sitter extractors), link (linker and facts, one linker per
-             language), engine (rule engine), core (the grasp binary, server, init, lock, scip)
+crates/      Rust workspace: bytes (compact encoding), ir (the IR), syntax (what the
+             parsers share), python, rust, typescript and go (source to IR), link (linker and
+             facts, one linker per language), engine (rule engine, and splitting rules into a part
+             per file and the rest), core (the grasp binary, server, init, lock, scip)
+crates/core/src/pipeline/
+             one check: parse, link, run the per-file part of the rules, save for the next check
+crates/core/src/learn/
+             what `grasp init` learns: questions to the code (ask.lp) and the rules it writes
+crates/core/packs/
+             the packs `grasp init` installs, each with good/bad examples in fixtures/<rule>/
 crates/core/tests/
              integration test suite; self_check.rs plants a violation of every .grasp rule
 .grasp/      rules for this repository, with good/bad examples in .grasp/fixtures/<rule>/
@@ -46,6 +53,9 @@ Building needs a Rust toolchain (edition 2024). After changing `crates/`, rebuil
   `grasp test` must pass.
 - **A rule needs something grasp cannot see**: add the fact to grasp itself (`crates/link/src/emit.rs`,
   `FACTS.md`, a test), never a workaround in the rule. That is how grasp learns from being used on itself.
+- **Changing a pack** in `crates/core/packs/`: examples as above, then run `grasp init --rules DIR` on
+  real repositories and read what it finds. A default rule that is often wrong costs more than it
+  is worth.
 - **Heavy runs** (e.g., checking Polar) take 1.5 to 3 GB. Run them under a memory
   cap, one at a time: `systemd-run --user --scope -p MemoryMax=3500M -p MemorySwapMax=0 <command>`.
 - **Integration tests** live under `crates/core/tests/` and cover extractors, linking, the rule

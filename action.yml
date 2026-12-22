@@ -33,6 +33,10 @@ inputs:
     description: Optional external JSONL facts file (e.g. from grasp scip or grasp osv)
     required: false
     default: ""
+  cache:
+    description: Reuse what earlier runs worked out ("true"). Code that runs in the same workflow could then change what a check finds.
+    required: false
+    default: "false"
   root:
     description: Repository root to scan
     required: false
@@ -67,12 +71,25 @@ runs:
           | tar -xz -C "${RUNNER_TEMP}/grasp-bin" --strip-components=1 "grasp-${TAG}-${T}/grasp"
         echo "${RUNNER_TEMP}/grasp-bin" >> "$GITHUB_PATH"
 
+    - name: Restore grasp cache
+      if: inputs.cache == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/grasp-cache
+        key: grasp-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: grasp-${{ runner.os }}-${{ runner.arch }}-
+
     - name: Run grasp check
       id: run
       shell: bash
       run: |
         set +e
         ARGS=(check --no-server --rules "${{ inputs.rules }}" --profile "${{ inputs.profile }}")
+        if [ "${{ inputs.cache }}" = "true" ]; then
+          export GRASP_CACHE_DIR="${RUNNER_TEMP}/grasp-cache"
+        else
+          ARGS+=(--no-cache)
+        fi
         if [ -n "${{ inputs.base }}" ]; then
           ARGS+=(--base "${{ inputs.base }}")
         fi

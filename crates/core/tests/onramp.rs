@@ -1,0 +1,413 @@
+//! From a codebase without rules to one that keeps them: init, history, connect, the hooks, and
+//! what there is to look at on the way.
+
+mod common;
+
+use common::{TmpDir, grasp_bin, run_git, run_grasp};
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+const CLIENT: &str = "\
+import subprocess
+
+import redis
+
+
+def get(key: str) -> bytes:
+    return redis.Redis().get(key)
+
+
+def run(name: str) -> None:
+    subprocess.run([name], check=True)
+";
+
+/// A module that goes through the client, as all of them do.
+fn feature(name: &str) -> String {
+    format!(
+        "from app.redis_store import get, run\n\n\ndef {name}() -> bytes:\n    run(\"{name}\")\n    \
+         return get(\"/{name}\")\n"
+    )
+}
+
+/// Enough of them for what none does to mean something.
+fn features() -> Vec<String> {
+    let things = [
+        "ads", "bills", "carts", "deals", "events", "files", "goods", "hosts",
+    ];
+    let verbs = ["drop", "list", "make", "sync"];
+    let all = things
+        .iter()
+        .flat_map(|t| verbs.map(|v| format!("{v}_{t}")));
+    all.collect()
+}
+
+/// A repository with a few conventions, and one commit that broke a rule.
+fn project(name: &str) -> TmpDir {
+    let t = TmpDir::new(name);
+    t.write("pyproject.toml", "[project]\nname = \"app\"\n[tool.ruff]\n");
+    t.write("AGENTS.md", "# Guide\n\nUse the client.\n");
+    t.write("app/__init__.py", "");
+    t.write("app/redis_store.py", CLIENT);
+    let features = features();
+    for name in &features {
+        t.write(&format!("app/{name}.py"), &feature(name));
+    }
+    let calls: String = features
+        .iter()
+        .map(|n| format!("def test_{n}():\n    assert {n}() == b\"\"\n\n\n"))
+        .collect();
+    let imports: String = features
+        .iter()
+        .map(|n| format!("from app.{n} import {n}\n"))
+        .collect();
+    t.write("tests/test_app.py", &format!("{imports}\n\n{calls}"));
+    t.write("vendor/lib.py", "def f(x):\n    return eval(x)\n");
+    run_git(t.path(), &["init", "-q", "-b", "main"]);
+    commit(&t, "Start");
+    t.write(
+        "app/list_ads.py",
+        &feature("list_ads")
+            .replace("    run(", "    try:\n        run(")
+            .replace(
+                "    return",
+                "    except Exception:\n        pass\n    return",
+            ),
+    );
+    commit(&t, "Hide what goes wrong");
+    t.write("README.md", "An app.\n");
+    commit(&t, "Say what it is");
+    t
+}
+
+fn commit(t: &TmpDir, title: &str) {
+    run_git(t.path(), &["add", "-A"]);
+    run_git(t.path(), &["commit", "-q", "-m", title]);
+}
+
+fn text(out: &Output) -> String {
+    let err = String::from_utf8_lossy(&out.stderr);
+    format!("{}{err}", String::from_utf8_lossy(&out.stdout))
+}
+
+/// Run in `dir`, with `input`, and expect this exit code.
+fn run_in(dir: &Path, args: &[&str], input: &str, code: i32) -> String {
+    let mut run = Command::new(grasp_bin())
+        .env("GRASP_CACHE_DIR", env!("CARGO_TARGET_TMPDIR"))
+        .env("GRASP_NO_SERVER", "1")
+        .current_dir(dir)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    run.stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = run.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(code), "{args:?}\n{}", text(&out));
+    text(&out)
+}
+
+#[test]
+fn init_learns_accepts_and_shows_what_it_would_have_flagged() {
+    let t = project("init");
+    let said = run_in(t.path(), &["init"], "", 0);
+    assert!(said.is_ascii() && !said.contains('\x1b'), "{said}");
+    assert!(
+        said.lines().next().unwrap().ends_with("35 files of Python"),
+        "{said}"
+    );
+    for part in [
+        "Left out, not written here: vendor/*",
+        "redis only in app.redis_store",
+        "only in app.redis_store",
+        "error    no-swallowed-errors   1  app/list_ads.py:7",
+        "Hide what goes wrong",
+        "accepted in baseline.lp",
+        "Keep ruff",
+        "Then turn every rule in AGENTS.md",
+    ] {
+        assert!(said.contains(part), "no `{part}` in\n{said}");
+    }
+    assert!(!said.contains("Say what it is"), "{said}");
+
+    run_in(t.path(), &["check", "--base", "HEAD"], "", 0);
+    run_in(t.path(), &["test"], "", 0);
+    let again = run_in(t.path(), &["init"], "", 2);
+    assert!(again.contains(".grasp is there already"), "{again}");
+
+    // Going around the client is new, and so is starting a program elsewhere.
+    t.write(
+        "app/list_deals.py",
+        "import subprocess\n\nimport redis\n\n\ndef list_deals() -> bytes:\n    \
+         subprocess.run([\"deals\"], check=True)\n    return redis.Redis().get(\"deals\")\n",
+    );
+    let found = run_in(t.path(), &["check"], "", 1);
+    assert!(
+        found.contains("error[gateways]") && found.contains("error[processes]"),
+        "{found}"
+    );
+}
+
+#[test]
+fn packs_are_added_to_rules_that_are_there() {
+    let t = project("packs");
+    let packs = run_in(t.path(), &["init", "--list-packs"], "", 0);
+    assert!(packs.contains("security") && packs.contains("fastapi"));
+    run_in(t.path(), &["init", "--no-baseline"], "", 0);
+    assert!(!t.path().join(".grasp/baseline.lp").exists());
+    assert!(!t.path().join(".grasp/size.lp").exists());
+    let said = run_in(t.path(), &["init", "--pack", "size"], "", 0);
+    assert!(said.starts_with("Added size:"), "{said}");
+    run_in(t.path(), &["test"], "", 0);
+    let said = run_in(t.path(), &["init", "--pack", "nope"], "", 2);
+    assert!(said.contains("there is no pack `nope`"));
+}
+
+#[test]
+fn init_needs_code_but_no_history() {
+    let t = TmpDir::new("bare");
+    let said = run_in(t.path(), &["init"], "", 2);
+    assert!(said.contains("there is no Python, TypeScript, JavaScript, Rust or Go here"));
+    t.write("a.py", "print(1)\n");
+    let said = run_in(t.path(), &["init"], "", 0);
+    assert!(said.contains("No history here to look at"), "{said}");
+}
+
+#[test]
+fn history_tells_which_commits_broke_a_rule() {
+    let t = project("history");
+    run_in(t.path(), &["init"], "", 0);
+    let said = run_in(t.path(), &["history"], "", 0);
+    assert!(said.contains("1 of the last 2 commits"), "{said}");
+    assert!(
+        said.contains("no-swallowed-errors app/list_ads.py:7  except Exception:"),
+        "{said}"
+    );
+    let said = run_in(t.path(), &["history", "--commits", "1"], "", 0);
+    assert!(said.contains("Nothing"), "{said}");
+}
+
+#[test]
+fn a_deleted_test_is_quoted_from_the_revision_that_had_it() {
+    let t = project("deleted");
+    run_in(t.path(), &["init"], "", 0);
+    commit(&t, "Add rules");
+    t.write("tests/test_app.py", "# Nothing\n# to\n# see\n");
+    let said = run_in(t.path(), &["check", "--base", "HEAD"], "", 1);
+    assert!(said.contains("error[no-deleted-tests]") && !said.contains("matches nothing"));
+    assert!(said.contains("def test_list_ads():"), "{said}");
+}
+
+#[test]
+fn alone_grasp_says_where_things_stand() {
+    let t = project("status");
+    let said = run_in(t.path(), &[], "", 0);
+    assert!(
+        said.contains("grasp init") && !said.contains("grasp check  "),
+        "{said}"
+    );
+    run_in(t.path(), &["init"], "", 0);
+    let said = run_in(t.path(), &[], "", 0);
+    assert!(
+        said.contains(" rules in .grasp, 1 accepted finding\n"),
+        "{said}"
+    );
+    assert!(said.contains("Nothing runs them by itself yet"), "{said}");
+}
+
+#[test]
+fn rules_can_be_looked_at() {
+    let t = project("look");
+    run_in(t.path(), &["init"], "", 0);
+    let list = run_in(t.path(), &["rules"], "", 0);
+    assert!(list.contains("(1 finding accepted)"), "{list}");
+    let deleted = list
+        .lines()
+        .find(|l| l.contains("no-deleted-tests"))
+        .unwrap();
+    assert!(deleted.ends_with("(needs --base)"), "{deleted}");
+    let learned = list.lines().find(|l| l.contains(" gateways ")).unwrap();
+    assert!(!learned.contains("--base"), "{learned}");
+
+    let one = run_in(t.path(), &["explain", "no-swallowed-errors"], "", 0);
+    for part in [
+        "error[no-swallowed-errors]",
+        ".grasp/errors.lp:",
+        "Why  ",
+        "violation(\"no-swallowed-errors\"",
+        "Examples .grasp/fixtures/no-swallowed-errors",
+        "Finds 1 place (1 accepted)",
+        "app/list_ads.py:7  except Exception:",
+    ] {
+        assert!(one.contains(part), "no `{part}` in\n{one}");
+    }
+    assert!(!one.contains("title("), "{one}");
+    let none = run_in(t.path(), &["explain", "nope"], "", 2);
+    assert!(none.contains("there is no rule `nope`"));
+}
+
+#[test]
+fn a_rule_can_be_turned_off() {
+    let t = project("off");
+    run_in(t.path(), &["init", "--no-baseline"], "", 0);
+    run_in(t.path(), &["check"], "", 1);
+    let settings = t.path().join(".grasp/settings.lp");
+    let old = std::fs::read_to_string(&settings).unwrap();
+    std::fs::write(&settings, format!("{old}\noff(\"no-swallowed-errors\").\n")).unwrap();
+    run_in(t.path(), &["check"], "", 0);
+    let said = run_in(t.path(), &["rules"], "", 0);
+    assert!(
+        said.contains("Turned off: ") && said.contains("no-swallowed-errors"),
+        "{said}"
+    );
+    let said = run_in(t.path(), &["explain", "no-swallowed-errors"], "", 2);
+    assert!(said.contains("is turned off"), "{said}");
+    std::fs::write(&settings, format!("{old}\noff(\"nope\").\n")).unwrap();
+    let said = run_in(t.path(), &["check"], "", 2);
+    assert!(
+        said.contains("off(\"nope\"): there is no such rule"),
+        "{said}"
+    );
+}
+
+#[test]
+fn facts_can_be_looked_at() {
+    let t = project("facts");
+    let all = run_in(t.path(), &["facts"], "", 0);
+    assert!(
+        all.contains("target(At, S)\n    what it calls, resolved"),
+        "{all}"
+    );
+    assert!(all.contains("What a rule file must define") && !all.contains("|---"));
+    let one = run_in(t.path(), &["facts", "target"], "", 0);
+    assert_eq!(one, "target(At, S)\n    what it calls, resolved\n");
+    let seen = run_in(
+        t.path(),
+        &["facts", "target", "--path", "app/list_bills.py"],
+        "",
+        0,
+    );
+    let calls: Vec<&str> = seen.lines().collect();
+    assert_eq!(calls.len(), 2, "{seen}");
+    assert!(
+        calls[0].contains("\"app/list_bills.py\",5,")
+            && calls[0].ends_with("\"app.redis_store.run\").")
+    );
+    assert!(
+        calls[1].contains("\"app/list_bills.py\",6,")
+            && calls[1].ends_with("\"app.redis_store.get\").")
+    );
+    run_in(t.path(), &["facts", "nope"], "", 2);
+    run_in(t.path(), &["facts", "--path", "README.md"], "", 2);
+}
+
+#[test]
+fn connecting_adds_to_what_is_there() {
+    let t = project("connect");
+    let said = run_in(t.path(), &["connect", "git"], "", 2);
+    assert!(said.contains("Create one with grasp init"), "{said}");
+    run_in(t.path(), &["init"], "", 0);
+    let off = run_in(t.path(), &["connect"], "", 0);
+    assert_eq!(
+        off.lines().filter(|l| l.starts_with("off")).count(),
+        4,
+        "{off}"
+    );
+
+    t.write(".claude/settings.json", "{\"model\": \"x\"}");
+    t.write("CLAUDE.md", "@AGENTS.md\n");
+    run_in(t.path(), &["connect", "claude", "git", "github"], "", 0);
+    let read = |p: &str| std::fs::read_to_string(t.path().join(p)).unwrap();
+    let settings = read(".claude/settings.json");
+    assert!(settings.contains("\"model\": \"x\"") && settings.contains("grasp hook stop"));
+    let agents = read("AGENTS.md");
+    assert!(agents.starts_with("# Guide\n\nUse the client.\n\n<!-- grasp -->\n## Code rules"));
+    assert_eq!(read("CLAUDE.md"), "@AGENTS.md\n");
+    assert!(read(".github/workflows/grasp.yml").contains("branches: [main]"));
+    let hook = read(".git/hooks/pre-commit");
+    assert_eq!(hook, "#!/bin/sh\nexec grasp check --base HEAD\n");
+
+    let on = run_in(t.path(), &["connect"], "", 0);
+    assert_eq!(
+        on.lines().filter(|l| l.starts_with("on")).count(),
+        4,
+        "{on}"
+    );
+    run_in(
+        t.path(),
+        &["connect", "claude", "agents", "git", "github"],
+        "",
+        0,
+    );
+    assert_eq!(read(".claude/settings.json"), settings);
+    assert_eq!(read("AGENTS.md"), agents);
+}
+
+#[test]
+fn connecting_leaves_other_hooks_alone() {
+    let t = project("hooks");
+    run_in(t.path(), &["init"], "", 0);
+    t.write(".husky/pre-commit", "npm test\n");
+    let said = run_in(t.path(), &["connect", "git"], "", 0);
+    assert!(
+        said.contains("Add this line to .husky/pre-commit"),
+        "{said}"
+    );
+    t.write(".pre-commit-config.yaml", "repos: []\n");
+    let said = run_in(t.path(), &["connect", "git"], "", 0);
+    assert!(said.contains("entry: grasp check --base HEAD"), "{said}");
+    assert!(!t.path().join(".git/hooks/pre-commit").exists());
+    t.write(".claude/settings.json", "// mine\n{}");
+    let said = run_in(t.path(), &["connect", "claude"], "", 0);
+    assert!(said.contains("Not done"), "{said}");
+}
+
+#[test]
+fn an_agent_hears_of_what_it_broke() {
+    let t = project("agent");
+    let root = t.path().to_str().unwrap();
+    let edited = |file: &str| {
+        format!("{{\"cwd\": \"{root}\", \"tool_input\": {{\"file_path\": \"{root}/{file}\"}}}}")
+    };
+    // Without rules there is nothing to say.
+    assert_eq!(
+        run_in(t.path(), &["hook", "edit"], &edited("app/list_ads.py"), 0),
+        ""
+    );
+    run_in(t.path(), &["init"], "", 0);
+    assert_eq!(
+        run_in(t.path(), &["hook", "edit"], &edited("app/list_ads.py"), 0),
+        ""
+    );
+    let broken = feature("list_bills").replace("    run(\"list_bills\")", "    eval(\"bills\")");
+    t.write("app/list_bills.py", &broken);
+    let said = run_in(t.path(), &["hook", "edit"], &edited("app/list_bills.py"), 2);
+    assert!(
+        said.contains("error[no-eval]") && said.contains("app/list_bills.py:5"),
+        "{said}"
+    );
+    assert_eq!(
+        run_in(t.path(), &["hook", "edit"], &edited("README.md"), 0),
+        ""
+    );
+    run_in(t.path(), &["hook", "stop"], "{}", 2);
+    let said = run_in(
+        t.path(),
+        &["hook", "stop"],
+        "{\"stop_hook_active\": true}",
+        0,
+    );
+    assert!(said.starts_with("{\"systemMessage\":"), "{said}");
+    run_in(t.path(), &["hook"], "{}", 2);
+}
+
+#[test]
+fn the_version_is_known() {
+    let out = run_grasp(&["--version"]);
+    assert_eq!(text(&out), format!("grasp {}\n", env!("CARGO_PKG_VERSION")));
+}

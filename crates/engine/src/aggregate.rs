@@ -7,6 +7,15 @@ use crate::store::{Id, NEW, OLD, Rel, Term, Terms};
 use crate::syntax::AggFun;
 
 impl Aggregate {
+    /// Bring what a value is looked up through up to date.
+    pub fn catch_up(&self, rels: &mut [Rel]) {
+        for (rel, index) in [(self.rel, self.by_group), (self.elems, self.elems_by_group)] {
+            if let Some(i) = index {
+                rels[rel].catch_up(i);
+            }
+        }
+    }
+
     /// The value stored for a group in `view`, or the value of an empty group.
     pub fn value(&self, rels: &[Rel], key: &[Id], view: u8) -> Id {
         let r = &rels[self.rel];
@@ -30,15 +39,15 @@ impl Aggregate {
         // Rows are distinct tuples; the first tuple element sits after the group and the length.
         let first = rows.iter().map(|&x| e.row(x)[self.group + 1]);
         Some(match self.fun {
-            AggFun::Count => terms.intern(Term::Int(rows.len() as i32 as i64)),
+            AggFun::Count => terms.intern_int(rows.len() as i32 as i64),
             AggFun::Sum => {
                 let mut total: i32 = 0;
                 for w in first {
                     if let Term::Int(n) = terms.get(w) {
-                        total = total.wrapping_add(*n as i32);
+                        total = total.wrapping_add(n as i32);
                     }
                 }
-                terms.intern(Term::Int(total.into()))
+                terms.intern_int(total.into())
             }
             AggFun::Min => first.min_by(|&a, &b| terms.cmp(a, b)).expect("not empty"),
             AggFun::Max => first.max_by(|&a, &b| terms.cmp(a, b)).expect("not empty"),
@@ -86,6 +95,7 @@ impl Aggregate {
 impl Engine {
     /// Bring the values of aggregate `a` up to date: every group on first load, else those touched.
     pub(crate) fn refresh(&mut self, a: usize) {
+        self.aggs[a].catch_up(&mut self.rels);
         for key in self.aggs[a].groups(&self.rels, !self.loaded) {
             let agg = &self.aggs[a];
             let old = agg.compute(&self.rels, &mut self.terms, &key, OLD);
@@ -107,5 +117,6 @@ impl Engine {
                 rel.insert(&row);
             }
         }
+        self.aggs[a].catch_up(&mut self.rels);
     }
 }

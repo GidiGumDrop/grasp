@@ -389,3 +389,92 @@ fn schema_arity_import_source_lines_and_aggregates() {
     let loaded = rules::load(&repo_root().join(".grasp")).unwrap();
     assert!(!loaded.used.is_empty());
 }
+
+#[test]
+fn a_report_is_short_and_plain_unless_asked() {
+    let t = TmpDir::new("text");
+    let rule = |id: &str, severity: &str, kind: &str| {
+        format!(
+            "rule(\"{id}\",{severity}). title(\"{id}\",\"about {id}\"). why(\"{id}\",\"reason\"). \
+             fix(\"{id}\",\"do it\"). applies(\"{id}\",\"x\"). scope(\"{id}\",M) :- module(M,_,_). \
+             violation(\"{id}\",F,A) :- def(F,{kind},_,A).\n"
+        )
+    };
+    t.write(
+        "rules/r.lp",
+        &(rule("e", "error", "class") + &rule("w", "warn", "function")),
+    );
+    let functions: String = (0..12).map(|i| format!("def f{i}(): pass\n")).collect();
+    t.write("src/m.py", &format!("{functions}class C: pass\n"));
+    let (rules, src) = (t.path().join("rules"), t.path().join("src"));
+    let run = |extra: &[&str]| {
+        let mut args = vec!["check", "--no-server", "--no-cache", "--rules"];
+        args.push(rules.to_str().unwrap());
+        args.extend(extra);
+        args.push(src.to_str().unwrap());
+        let out = run_grasp(&args);
+        assert_eq!(out.status.code(), Some(1));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let text = run(&[]);
+    assert!(text.is_ascii() && !text.contains('\x1b'), "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "warning[w]: about w");
+    assert_eq!(lines[1], "  m.py:1   def f0(): pass");
+    assert_eq!(lines[10], "  m.py:10  def f9(): pass");
+    assert_eq!(
+        lines[11..15],
+        ["  and 2 more", "  fix: do it", "", "error[e]: about e"]
+    );
+    assert_eq!(
+        lines[15..18],
+        ["  m.py:13  class C: pass", "  fix: do it", ""]
+    );
+    assert_eq!(lines[18], "Failed: 13 new findings (1 error, 12 warnings)");
+    assert!(lines[19].starts_with("2 rules in ") && lines[19].ends_with("-v shows the rest"));
+    assert_eq!(lines.len(), 20);
+
+    let all = run(&["-v"]);
+    assert!(all.contains("m.py:12") && all.contains("why: reason") && !all.contains("more"));
+    let colours = run(&["--color", "always"]);
+    assert!(colours.contains("\x1b[1;31merror\x1b[0m") && colours.contains("\x1b[1;33mwarning"));
+    assert_eq!(run(&["--color", "never"]).lines().count(), 20);
+}
+
+#[test]
+fn a_reader_that_stops_is_not_an_error() {
+    let mut run = std::process::Command::new(common::grasp_bin())
+        .args(["spec", "--no-server", "--no-cache", "--no-examples"])
+        .arg(repo_root())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(run.stdout.take());
+    let out = run.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+}
+
+#[test]
+fn help_and_mistakes() {
+    for args in [&["--help"][..], &["help"], &["check", "-h"]] {
+        let out = run_grasp(args);
+        assert_eq!(out.status.code(), Some(0));
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains("Usage: grasp") && text.is_ascii());
+        assert!(text.lines().all(|l| l.len() <= 95));
+    }
+    for (args, said) in [
+        (&["chek"][..], "no command `chek`. Did you mean check?"),
+        (&["check", "--frob"], "no option `--frob`"),
+        (&["check", "--color", "red"], "always or never, not `red`"),
+        (&["check", "--base"], "--base needs a value"),
+        (&["check", "a", "b"], "what is `b`?"),
+    ] {
+        let out = run_grasp(args);
+        assert_eq!(out.status.code(), Some(2));
+        let text = String::from_utf8(out.stderr).unwrap();
+        assert!(text.contains(said) && text.lines().count() == 2, "{text}");
+    }
+}

@@ -1,16 +1,19 @@
-//! Tree-sitter TypeScript/JavaScript AST -> grasp IR.
+//! TypeScript/JavaScript tree -> grasp IR.
 
 use grasp_ir::{
-    Access, ArgKey, Binding, Body, Call, Catch, Compare, Def, Expr, Flow, Func, Import, Ir, Param,
-    Raise, ScopeKind, Test, Want, canonical_path, is_generated,
+    Access, ArgKey, Binding, Body, Call, Catch, Compare, Def, Flow, Func, Import, Ir, Names,
+    Numbered, Param, Raise, ScopeKind, Sym, Test, Want, canonical_path, is_generated,
 };
-use grasp_syntax::{first_non_comment, for_each_child, hex8, nth_non_comment, quote};
+use grasp_syntax::tree::{Field, Sites};
+use grasp_syntax::{hex8, quote};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
-use tree_sitter::Node;
+
+use crate::parse::{Kind, Node};
 
 mod calls;
 mod imports;
+
+type Expr = grasp_ir::Expr<Sym>;
 
 fn unquote(s: &str) -> &str {
     s.strip_prefix('"')
@@ -49,119 +52,101 @@ fn resolve_module(from_path: &str, spec: &str) -> String {
     crate::module_name(&parts.join("/"))
 }
 
-pub(crate) struct Walk<'a> {
-    src: &'a str,
+pub(crate) struct Walk {
     want: Want,
-    ir: Ir,
-    module: String,
-    scope: String,
-    owner: String,
+    ir: Ir<Sym>,
+    names: Names,
+    module: Sym,
+    scope: Sym,
+    owner: Sym,
     exported: bool,
-    sites: HashMap<(usize, usize), u32>,
+    sites: Sites,
 }
 
-impl<'a> Walk<'a> {
-    pub fn run(path: &str, module: &str, src: &'a str, root: Node, want: Want) -> Ir {
+impl Walk {
+    /// Reads the tree into the empty `file`.
+    pub fn run(file: Numbered, src: &str, root: Node, want: Want) -> Numbered {
+        let Numbered { ir, names } = file;
+        let module = ir.module;
         let mut w = Walk {
-            src,
             want,
-            ir: Ir {
-                path: path.into(),
-                module: module.into(),
-                lang: "typescript",
-                generated: want.has(Want::GENERATED) && is_generated(src.as_bytes()),
-                ..Default::default()
-            },
-            module: module.into(),
-            scope: module.into(),
-            owner: module.into(),
+            ir,
+            names,
+            module,
+            scope: module,
+            owner: module,
             exported: false,
-            sites: HashMap::new(),
+            sites: Sites::default(),
         };
-        w.new_scope(module, ScopeKind::Module, None);
+        w.ir.generated = want.has(Want::GENERATED) && is_generated(src.as_bytes());
+        w.ir.new_scope(module, ScopeKind::Module, None);
         w.visit(root);
-        w.ir
-    }
-
-    fn text(&self, n: Node) -> &str {
-        &self.src[n.byte_range()]
-    }
-
-    fn line(&self, n: Node) -> u32 {
-        (n.start_position().row + 1) as u32
+        let (ir, names) = (w.ir, w.names);
+        Numbered { ir, names }
     }
 
     fn vis(&self) -> &'static str {
         if self.exported { "public" } else { "private" }
     }
 
-    fn site(&mut self, n: Node) -> u32 {
-        grasp_syntax::site(&mut self.sites, n)
-    }
-
     fn at(&self, line: u32, site: u32) -> String {
         format!("at({},{line},{site})", quote(&self.ir.path))
     }
 
-    fn new_scope(&mut self, sym: &str, kind: ScopeKind, parent: Option<&str>) {
-        grasp_syntax::new_scope(&mut self.ir, sym, kind, parent);
+    fn local(&self, name: &str) -> String {
+        format!("local({},{})", quote(&self.names[self.owner]), quote(name))
     }
 
-    fn bind(&mut self, scope: &str, name: &str, b: Binding) {
-        grasp_syntax::bind(&mut self.ir, scope, name, b);
-    }
-
-    fn def(&mut self, n: Node, sym: &str, kind: &'static str, scope: &str) {
+    /// Record that `n` defines `name` in a scope, and give its symbol.
+    fn def(&mut self, n: Node, name: &str, kind: &'static str, scope: Sym) -> Sym {
+        let sym = self.names.join(scope, '.', name);
         self.ir.defs.push(Def {
-            sym: sym.into(),
+            sym,
             kind,
-            line: self.line(n),
-            scope: scope.into(),
+            line: n.line(),
+            scope,
         });
-        self.ir.visibility.push((sym.into(), self.vis()));
+        self.ir.visibility.push((sym, self.vis()));
+        sym
+    }
+
+    /// The same for what other code can name, defined where the walk is.
+    fn declare(&mut self, n: Node, name: &str, kind: &'static str) -> Sym {
+        let sym = self.def(n, name, kind, self.scope);
+        let name = self.names.get(name);
+        self.ir.bind(self.scope, name, Binding::Def(sym));
+        sym
     }
 
     fn ty_expr(&mut self, n: Node) -> Expr {
-        let raw = self.text(n).trim_start_matches(':').trim().to_string();
         if self.want.has(Want::DYNAMIC) {
             self.scan_any(n);
         }
-        Expr::Name(raw)
+        Expr::Name(self.names.get(n.text()))
     }
 
     fn scan_any(&mut self, n: Node) {
-        if n.kind() == "predefined_type" && self.text(n) == "any" {
-            self.ir.dynamic.push((self.line(n), 0, "any"));
-        } else {
-            for_each_child(n, |k| self.scan_any(k));
+        if n.kind() == Kind::Any {
+            self.ir.dynamic.push((n.line(), 0, "any"));
+        }
+        for k in n.children() {
+            self.scan_any(k);
         }
     }
 
-    fn expr(&self, n: Node) -> Expr {
+    fn expr(&mut self, n: Node) -> Expr {
         match n.kind() {
-            "identifier" | "type_identifier" => Expr::Name(self.text(n).into()),
-            "nested_type_identifier" => {
-                let mut c = n.walk();
-                let mut kids = n.named_children(&mut c).filter(|k| k.kind() != "comment");
-                match (kids.next(), kids.next()) {
-                    (Some(m), Some(t)) => Expr::Attr(Box::new(self.expr(m)), self.text(t).into()),
-                    _ => Expr::Unknown,
-                }
-            }
-            "generic_type" => n
-                .child_by_field_name("name")
-                .map_or(Expr::Unknown, |x| self.expr(x)),
-            "member_expression" => match (
-                n.child_by_field_name("object"),
-                n.child_by_field_name("property"),
-            ) {
-                (Some(o), Some(p)) => Expr::Attr(Box::new(self.expr(o)), self.text(p).into()),
+            Kind::Identifier => Expr::Name(self.names.get(n.text())),
+            Kind::Access => match (n.get(Field::Value), n.get(Field::Field)) {
+                (Some(o), Some(p)) => Expr::Attr(Box::new(self.expr(o)), self.names.get(p.text())),
                 _ => Expr::Unknown,
             },
-            "string" | "template_string" => {
-                Expr::Str(grasp_ir::PyStr::from_utf8(unquote(self.text(n))))
+            // With a value in it, it is no constant.
+            Kind::Template if n.first().is_some() => {
+                Expr::FStr(n.children().map(|k| self.expr(k)).collect())
             }
-            "number" => calls::parse_int(self.text(n)).map_or(Expr::Unknown, Expr::Int),
+            Kind::Str | Kind::Template => Expr::Str(grasp_ir::PyStr::from_utf8(unquote(n.text()))),
+            Kind::Number => calls::parse_int(n.text()).map_or(Expr::Unknown, Expr::Int),
             _ => Expr::Unknown,
         }
     }
@@ -171,126 +156,99 @@ impl<'a> Walk<'a> {
     }
 
     fn children(&mut self, n: Node) {
-        for_each_child(n, |k| self.visit(k));
+        for k in n.children() {
+            self.visit(k);
+        }
     }
 
     fn node(&mut self, n: Node) {
         match n.kind() {
-            "export_statement" => self.export(n),
-            "import_statement" => self.import(n),
-            "function_declaration" | "generator_function_declaration" => {
-                self.function(n, "function")
-            }
-            "method_definition" => self.function(n, "method"),
-            "class_declaration" | "abstract_class_declaration" => self.class(n, "class"),
-            "interface_declaration" => self.class(n, "interface"),
-            "type_alias_declaration" => self.simple_def(n, "type"),
-            "enum_declaration" => self.enum_decl(n),
-            "variable_declarator" => self.var_decl(n),
-            "assignment_expression" => self.assign_expr(n),
-            "throw_statement" => self.throw_stmt(n),
-            "catch_clause" => self.catch_clause(n),
-            "expression_statement" => {
-                if self.want.has(Want::DISCARDED) {
-                    grasp_syntax::record_discarded(
-                        &mut self.ir,
-                        &mut self.sites,
-                        n,
-                        "call_expression",
-                    );
+            Kind::Export => self.export(n),
+            Kind::Import => self.import(n),
+            Kind::Function => self.function(n, "function"),
+            Kind::Method => self.function(n, "method"),
+            Kind::Class => self.class(n, "class"),
+            Kind::Interface => self.class(n, "interface"),
+            Kind::TypeAlias => self.simple_def(n, "type"),
+            Kind::Enum => self.enum_decl(n),
+            Kind::Variable => self.var_decl(n),
+            Kind::Assign => self.assign_expr(n),
+            Kind::Throw => self.throw_stmt(n),
+            Kind::Catch => self.catch_clause(n),
+            Kind::ExpressionStatement => {
+                if self.want.has(Want::DISCARDED)
+                    && let Some(call) = n.first().filter(|c| c.kind() == Kind::Call)
+                {
+                    let site = self.sites.of(call);
+                    self.ir.discarded.push((call.line(), site));
                 }
                 self.children(n);
             }
-            "call_expression" => self.call(n),
-            "new_expression" => self.new_expr(n),
-            "member_expression" => self.member_expr(n),
-            "binary_expression" => self.binary_expr(n),
-            "return_statement" => self.ret_stmt(n),
-            "predefined_type" if self.want.has(Want::DYNAMIC) && self.text(n) == "any" => {
-                self.ir.dynamic.push((self.line(n), 0, "any"));
+            Kind::Await => {
+                if self.want.has(Want::ASYNC)
+                    && let Some(call) = n.first().filter(|c| c.kind() == Kind::Call)
+                {
+                    let place = (call.line(), self.sites.of(call));
+                    self.ir.awaited.push(place);
+                }
+                self.children(n);
+            }
+            Kind::Call => self.call(n),
+            Kind::New => self.new_expr(n),
+            Kind::Access => self.member_expr(n),
+            Kind::Compare => self.comparison(n),
+            Kind::Return => self.ret_stmt(n),
+            Kind::Any if self.want.has(Want::DYNAMIC) => {
+                self.ir.dynamic.push((n.line(), 0, "any"));
             }
             _ => self.children(n),
         }
     }
 
     fn simple_def(&mut self, n: Node, kind: &'static str) {
-        let Some(name) = n
-            .child_by_field_name("name")
-            .map(|x| self.text(x).to_string())
-        else {
+        let Some(name) = n.get(Field::Name).map(Node::text) else {
             return;
         };
-        let sym = format!("{}.{}", self.scope, name);
-        self.def(n, &sym, kind, &self.scope.clone());
-        self.bind(&self.scope.clone(), &name, Binding::Def(sym));
+        self.declare(n, name, kind);
     }
 
     fn enum_decl(&mut self, n: Node) {
-        let Some(name) = n
-            .child_by_field_name("name")
-            .map(|x| self.text(x).to_string())
-        else {
+        let Some(name) = n.get(Field::Name).map(Node::text) else {
             return;
         };
-        let sym = format!("{}.{}", self.scope, name);
-        self.def(n, &sym, "enum", &self.scope.clone());
-        self.bind(&self.scope.clone(), &name, Binding::Def(sym.clone()));
-        if let Some(body) = n.child_by_field_name("body") {
-            let mut c = body.walk();
-            for k in body.named_children(&mut c) {
-                if !matches!(
-                    k.kind(),
-                    "enum_assignment" | "property_identifier" | "string"
-                ) {
-                    continue;
-                }
-                if let Some(vn) = k.child_by_field_name("name").or(Some(k)) {
-                    let vname = self.text(vn).trim();
-                    if !vname.is_empty() {
-                        self.def(k, &format!("{sym}.{vname}"), "variant", &sym);
-                    }
-                }
-            }
+        let sym = self.declare(n, name, "enum");
+        for k in n.children().filter(|k| k.kind() == Kind::EnumMember) {
+            self.def(k, k.text(), "variant", sym);
         }
     }
 
     fn class(&mut self, n: Node, kind: &'static str) {
-        let Some(name) = n
-            .child_by_field_name("name")
-            .map(|x| self.text(x).to_string())
-        else {
+        let Some(name) = n.get(Field::Name).map(Node::text) else {
             return;
         };
-        let sym = format!("{}.{}", self.scope, name);
-        self.def(n, &sym, kind, &self.scope.clone());
-        self.bind(&self.scope.clone(), &name, Binding::Def(sym.clone()));
-        self.new_scope(&sym, ScopeKind::Class, Some(&self.scope.clone()));
-        let bases = self.class_heritage(n, &sym);
+        let sym = self.declare(n, name, kind);
+        self.ir.new_scope(sym, ScopeKind::Class, Some(self.scope));
+        let bases = self.class_heritage(n, sym);
         if !bases.is_empty() {
-            self.ir
-                .bases
-                .insert(sym.clone(), (self.scope.clone(), bases));
+            self.ir.bases.insert(sym, (self.scope, bases));
         }
         let prev = (
-            std::mem::replace(&mut self.scope, sym.clone()),
-            std::mem::replace(&mut self.owner, sym.clone()),
+            std::mem::replace(&mut self.scope, sym),
+            std::mem::replace(&mut self.owner, sym),
             std::mem::replace(&mut self.exported, false),
         );
-        if let Some(body) = n.child_by_field_name("body") {
-            let mut bc = body.walk();
-            for m in body.named_children(&mut bc) {
-                if matches!(m.kind(), "public_field_definition" | "property_signature")
-                    && let Some(fnm) = m.child_by_field_name("name")
+        if let Some(body) = n.get(Field::Body) {
+            for m in body.children() {
+                if m.kind() == Kind::Member
+                    && let Some(fnm) = m.get(Field::Name)
                 {
-                    let fname = self.text(fnm).to_string();
-                    self.def(m, &format!("{sym}.{fname}"), "field", &sym);
-                    if let Some(ty) = m.child_by_field_name("type") {
+                    self.def(m, fnm.text(), "field", sym);
+                    if let Some(ty) = m.get(Field::Type) {
                         let te = self.ty_expr(ty);
-                        self.ir
-                            .field_types
-                            .push((sym.clone(), fname, te, self.module.clone()));
+                        let field = (sym, self.names.get(fnm.text()), te, self.module);
+                        self.ir.field_types.push(field);
                     }
-                    if let Some(val) = m.child_by_field_name("value") {
+                    if let Some(val) = m.get(Field::Value) {
                         self.visit(val);
                     }
                 } else {
@@ -302,79 +260,88 @@ impl<'a> Walk<'a> {
     }
 
     fn function(&mut self, n: Node, kind: &'static str) {
-        let Some(name) = n
-            .child_by_field_name("name")
-            .map(|x| self.text(x).to_string())
-        else {
+        let Some(name) = n.get(Field::Name).map(Node::text) else {
             return;
         };
-        let parent = self.scope.clone();
-        let sym = format!("{parent}.{name}");
-        self.def(n, &sym, kind, &parent);
-        self.bind(&parent, &name, Binding::Def(sym.clone()));
-        self.new_scope(&sym, ScopeKind::Function, Some(&parent));
+        let sym = self.declare(n, name, kind);
+        self.function_as(sym, n, kind);
+    }
+
+    /// What the function `n`, declared as `sym`, takes, gives and does.
+    fn function_as(&mut self, sym: Sym, n: Node, kind: &'static str) {
+        let parent = self.scope;
+        if calls::is_async(n) {
+            self.ir.asyncs.push(sym);
+        }
+        self.ir.new_scope(sym, ScopeKind::Function, Some(parent));
         let mut params = vec![];
-        if let Some(ps) = n.child_by_field_name("parameters") {
-            let mut c = ps.walk();
-            for (i, p) in ps.named_children(&mut c).enumerate() {
-                let pname = p
-                    .child_by_field_name("pattern")
-                    .or_else(|| p.child_by_field_name("name"))
-                    .map(|x| self.text(x).to_string())
-                    .unwrap_or_default();
-                if pname.is_empty() {
+        if let Some(ps) = n.get(Field::Parameters) {
+            for (i, p) in ps.children().enumerate() {
+                let Some(pname) = p.get(Field::Name).map(Node::text) else {
                     continue;
-                }
-                let ann = p.child_by_field_name("type").map(|t| self.ty_expr(t));
+                };
+                let ann = p.get(Field::Type).map(|t| self.ty_expr(t));
                 let has_default =
-                    p.kind() == "optional_parameter" || p.child_by_field_name("value").is_some();
+                    p.kind() == Kind::OptionalParameter || p.get(Field::Value).is_some();
                 params.push(Param {
-                    name: pname.clone(),
+                    name: self.names.get(pname),
                     ann,
                     role: None,
                     has_default,
                 });
                 if self.want.has(Want::FLOW) {
                     self.ir.flows.push(Flow {
-                        from: format!("param({},{i})", quote(&sym)),
-                        to: format!("local({},{})", quote(&sym), quote(&pname)),
+                        from: format!("param({},{i})", quote(&self.names[sym])),
+                        to: format!("local({},{})", quote(&self.names[sym]), quote(pname)),
                         kind: "copy",
                     });
                 }
             }
         }
-        let ret = n
-            .child_by_field_name("return_type")
-            .map(|t| self.ty_expr(t));
-        self.ir.funcs.insert(
-            sym.clone(),
-            Func {
-                params,
-                scope: parent,
-                cls: (kind == "method").then(|| self.scope.clone()),
-                ret,
-                prop: false,
-            },
-        );
+        // `x => ..`
+        let bare = n.first().filter(|p| {
+            let alone = n.kind() == Kind::Arrow && n.get(Field::Parameters).is_none();
+            alone && p.kind() == Kind::Identifier && !p.is(Field::Body)
+        });
+        params.extend(bare.map(|p| Param {
+            name: self.names.get(p.text()),
+            ann: None,
+            role: None,
+            has_default: false,
+        }));
+        let ret = n.get(Field::Result).map(|t| self.ty_expr(t));
+        let func = Func {
+            params,
+            scope: parent,
+            cls: (kind == "method").then_some(parent),
+            ret,
+            prop: false,
+        };
+        self.ir.funcs.insert(sym, func);
         let prev = (
-            std::mem::replace(&mut self.scope, sym.clone()),
-            std::mem::replace(&mut self.owner, sym.clone()),
+            std::mem::replace(&mut self.scope, sym),
+            std::mem::replace(&mut self.owner, sym),
         );
-        if let Some(body) = n.child_by_field_name("body") {
-            let text = &self.src[body.byte_range()];
+        if let Some(body) = n.get(Field::Body) {
+            let text = body.text();
             if self.want.has(Want::BODIES) {
-                self.ir.bodies.push(calls::body_of(&sym, text));
+                self.ir.bodies.push(calls::body_of(sym, text));
             }
             if self.want.has(Want::TESTS) {
                 let (strong, weak) = calls::count_asserts(text);
                 if strong + weak > 0 {
                     self.ir.tests.push(Test {
-                        sym: sym.clone(),
+                        sym,
                         collected: false,
                         strong,
                         weak,
                     });
                 }
+            }
+            if self.want.has(Want::FLOW) && body.kind() != Kind::Block {
+                let dst = format!("ret({})", quote(&self.names[sym]));
+                let srcs = self.flow_sources(body);
+                grasp_syntax::push_flows(&mut self.ir, &dst, srcs);
             }
             if self.want.0
                 & (Want::AST_MASK & !(Want::DEFS | Want::IMPORTS | Want::BASES | Want::PARAMS))
@@ -387,36 +354,46 @@ impl<'a> Walk<'a> {
     }
 
     fn var_decl(&mut self, n: Node) {
-        if let Some(nm) = n.child_by_field_name("name")
-            && nm.kind() == "identifier"
+        if let Some(nm) = n.get(Field::Name)
+            && nm.kind() == Kind::Identifier
         {
-            let name = self.text(nm).to_string();
-            if self.scope == self.module {
-                let sym = format!("{}.{name}", self.scope);
-                self.def(n, &sym, "variable", &self.scope.clone());
-                self.bind(&self.scope.clone(), &name, Binding::Def(sym));
+            let function = n
+                .get(Field::Value)
+                .filter(|v| matches!(v.kind(), Kind::Arrow | Kind::FunctionExpression));
+            if self.scope == self.module
+                && let Some(function) = function
+            {
+                // `const f = () => ..` declares a function as much as `function f` does.
+                let sym = self.declare(n, nm.text(), "function");
+                if let Some(ty) = n.get(Field::Type) {
+                    self.visit(ty);
+                }
+                return self.function_as(sym, function, "function");
             }
-            if let Some(val) = n.child_by_field_name("value")
+            if self.scope == self.module {
+                self.declare(n, nm.text(), "variable");
+            }
+            if let Some(val) = n.get(Field::Value)
                 && self.want.has(Want::FLOW)
             {
-                let dst = format!("local({},{})", quote(&self.owner), quote(&name));
+                let dst = self.local(nm.text());
                 let srcs = self.flow_sources(val);
                 grasp_syntax::push_flows(&mut self.ir, &dst, srcs);
             }
         }
-        if let Some(ty) = n.child_by_field_name("type") {
+        if let Some(ty) = n.get(Field::Type) {
             self.visit(ty);
         }
-        if let Some(val) = n.child_by_field_name("value") {
+        if let Some(val) = n.get(Field::Value) {
             self.visit(val);
         }
     }
 
     fn ret_stmt(&mut self, n: Node) {
         if self.want.has(Want::FLOW)
-            && let Some(v) = first_non_comment(n)
+            && let Some(v) = n.first()
         {
-            let dst = format!("ret({})", quote(&self.owner));
+            let dst = format!("ret({})", quote(&self.names[self.owner]));
             let srcs = self.flow_sources(v);
             grasp_syntax::push_flows(&mut self.ir, &dst, srcs);
         }
@@ -425,13 +402,13 @@ impl<'a> Walk<'a> {
 
     fn throw_stmt(&mut self, n: Node) {
         if self.want.has(Want::RAISES) {
-            let e = first_non_comment(n).map_or(Expr::Unknown, |x| self.expr(x));
+            let e = n.first().map_or(Expr::Unknown, |x| self.expr(x));
             self.ir.raises.push(Raise {
-                owner: self.owner.clone(),
-                line: self.line(n),
+                owner: self.owner,
+                line: n.line(),
                 in_handler: false,
                 expr: e,
-                scope: self.scope.clone(),
+                scope: self.scope,
             });
         }
         self.children(n);
@@ -439,14 +416,12 @@ impl<'a> Walk<'a> {
 
     fn catch_clause(&mut self, n: Node) {
         if self.want.has(Want::CATCHES) {
-            let how = n
-                .child_by_field_name("body")
-                .map_or("handles", calls::catch_how);
+            let how = n.get(Field::Body).map_or("handles", calls::catch_how);
             self.ir.catches.push(Catch {
-                owner: self.owner.clone(),
-                line: self.line(n),
-                expr: Expr::Name("Error".into()),
-                scope: self.scope.clone(),
+                owner: self.owner,
+                line: n.line(),
+                expr: Expr::Name(self.names.get("Error")),
+                scope: self.scope,
                 how,
             });
         }

@@ -2,129 +2,142 @@
 
 use super::*;
 
+/// What stands between a string's quotes, escapes left out.
+pub(super) fn string_content(n: Node<'_>) -> Cow<'_, str> {
+    let t = n.text();
+    let inner = |q: char| {
+        let (from, to) = (t.find(q)? + 1, t.rfind(q)?);
+        t.get(from..to)
+    };
+    let s = inner('"').unwrap_or("");
+    if n.kind() == Kind::RawStr || !s.contains('\\') {
+        return s.into();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut parts = s.split('\\');
+    out.push_str(parts.next().unwrap_or(""));
+    while let Some(p) = parts.next() {
+        let escape = match p.as_bytes().first() {
+            // `\\`: what follows it is not escaped.
+            None => {
+                out.push_str(parts.next().unwrap_or(""));
+                continue;
+            }
+            Some(b'x') => 3,
+            Some(b'u') => p.find('}').map_or(1, |i| i + 1),
+            _ => p.chars().next().map_or(0, char::len_utf8),
+        };
+        out.push_str(p.get(escape..).unwrap_or(""));
+    }
+    out.into()
+}
+
 impl Walk {
     /// A path: `a::b::c` is `c` of `b` of `a`; `crate`, `self` and `super` begin at the module
     /// they name.
     pub(super) fn path(&mut self, n: Node) -> Expr {
         match n.kind() {
-            "identifier" | "type_identifier" => {
-                let name = self.text(n).to_string();
-                self.mention(&name);
-                if name == "Self" {
-                    return self.self_ty.clone().unwrap_or(Expr::Name(name));
-                }
-                self.uses(&name, false);
-                Expr::Name(name)
-            }
-            "self" => Expr::Name("self".into()),
-            "crate" | "super" => {
-                let k = format!("{}::", self.text(n));
-                self.uses(&k, false);
-                Expr::Name(k)
-            }
-            "scoped_identifier" | "scoped_type_identifier" => {
-                let name = n
-                    .child_by_field_name("name")
-                    .map_or(String::new(), |x| self.text(x).to_string());
-                self.mention(&name);
-                let base = match n.child_by_field_name("path") {
+            Kind::Identifier | Kind::TypeIdentifier => self.plain(n, false),
+            Kind::SelfValue => Expr::Name(self.names.get("self")),
+            Kind::Crate | Kind::Super => self.start(n.text()),
+            Kind::ScopedIdentifier | Kind::ScopedTypeIdentifier => {
+                let name = self.name_of(n);
+                self.mention(name);
+                let base = match n.get(Field::Path) {
                     None => {
-                        self.uses(&name, true);
+                        self.uses(name, true);
                         return Expr::Name(name);
                     }
-                    Some(p) => match p.kind() {
-                        "self" => {
-                            self.uses("self::", false);
-                            Expr::Name("self::".into())
-                        }
-                        "identifier" => {
-                            let root = self.text(p).to_string();
-                            self.mention(&root);
-                            if root == "Self" {
-                                self.self_ty.clone().unwrap_or(Expr::Name(root))
-                            } else {
-                                self.uses(&root, true);
-                                Expr::Name(root)
-                            }
-                        }
-                        _ => self.path(p),
-                    },
+                    Some(p) if p.kind() == Kind::SelfValue => self.start("self"),
+                    Some(p) if p.kind() == Kind::Identifier => self.plain(p, true),
+                    Some(p) => self.path(p),
                 };
                 Expr::Attr(Box::new(base), name)
             }
-            "generic_type" | "generic_type_with_turbofish" => n
-                .child_by_field_name("type")
-                .map_or(Expr::Unknown, |x| self.path(x)),
-            "generic_function" => n
-                .child_by_field_name("function")
+            Kind::GenericType => n.get(Field::Type).map_or(Expr::Unknown, |x| self.path(x)),
+            Kind::GenericFunction => n
+                .get(Field::Function)
                 .map_or(Expr::Unknown, |x| self.conv(x)),
             _ => self.conv(n),
         }
     }
 
+    /// One name, `root` if it begins a path. `Self` is the type it stands for.
+    pub(super) fn plain(&mut self, n: Node, root: bool) -> Expr {
+        let name = self.names.get(n.text());
+        self.mention(name);
+        if n.text() == "Self" {
+            return self.self_ty.clone().unwrap_or(Expr::Name(name));
+        }
+        self.uses(name, root);
+        Expr::Name(name)
+    }
+
+    /// The module `crate`, `self` or `super` is at the start of a path.
+    fn start(&mut self, word: &str) -> Expr {
+        let name = self.names.get(word);
+        let name = self.names.join(name, ':', ":");
+        self.uses(name, false);
+        Expr::Name(name)
+    }
+
     /// An expression's value, as the linker evaluates it.
     pub(super) fn conv(&mut self, n: Node) -> Expr {
         match n.kind() {
-            "identifier" | "scoped_identifier" | "self" | "crate" | "super"
-            | "generic_function" => self.path(n),
-            "field_expression" => {
-                let v = n
-                    .child_by_field_name("value")
-                    .map_or(Expr::Unknown, |v| self.conv(v));
-                let f = self.field(n, "field").unwrap_or_default();
-                self.mention(&f);
+            Kind::Identifier
+            | Kind::ScopedIdentifier
+            | Kind::SelfValue
+            | Kind::Crate
+            | Kind::Super
+            | Kind::GenericFunction => self.path(n),
+            Kind::FieldExpression => {
+                let v = n.get(Field::Value).map_or(Expr::Unknown, |v| self.conv(v));
+                let f = self.names.get(n.get(Field::Field).map_or("", Node::text));
+                self.mention(f);
                 Expr::Attr(Box::new(v), f)
             }
-            "call_expression" | "macro_invocation" | "struct_expression" => {
+            Kind::Call | Kind::MacroCall | Kind::StructExpression => {
                 let f = match n.kind() {
-                    "call_expression" => n
-                        .child_by_field_name("function")
+                    Kind::Call => n
+                        .get(Field::Function)
                         .map_or(Expr::Unknown, |f| self.conv(f)),
-                    "macro_invocation" => self.macro_name(n),
-                    _ => n
-                        .child_by_field_name("name")
-                        .map_or(Expr::Unknown, |f| self.path(f)),
+                    Kind::MacroCall => self.macro_name(n),
+                    _ => n.get(Field::Name).map_or(Expr::Unknown, |f| self.path(f)),
                 };
-                let (site, line) = (self.site(n), self.line(n));
+                let (site, line) = (self.sites.of(n), n.line());
                 Expr::Call(Box::new(f), site, line)
             }
-            "parenthesized_expression" | "reference_expression" => named(n)
-                .into_iter()
-                .last()
-                .map_or(Expr::Unknown, |x| self.conv(x)),
-            "string_literal" | "raw_string_literal" | "integer_literal" | "boolean_literal"
-            | "unit_expression" => self.literal(n),
-            "array_expression" | "tuple_expression" => {
-                let xs = named(n)
-                    .into_iter()
-                    .filter(|x| x.kind() != "attribute_item")
+            Kind::Parenthesized | Kind::ReferenceExpression => {
+                n.children().last().map_or(Expr::Unknown, |x| self.conv(x))
+            }
+            Kind::Str | Kind::RawStr | Kind::Integer | Kind::Boolean | Kind::Unit => {
+                self.literal(n)
+            }
+            Kind::Array | Kind::Tuple => {
+                let xs = n
+                    .children()
+                    .filter(|x| x.kind() != Kind::AttributeItem)
                     .map(|x| self.conv(x))
                     .collect();
                 Expr::List(xs)
             }
-            "index_expression" => {
-                let kids = named(n);
-                match kids.as_slice() {
-                    [a, b] => Expr::Sub(Box::new(self.conv(*a)), Box::new(self.conv(*b))),
+            Kind::Index => {
+                let mut kids = n.children();
+                match (kids.next(), kids.next(), kids.next()) {
+                    (Some(a), Some(b), None) => {
+                        Expr::Sub(Box::new(self.conv(a)), Box::new(self.conv(b)))
+                    }
                     _ => Expr::Unknown,
                 }
             }
-            "block" => match named(n).last() {
-                Some(t)
-                    if !matches!(t.kind(), "expression_statement" | "let_declaration")
-                        && !t.kind().ends_with("_item") =>
-                {
-                    self.conv(*t)
-                }
+            Kind::Block => match n.last() {
+                Some(t) if !t.kind().stands() => self.conv(t),
                 _ => Expr::Unknown,
             },
-            "if_expression" => {
-                let a = n
-                    .child_by_field_name("consequence")
-                    .map_or(Expr::Unknown, |x| self.conv(x));
+            Kind::If => {
+                let a = n.get(Field::Body).map_or(Expr::Unknown, |x| self.conv(x));
                 let b = n
-                    .child_by_field_name("alternative")
-                    .and_then(|e| named(e).into_iter().next())
+                    .get(Field::Alternative)
                     .map_or(Expr::Unknown, |x| self.conv(x));
                 Expr::Union(vec![a, b])
             }
@@ -135,16 +148,11 @@ impl Walk {
     /// A string, integer, boolean or `()`.
     fn literal(&self, n: Node) -> Expr {
         match n.kind() {
-            "string_literal" | "raw_string_literal" => {
-                let s: String = named(n)
-                    .into_iter()
-                    .filter(|c| c.kind() == "string_content")
-                    .map(|c| self.text(c))
-                    .collect();
-                Expr::Str(PyStr::from(s).prefix(200))
+            Kind::Str | Kind::RawStr => {
+                Expr::Str(PyStr::from(string_content(n).into_owned()).prefix(200))
             }
-            "integer_literal" => {
-                let t: String = self.text(n).chars().filter(|c| *c != '_').collect();
+            Kind::Integer => {
+                let t: String = n.text().chars().filter(|c| *c != '_').collect();
                 let (digits, radix) = match t.get(..2) {
                     Some("0x") => (&t[2..], 16),
                     Some("0o") => (&t[2..], 8),
@@ -157,149 +165,109 @@ impl Walk {
                     .unwrap_or(digits.len());
                 i128::from_str_radix(&digits[..end], radix).map_or(Expr::Unknown, Expr::Int)
             }
-            "boolean_literal" => Expr::Int(i128::from(self.text(n) == "true")),
+            Kind::Boolean => Expr::Int(i128::from(n.text() == "true")),
             _ => Expr::None, // ()
         }
     }
 
     pub(super) fn macro_name(&mut self, n: Node) -> Expr {
-        let Some(m) = n.child_by_field_name("macro") else {
+        let Some(m) = n.get(Field::Name) else {
             return Expr::Unknown;
         };
         match m.kind() {
-            "scoped_identifier" => {
-                let name = self.field(m, "name").unwrap_or_default();
-                self.mention(&name);
-                let base = m
-                    .child_by_field_name("path")
-                    .map_or(Expr::Unknown, |p| self.path(p));
-                Expr::Attr(Box::new(base), format!("{name}!"))
+            Kind::ScopedIdentifier => {
+                let name = m.get(Field::Name).map_or("", Node::text);
+                let bang = self.called(name);
+                let base = m.get(Field::Path).map_or(Expr::Unknown, |p| self.path(p));
+                Expr::Attr(Box::new(base), bang)
             }
             _ => {
-                let name = self.text(m).to_string();
-                self.mention(&name);
-                self.uses(&format!("{name}!"), false);
-                Expr::Name(format!("{name}!"))
+                let bang = self.called(m.text());
+                self.uses(bang, false);
+                Expr::Name(bang)
             }
         }
     }
 
-    pub(super) fn call_name(f: &Expr) -> String {
+    /// Mention a macro, and give the name it is called by.
+    fn called(&mut self, name: &str) -> Sym {
+        let bare = self.names.get(name);
+        self.mention(bare);
+        self.bang(name)
+    }
+
+    fn call_name(&mut self, f: &Expr) -> Sym {
         match f {
-            Expr::Attr(_, a) | Expr::Name(a) => a.clone(),
-            _ => "?".into(),
+            Expr::Attr(_, a) | Expr::Name(a) => *a,
+            _ => self.names.get("?"),
         }
     }
 
-    pub(super) fn record(&mut self, n: Node, func: Expr, args: Vec<(ArgKey, Expr)>) {
-        let (site, line) = (self.site(n), self.line(n));
-        self.ir.calls.push(Call {
-            site,
-            line,
-            owner: self.owner.clone(),
-            ctx: self.ctx,
-            param: self.param.clone(),
-            name: Self::call_name(&func),
-            func,
-            args,
-            scope: self.scope.clone(),
-        });
+    pub(super) fn record(&mut self, n: Node, func: Expr, args: Vec<(ArgKey<Sym>, Expr)>) {
+        let site = self.sites.of(n);
+        if self.want.has(Want::CALLS) {
+            let call = Call {
+                site,
+                line: n.line(),
+                owner: self.owner,
+                ctx: self.ctx,
+                param: None,
+                name: self.call_name(&func),
+                func,
+                args,
+                scope: self.scope,
+            };
+            self.ir.calls.push(call);
+        }
     }
 
     pub(super) fn raise(&mut self, n: Node) {
-        self.uses("panic!", false);
-        let line = self.line(n);
+        let panic = self.names.get("panic!");
+        self.uses(panic, false);
         self.ir.raises.push(Raise {
-            owner: self.owner.clone(),
-            line,
+            owner: self.owner,
+            line: n.line(),
             in_handler: false,
-            expr: Expr::Name("panic!".into()),
-            scope: self.scope.clone(),
+            expr: Expr::Name(panic),
+            scope: self.scope,
         });
-    }
-
-    /// A macro's arguments, read as expressions when they parse as such: (the source they were
-    /// parsed from, its tree, and where the source sits in the file).
-    pub(super) fn macro_args(&self, tt: Node) -> Option<(Vec<u8>, tree_sitter::Tree, isize)> {
-        let t = self.text(tt);
-        if t.len() < 2 {
-            return None;
-        }
-        let inner = &t[1..t.len() - 1];
-        if inner.trim().is_empty() {
-            return None;
-        }
-        for (open, close) in [("fn f(){(", ",);}"), ("fn f(){[", "];}")] {
-            let mut src = open.as_bytes().to_vec();
-            src.extend_from_slice(inner.as_bytes());
-            src.extend_from_slice(close.as_bytes());
-            if let Ok(tree) = crate::tree(&src)
-                && !tree.root_node().has_error()
-            {
-                let base = self.base + tt.start_byte() as isize + 1 - open.len() as isize;
-                return Some((src, tree, base));
-            }
-        }
-        None
     }
 
     pub(super) fn macro_call(&mut self, n: Node) {
         let func = self.macro_name(n);
-        let name = Self::call_name(&func);
-        let name = name.trim_end_matches('!');
-        let parsed = n
-            .child_by_field_name("token_tree")
-            .or_else(|| named(n).into_iter().find(|c| c.kind() == "token_tree"))
-            .and_then(|tt| self.macro_args(tt).map(|p| (p, tt)));
-        let Some(((src, tree, base), tt)) = parsed else {
+        let name = n.get(Field::Name).map_or("", |m| match m.kind() {
+            Kind::ScopedIdentifier => m.get(Field::Name).map_or("", Node::text),
+            _ => m.text(),
+        });
+        // A macro of the project or a test library, such as insta's, that is named for it.
+        let says = name.starts_with("assert_") || name.ends_with("snapshot");
+        let Some(list) = n.get(Field::Arguments) else {
             self.record(n, func, vec![]);
+            self.asserts.0 += u32::from(says);
             if matches!(name, "panic" | "todo" | "unimplemented" | "unreachable") {
                 self.raise(n);
             }
             return;
         };
-        let row = self.row + tt.start_position().row;
-        let saved = (
-            std::mem::replace(&mut self.src, src),
-            std::mem::replace(&mut self.base, base),
-            std::mem::replace(&mut self.row, row),
-        );
-        // source_file > function_item > body > expression_statement > ( .. ) or [ .. ]
-        let list = tree
-            .root_node()
-            .named_child(0)
-            .and_then(|f| f.child_by_field_name("body"))
-            .and_then(|b| b.named_child(0))
-            .and_then(|s| s.named_child(0))
-            .filter(|l| matches!(l.kind(), "tuple_expression" | "array_expression"));
-        let mut elems = list.map(named).unwrap_or_default();
-        if name == "matches" {
-            elems.truncate(1);
-        }
-        let args: Vec<(ArgKey, Expr)> = elems
-            .iter()
+        let few = if name == "matches" { 1 } else { usize::MAX };
+        let elems = list.children().take(few);
+        let args: Vec<(ArgKey<Sym>, Expr)> = elems
+            .clone()
             .enumerate()
-            .map(|(i, x)| (ArgKey::Pos(i), self.conv(*x)))
+            .map(|(i, x)| (ArgKey::Pos(i), self.conv(x)))
             .collect();
         let strength = match name {
             "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => Some(true),
-            "assert" | "debug_assert" => Some(elems.first().is_some_and(|c| {
-                (c.kind() == "binary_expression"
-                    && c.child_by_field_name("operator")
-                        .is_some_and(|o| matches!(self.text(o), "==" | "!=")))
-                    || (c.kind() == "macro_invocation"
-                        && c.child_by_field_name("macro")
-                            .is_some_and(|m| self.text(m) == "matches"))
+            "assert" | "debug_assert" => Some(elems.clone().next().is_some_and(|c| {
+                c.kind() == Kind::Equality
+                    || c.kind() == Kind::MacroCall
+                        && c.get(Field::Name).is_some_and(|m| m.text() == "matches")
             })),
-            _ => None,
+            _ => says.then_some(true),
         };
-        for x in &elems {
-            self.walk(*x);
+        for x in elems {
+            self.walk(x);
         }
-        let (src, base, row) = saved;
-        self.src = src;
-        self.base = base;
-        self.row = row;
         self.record(n, func, args);
         match strength {
             Some(true) => self.asserts.0 += 1,
@@ -315,53 +283,42 @@ impl Walk {
     /// and every three consecutive names of a field chain.
     pub(super) fn reference(&mut self, n: Node) {
         let expr = self.conv(n);
-        let line = self.line(n);
-        self.ir.refs.push(Ref {
-            owner: self.owner.clone(),
-            line,
-            ctx: self.ctx,
-            param: self.param.clone(),
-            expr: expr.clone(),
-            scope: self.scope.clone(),
-        });
-        let mut chain = vec![];
-        let mut x = &expr;
-        while let Expr::Attr(v, a) = x {
-            chain.push(a.clone());
-            x = v;
-        }
-        if n.kind() == "field_expression" {
+        let line = n.line();
+        if self.want.has(Want::ACCESS) && n.kind() == Kind::FieldExpression {
+            let (mut chain, mut x) = (vec![], &expr);
+            while let Expr::Attr(v, a) = x {
+                chain.push(*a);
+                x = v;
+            }
             chain.push(match x {
-                Expr::Name(r) => r.clone(),
-                _ => "?".into(),
+                Expr::Name(r) => *r,
+                _ => self.names.get("?"),
             });
             for w in chain.windows(3) {
                 self.ir.access.push(grasp_ir::Access {
-                    owner: self.owner.clone(),
+                    owner: self.owner,
                     line,
-                    names: [w[0].clone(), w[1].clone(), w[2].clone()],
+                    names: [w[0], w[1], w[2]],
                 });
             }
         }
+        self.ref_of(self.owner, line, self.ctx, None, expr, self.scope);
     }
 
     pub(super) fn compares(&mut self, n: Node) {
-        let (Some(l), Some(r)) = (
-            n.child_by_field_name("left"),
-            n.child_by_field_name("right"),
-        ) else {
+        let (Some(l), Some(r)) = (n.get(Field::Left), n.get(Field::Right)) else {
             return;
         };
         let sides = [self.names_in(l), self.names_in(r)];
-        let line = self.line(n);
+        let line = n.line();
         for i in 0..2 {
             if !sides[i].is_empty() && !sides[1 - i].is_empty() {
                 self.ir.compares.push(Compare {
-                    owner: self.owner.clone(),
+                    owner: self.owner,
                     line,
                     left: sides[i].clone(),
                     right: sides[1 - i].clone(),
-                    scope: self.scope.clone(),
+                    scope: self.scope,
                 });
             }
         }
@@ -373,12 +330,12 @@ impl Walk {
         while let Some(x) = todo.pop() {
             if matches!(
                 x.kind(),
-                "identifier" | "scoped_identifier" | "field_expression"
+                Kind::Identifier | Kind::ScopedIdentifier | Kind::FieldExpression
             ) {
                 out.push(self.conv(x));
             }
-            if !matches!(x.kind(), "call_expression" | "macro_invocation") {
-                todo.extend(named(x).into_iter().rev());
+            if !matches!(x.kind(), Kind::Call | Kind::MacroCall) {
+                push_children(&mut todo, x);
             }
         }
         out

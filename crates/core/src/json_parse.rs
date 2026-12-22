@@ -40,12 +40,63 @@ impl Value {
         }
     }
 
+    /// As people write it: two spaces deep, and text as it is.
+    pub fn pretty(&self) -> String {
+        let mut out = String::new();
+        self.write(&mut out, 0);
+        out
+    }
+
+    fn write(&self, out: &mut String, depth: usize) {
+        let mut list = |ends: [char; 2], n: usize, item: &mut dyn FnMut(&mut String, usize)| {
+            out.push(ends[0]);
+            for i in 0..n {
+                out.push_str(if i > 0 { ",\n" } else { "\n" });
+                out.push_str(&"  ".repeat(depth + 1));
+                item(out, i);
+            }
+            if n > 0 {
+                out.push('\n');
+                out.push_str(&"  ".repeat(depth));
+            }
+            out.push(ends[1]);
+        };
+        match self {
+            Value::Arr(xs) => list(['[', ']'], xs.len(), &mut |out, i| {
+                xs[i].write(out, depth + 1)
+            }),
+            Value::Obj(xs) => list(['{', '}'], xs.len(), &mut |out, i| {
+                text(out, &xs[i].0);
+                out.push_str(": ");
+                xs[i].1.write(out, depth + 1);
+            }),
+            Value::Null => out.push_str("null"),
+            Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Value::Num(n) => out.push_str(&n.to_string()),
+            Value::Str(s) => text(out, s),
+        }
+    }
+
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             Value::Bool(b) => Some(*b),
             _ => None,
         }
     }
+}
+
+fn text(out: &mut String, s: &str) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if c < ' ' => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 struct Parser<'a> {
@@ -258,5 +309,11 @@ mod tests {
         assert_eq!(arr[1].as_str(), Some("x\n\"y\""));
         assert_eq!(arr[2].as_bool(), Some(true));
         assert_eq!(arr[4].get("k").and_then(Value::as_str), Some("v"));
+    }
+
+    #[test]
+    fn what_is_written_reads_the_same() {
+        let text = "{\n  \"a\": [\n    1.5,\n    \"\u{e9}\\n\\\"\",\n    null\n  ],\n  \"b\": {},\n  \"c\": 7\n}";
+        assert_eq!(parse(text).unwrap().pretty(), text);
     }
 }

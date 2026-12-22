@@ -1,0 +1,6 @@
+[package]
+name = "grasp-bytes"
+description = "Compact byte encoding for what grasp keeps between runs"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true

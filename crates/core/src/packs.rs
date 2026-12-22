@@ -1,237 +1,119 @@
-//! Built-in starter rule packs installed via `grasp init --pack <name>`.
-//!
-//! Each pack is compiled into the binary and ships both its `.lp` rules and minimal
-//! `good-*` / `bad-*` fixtures so `grasp test` passes right after `grasp init`.
+//! The rule packs that `grasp init` installs. A pack is a directory under `packs/`, laid out like
+//! a rules directory: `.lp` files, and examples under `fixtures/`. All are compiled in.
 
 use std::path::Path;
 
 pub struct Pack {
     pub name: &'static str,
+    /// What it keeps from happening, in a few words.
     pub summary: &'static str,
-    pub langs: &'static str,
-    pub rules_file: &'static str,
-    pub rules: &'static str,
-    /// `(relative_fixture_path, contents)` under `.grasp/fixtures/`.
-    pub fixtures: &'static [(&'static str, &'static str)],
+    /// The languages it is for; none when it is for all.
+    pub langs: &'static [&'static str],
+    /// Whether `grasp init` installs it unasked where its language is used.
+    pub default: bool,
+    /// A package that has to be in use for that, too.
+    pub needs: Option<&'static str>,
+}
+
+const fn pack(name: &'static str, langs: &'static [&'static str], summary: &'static str) -> Pack {
+    Pack {
+        name,
+        summary,
+        langs,
+        default: true,
+        needs: None,
+    }
 }
 
 pub static PACKS: &[Pack] = &[
+    pack("tests", &[], "deleted, skipped, weakened and empty tests"),
+    pack(
+        "errors",
+        &["python", "typescript", "go"],
+        "errors that disappear",
+    ),
+    pack(
+        "security",
+        &[],
+        "shell injection, eval, unsafe pickles, guessable tokens",
+    ),
+    pack(
+        "async",
+        &["python", "typescript", "rust"],
+        "missing await, blocking calls in async code",
+    ),
+    pack(
+        "cleanup",
+        &[],
+        "unused and duplicated functions, breakpoints, todo!()",
+    ),
+    pack("go", &["go"], "contexts stored in structs"),
     Pack {
-        name: "tests",
-        summary: "Block deleted tests, added skips, reduced assertions, and assert-less tests",
-        langs: "all",
-        rules_file: "tests.lp",
-        rules: include_str!("../packs/tests.lp"),
-        fixtures: &[
-            (
-                "no-deleted-tests/good-kept/base/app_test.py",
-                "def test_ok():\n    assert 1 == 1\n",
-            ),
-            (
-                "no-deleted-tests/good-kept/head/app_test.py",
-                "def test_ok():\n    assert 1 == 1\n",
-            ),
-            (
-                "no-deleted-tests/bad-deleted/base/app_test.py",
-                "def test_ok():\n    assert 1 == 1\n",
-            ),
-            ("no-deleted-tests/bad-deleted/head/app_test.py", ""),
-            (
-                "no-weakened-tests/good-kept/base/app_test.py",
-                "def test_ok():\n    assert 1 == 1\n    assert 2 == 2\n",
-            ),
-            (
-                "no-weakened-tests/good-kept/head/app_test.py",
-                "def test_ok():\n    assert 1 == 1\n    assert 2 == 2\n",
-            ),
-            (
-                "no-weakened-tests/bad-skipped/base/app_test.py",
-                "def test_ok():\n    assert 1 == 1\n",
-            ),
-            (
-                "no-weakened-tests/bad-skipped/head/app_test.py",
-                "import pytest\n@pytest.mark.skip\ndef test_ok():\n    assert 1 == 1\n",
-            ),
-            (
-                "tests-assert/good-asserts/app_test.py",
-                "def run():\n    return 1\n\ndef test_ok():\n    assert run() == 1\n",
-            ),
-            (
-                "tests-assert/bad-empty/app_test.py",
-                "def test_ok():\n    x = 1 + 1\n",
-            ),
-        ],
+        needs: Some("fastapi"),
+        ..pack(
+            "fastapi",
+            &["python"],
+            "routes without authentication, or that lost it",
+        )
     },
     Pack {
-        name: "hygiene",
-        summary: "Keep files under 500 lines, functions readable, and prevent duplicate bodies",
-        langs: "all",
-        rules_file: "hygiene.lp",
-        rules: include_str!("../packs/hygiene.lp"),
-        fixtures: &[
-            ("file-size/good-short/a.py", "x = 1\n"),
-            (
-                "file-size/bad-long/a.py",
-                include_str!("../packs/fixtures/long.py"),
-            ),
-            ("function-size/good-small/a.py", "def f():\n    return 1\n"),
-            (
-                "function-size/bad-large/a.py",
-                include_str!("../packs/fixtures/big_fn.py"),
-            ),
-            (
-                "no-duplicate-functions/good-unique/a.py",
-                "def a(x):\n    y = x + 1\n    z = y + 2\n    w = z + 3\n    u = w + 4\n    v = u + 5\n    t = v + 6\n    return t\n",
-            ),
-            (
-                "no-duplicate-functions/bad-dup/a.py",
-                "def a(x):\n    y = x + 1\n    z = y + 2\n    w = z + 3\n    u = w + 4\n    v = u + 5\n    t = v + 6\n    return t\n\ndef b(x):\n    y = x + 1\n    z = y + 2\n    w = z + 3\n    u = w + 4\n    v = u + 5\n    t = v + 6\n    return t\n",
-            ),
-        ],
+        default: false,
+        ..pack("size", &[], "long files and functions")
     },
     Pack {
-        name: "security",
-        summary: "Block dynamic eval/Function, weak MD5/SHA1 hashes, and swallowed errors",
-        langs: "all",
-        rules_file: "security.lp",
-        rules: include_str!("../packs/security.lp"),
-        fixtures: &[
-            ("no-eval/good-safe/a.py", "def f(x):\n    return int(x)\n"),
-            ("no-eval/bad-eval/a.py", "def f(x):\n    return eval(x)\n"),
-            (
-                "no-weak-hash/good-sha256/a.py",
-                "import hashlib\ndef h(x):\n    return hashlib.sha256(x)\n",
-            ),
-            (
-                "no-weak-hash/bad-md5/a.py",
-                "import hashlib\ndef h(x):\n    return hashlib.md5(x)\n",
-            ),
-            (
-                "no-swallowed-errors/good-raises/a.py",
-                "def f():\n    try:\n        work()\n    except ValueError:\n        raise\n",
-            ),
-            (
-                "no-swallowed-errors/bad-pass/a.py",
-                "def f():\n    try:\n        work()\n    except ValueError:\n        pass\n",
-            ),
-        ],
-    },
-    Pack {
-        name: "cve",
-        summary: "Flag only vulnerable packages actually imported by code (pairs with `grasp osv`)",
-        langs: "all",
-        rules_file: "cve.lp",
-        rules: include_str!("../packs/cve.lp"),
-        fixtures: &[
-            ("no-reachable-vuln/good-clean/app.py", "import json\n"),
-            (
-                "no-reachable-vuln/good-clean/facts.jsonl",
-                "{\"fact\": \"vuln\", \"args\": [\"requests\", \"PYSEC-2026-1\", \"high\"]}\n",
-            ),
-            (
-                "no-reachable-vuln/bad-imports-vuln/app.py",
-                "import requests\n",
-            ),
-            (
-                "no-reachable-vuln/bad-imports-vuln/facts.jsonl",
-                "{\"fact\": \"vuln\", \"args\": [\"requests\", \"PYSEC-2026-1\", \"high\"]}\n",
-            ),
-        ],
-    },
-    Pack {
-        name: "go-errors",
-        summary: "Prevent context fields in structs, swallowed Go errors, and panic in libraries",
-        langs: "go",
-        rules_file: "go-errors.lp",
-        rules: include_str!("../packs/go-errors.lp"),
-        fixtures: &[
-            (
-                "no-context-in-struct/good-param/go.mod",
-                "module example.com/p\n",
-            ),
-            (
-                "no-context-in-struct/good-param/p.go",
-                "package p\nimport \"context\"\ntype S struct { Name string }\nfunc F(ctx context.Context) {}\n",
-            ),
-            (
-                "no-context-in-struct/bad-field/go.mod",
-                "module example.com/p\n",
-            ),
-            (
-                "no-context-in-struct/bad-field/p.go",
-                "package p\nimport \"context\"\ntype S struct { ctx context.Context }\n",
-            ),
-            (
-                "no-swallowed-go-error/good-return/go.mod",
-                "module example.com/p\n",
-            ),
-            (
-                "no-swallowed-go-error/good-return/p.go",
-                "package p\nfunc F() error {\n\terr := work()\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n",
-            ),
-            (
-                "no-swallowed-go-error/bad-empty/go.mod",
-                "module example.com/p\n",
-            ),
-            (
-                "no-swallowed-go-error/bad-empty/p.go",
-                "package p\nfunc F() {\n\terr := work()\n\tif err != nil {\n\t}\n}\n",
-            ),
-        ],
-    },
-    Pack {
-        name: "fastapi",
-        summary: "Require auth dependencies on FastAPI routes and keep DB commits out of helpers",
-        langs: "python",
-        rules_file: "fastapi.lp",
-        rules: include_str!("../packs/fastapi.lp"),
-        fixtures: &[
-            (
-                "route-has-auth/good-authed/app.py",
-                "from fastapi import Depends\ndef get_user(): ...\n@router.get(\"/me\")\ndef me(user = Depends(get_user)): ...\n",
-            ),
-            (
-                "route-has-auth/bad-open/app.py",
-                "@router.get(\"/me\")\ndef me(): ...\n",
-            ),
-            (
-                "no-session-commit/good-flush/app.py",
-                "from sqlalchemy.ext.asyncio import AsyncSession\ndef save(session: AsyncSession):\n    session.flush()\n",
-            ),
-            (
-                "no-session-commit/bad-commit/app.py",
-                "from sqlalchemy.ext.asyncio import AsyncSession\ndef save(session: AsyncSession):\n    session.commit()\n",
-            ),
-        ],
+        default: false,
+        ..pack(
+            "cve",
+            &[],
+            "vulnerable packages that the code really imports (see osv)",
+        )
     },
 ];
+
+/// What every pack builds on.
+const BASE: &str = "base";
+
+static FILES: &[(&str, &str, &str)] = include!(concat!(env!("OUT_DIR"), "/packs.rs"));
+
+impl Pack {
+    /// The files it puts in a rules directory, by their path there.
+    pub fn files(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let own = self.name;
+        FILES
+            .iter()
+            .filter(move |(pack, _, _)| *pack == own || *pack == BASE)
+            .map(|&(_, path, text)| (path, text))
+    }
+
+    pub fn is_for(&self, langs: &[&str]) -> bool {
+        self.langs.is_empty() || self.langs.iter().any(|l| langs.contains(l))
+    }
+}
+
+/// The files every pack builds on.
+pub fn base() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let of_base = FILES.iter().filter(|(pack, _, _)| *pack == BASE);
+    of_base.map(|&(_, path, text)| (path, text))
+}
 
 pub fn find(name: &str) -> Option<&'static Pack> {
     PACKS.iter().find(|p| p.name == name)
 }
 
-pub fn install(rules_dir: &Path, pack: &Pack) -> Result<(), String> {
-    std::fs::create_dir_all(rules_dir).map_err(|e| e.to_string())?;
-    let target = rules_dir.join(pack.rules_file);
-    if !target.exists() {
-        std::fs::write(&target, pack.rules).map_err(|e| e.to_string())?;
+/// Write `text` to `path` in the rules directory, unless there is such a file already.
+pub fn put(rules_dir: &Path, path: &str, text: &str) -> Result<(), String> {
+    let target = rules_dir.join(path);
+    if target.exists() {
+        return Ok(());
     }
-    for (rel, body) in pack.fixtures {
-        let p = rules_dir.join("fixtures").join(rel);
-        if !p.exists() {
-            if let Some(parent) = p.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(&p, body).map_err(|e| e.to_string())?;
-        }
+    let failed = |e: std::io::Error| format!("cannot write {}: {e}", target.display());
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(failed)?;
     }
-    Ok(())
+    std::fs::write(&target, text).map_err(failed)
 }
 
-pub fn format_list() -> String {
-    let mut out = String::new();
-    for p in PACKS {
-        out.push_str(&format!("  {:<12} {:<7} {}\n", p.name, p.langs, p.summary));
-    }
-    out
+pub fn install(rules_dir: &Path, pack: &Pack) -> Result<(), String> {
+    pack.files()
+        .try_for_each(|(path, text)| put(rules_dir, path, text))
 }

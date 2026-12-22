@@ -2,16 +2,22 @@
 
 use super::*;
 
+/// One name a `use` brings in: what it is called here, or None for all that a path holds.
+struct Used {
+    local: Option<Sym>,
+    path: Sym,
+}
+
 impl Walk {
     /// A module's items: declared names first, then each item with the attributes before it.
     pub(super) fn items(&mut self, list: Node) {
-        let kids = named(list);
+        let kids: Vec<Node> = list.children().collect();
         self.declare(&kids);
         let mut attrs: Vec<Node> = vec![];
         for n in kids {
             match n.kind() {
-                "attribute_item" => attrs.push(n),
-                "inner_attribute_item" => {}
+                Kind::AttributeItem => attrs.push(n),
+                Kind::InnerAttributeItem => {}
                 _ => {
                     self.item(n, &attrs);
                     attrs.clear();
@@ -20,129 +26,121 @@ impl Walk {
         }
     }
 
-    pub(super) fn declare(&mut self, kids: &[Node]) {
-        let m = self.module.clone();
-        let mut names = BTreeMap::new();
+    fn declare(&mut self, kids: &[Node]) {
+        let m = self.module;
+        let mut names = Named::default();
         for n in kids {
-            let name = match n.kind() {
-                "function_item" | "struct_item" | "enum_item" | "union_item" | "trait_item"
-                | "type_item" | "const_item" | "static_item" | "mod_item" => self.field(*n, "name"),
-                "macro_definition" => self.field(*n, "name").map(|s| format!("{s}!")),
-                _ => None,
-            };
-            if let Some(name) = name {
-                let sym = format!("{m}.{}", name.trim_end_matches('!'));
-                names.insert(name, sym);
-            }
-            if n.kind() == "extern_crate_declaration" {
-                let krate = self.field(*n, "name").unwrap_or_default();
-                let local = self.field(*n, "alias").unwrap_or_else(|| krate.clone());
-                names.insert(local, krate);
+            match n.kind() {
+                Kind::Function
+                | Kind::Struct
+                | Kind::Enum
+                | Kind::Union
+                | Kind::Trait
+                | Kind::TypeAlias
+                | Kind::Const
+                | Kind::Static
+                | Kind::Module => {
+                    if let Some(name) = self.field(*n, Field::Name) {
+                        names.insert(name, self.within(m, name));
+                    }
+                }
+                Kind::MacroDefinition => {
+                    if let Some(name) = n.get(Field::Name) {
+                        let sym = self.names.join(m, '.', name.text());
+                        names.insert(self.bang(name.text()), sym);
+                    }
+                }
+                Kind::ExternCrate => {
+                    let (local, krate) = self.extern_crate(*n);
+                    names.insert(local, krate);
+                }
+                _ => {}
             }
         }
-        self.declared.insert(m.clone(), names);
-        for n in kids.iter().filter(|n| n.kind() == "use_declaration") {
-            for (local, path, star) in self.use_paths(*n) {
-                if !star {
-                    self.declared
-                        .get_mut(&m)
-                        .expect("declared")
-                        .insert(local, path);
+        self.declared.insert(m, names);
+        for n in kids.iter().filter(|n| n.kind() == Kind::Use) {
+            for u in self.use_paths(*n) {
+                if let (Some(local), Some(names)) = (u.local, self.declared.get_mut(m)) {
+                    names.insert(local, u.path);
                 }
             }
         }
+    }
+
+    /// The name an `extern crate` is known by here, and the crate's own.
+    fn extern_crate(&mut self, n: Node) -> (Sym, Sym) {
+        let krate = self.name_of(n);
+        (self.field(n, Field::Alias).unwrap_or(krate), krate)
     }
 
     /// A `use` path as a dotted name, from the file alone: `crate`, `self` and `super` are this
     /// crate's modules, a name the module declares is that, anything else is another crate.
-    pub(super) fn resolve(&self, segs: &[String]) -> String {
-        let mut module = self.module.clone();
-        let mut rest = segs;
-        match segs.first().map(String::as_str) {
-            Some("crate") => {
-                module = self.root.clone();
-                rest = &segs[1..];
-            }
-            Some("self") => rest = &segs[1..],
-            Some("super") => {
-                while rest.first().map(String::as_str) == Some("super") {
-                    module = parent_of(&module).to_string();
+    pub(super) fn resolve(&mut self, segs: &[Sym]) -> Sym {
+        let Some(&first) = segs.first() else {
+            return self.module;
+        };
+        let mut rest = &segs[1..];
+        let mut path = match &self.names[first] {
+            "crate" => self.root,
+            "self" => self.module,
+            "super" => {
+                let mut path = self.names.cut(self.module, '.').0;
+                while rest.first() == Some(&first) {
+                    path = self.names.cut(path, '.').0;
                     rest = &rest[1..];
                 }
+                path
             }
-            Some(first) => {
-                let local = self.declared.get(&self.module).and_then(|d| d.get(first));
-                match local {
-                    Some(target) => {
-                        module = target.clone();
-                        rest = &segs[1..];
-                    }
-                    None => return segs.join("."),
-                }
+            _ => {
+                let here = self.declared.get(self.module);
+                *here.and_then(|d| d.get(first)).unwrap_or(&first)
             }
-            None => return module,
+        };
+        for &s in rest {
+            path = match self.names[path].is_empty() {
+                true => s,
+                false => self.within(path, s),
+            };
         }
-        std::iter::once(module.as_str())
-            .filter(|m| !m.is_empty())
-            .chain(rest.iter().map(String::as_str))
-            .collect::<Vec<_>>()
-            .join(".")
+        path
     }
 
-    /// What a `use` declaration brings in: (local name, dotted path, whether it is `*`).
-    pub(super) fn use_paths(&self, n: Node) -> Vec<(String, String, bool)> {
+    /// What a `use` declaration brings in.
+    fn use_paths(&mut self, n: Node) -> Vec<Used> {
         let mut out = vec![];
-        if let Some(arg) = n.child_by_field_name("argument") {
+        if let Some(arg) = n.get(Field::Arguments) {
             self.use_tree(arg, &[], &mut out);
         }
         out
     }
 
-    pub(super) fn use_tree(
-        &self,
-        n: Node,
-        prefix: &[String],
-        out: &mut Vec<(String, String, bool)>,
-    ) {
-        let segs = |n: Node| -> Vec<String> {
-            let t = self.text(n).replace(char::is_whitespace, "");
-            prefix
-                .iter()
-                .cloned()
-                .chain(t.split("::").filter(|s| !s.is_empty()).map(String::from))
-                .collect()
-        };
+    fn use_tree(&mut self, n: Node, prefix: &[Sym], out: &mut Vec<Used>) {
         match n.kind() {
-            "identifier" | "scoped_identifier" | "crate" | "super" => {
-                let s = segs(n);
-                let local = s.last().cloned().unwrap_or_default();
-                out.push((local, self.resolve(&s), false));
+            Kind::Identifier | Kind::ScopedIdentifier | Kind::Crate | Kind::Super => {
+                let s = self.segments(prefix, Some(n));
+                self.use_of(&s, out);
             }
-            "self" => {
-                let local = prefix.last().cloned().unwrap_or_default();
-                out.push((local, self.resolve(prefix), false));
-            }
-            "use_as_clause" => {
-                if let (Some(p), Some(a)) = (
-                    n.child_by_field_name("path"),
-                    n.child_by_field_name("alias"),
-                ) {
-                    out.push((self.text(a).into(), self.resolve(&segs(p)), false));
+            Kind::SelfValue => self.use_of(prefix, out),
+            Kind::UseAs => {
+                if let (Some(p), Some(a)) = (n.get(Field::Path), n.get(Field::Alias)) {
+                    let s = self.segments(prefix, Some(p));
+                    let (local, path) = (Some(self.names.get(a.text())), self.resolve(&s));
+                    out.push(Used { local, path });
                 }
             }
-            "use_wildcard" => {
-                let inner = named(n).into_iter().next();
-                let s = inner.map_or(prefix.to_vec(), segs);
-                out.push((String::new(), self.resolve(&s), true));
+            Kind::UseWildcard => {
+                let s = self.segments(prefix, n.first());
+                let path = self.resolve(&s);
+                out.push(Used { local: None, path });
             }
-            "scoped_use_list" => {
-                let p = n.child_by_field_name("path").map_or(prefix.to_vec(), segs);
-                if let Some(list) = n.child_by_field_name("list") {
+            Kind::ScopedUseList => {
+                let p = self.segments(prefix, n.get(Field::Path));
+                if let Some(list) = n.get(Field::List) {
                     self.use_tree(list, &p, out);
                 }
             }
-            "use_list" => {
-                for c in named(n) {
+            Kind::UseList => {
+                for c in n.children() {
                     self.use_tree(c, prefix, out);
                 }
             }
@@ -150,201 +148,181 @@ impl Walk {
         }
     }
 
+    fn use_of(&mut self, segs: &[Sym], out: &mut Vec<Used>) {
+        let last = segs.last().copied();
+        let local = Some(last.unwrap_or_else(|| self.names.get("")));
+        let path = self.resolve(segs);
+        out.push(Used { local, path });
+    }
+
+    /// The names of a path, after those of the `prefix` it is under.
+    fn segments(&mut self, prefix: &[Sym], path: Option<Node>) -> Vec<Sym> {
+        let text = compact(path.map_or("", Node::text));
+        let own = text.split("::").filter(|s| !s.is_empty());
+        let own = own.map(|s| self.names.get(s));
+        prefix.iter().copied().chain(own).collect()
+    }
+
     pub(super) fn item(&mut self, n: Node, attrs: &[Node]) {
-        let m = self.module.clone();
+        let m = self.module;
         match n.kind() {
-            "function_item" | "function_signature_item" => {
-                let name = self.field(n, "name").unwrap_or_default();
-                let sym = format!("{}.{name}", self.scope);
-                let scope = self.scope.clone();
-                let vis = self.visibility(n);
-                self.function(
-                    n,
-                    FnSpec {
-                        sym: &sym,
-                        kind: "function",
-                        cls: None,
-                        member: &scope,
-                        attrs,
-                        vis,
-                    },
-                );
-            }
-            "struct_item" | "union_item" => self.structure(n, attrs),
-            "enum_item" => self.enumeration(n, attrs),
-            "trait_item" => self.trait_(n, attrs),
-            "impl_item" => self.implementation(n),
-            "mod_item" => self.module_item(n, attrs),
-            "use_declaration" => self.use_declaration(n),
-            "const_item" | "static_item" => {
-                let name = self.field(n, "name").unwrap_or_default();
-                let sym = format!("{}.{name}", self.scope);
-                let kind = if n.kind() == "const_item" {
-                    "constant"
-                } else {
-                    "variable"
+            Kind::Function | Kind::FunctionSignature => {
+                let name = self.name_of(n);
+                let spec = FnSpec {
+                    sym: self.within(self.scope, name),
+                    name,
+                    kind: "function",
+                    cls: None,
+                    member: self.scope,
+                    attrs,
+                    vis: self.visibility(n),
                 };
-                let scope = self.scope.clone();
-                self.variable(n, &sym, kind, &scope);
+                self.function(n, spec);
             }
-            "type_item" => self.type_alias(n),
-            "macro_definition" => {
-                let name = self.field(n, "name").unwrap_or_default();
-                let sym = format!("{m}.{name}");
-                self.def(n, &sym, "macro", &m);
-                self.bind(&m, &format!("{name}!"), Binding::Def(sym));
+            Kind::Struct | Kind::Union => self.structure(n, attrs),
+            Kind::Enum => self.enumeration(n, attrs),
+            Kind::Trait => self.trait_(n, attrs),
+            Kind::Impl => self.implementation(n),
+            Kind::Module => self.module_item(n, attrs),
+            Kind::Use => self.use_declaration(n),
+            Kind::Const => self.variable(n, "constant", self.scope),
+            Kind::Static => self.variable(n, "variable", self.scope),
+            Kind::TypeAlias => self.type_alias(n),
+            Kind::MacroDefinition => {
+                let name = n.get(Field::Name).map_or("", Node::text);
+                let sym = self.names.join(m, '.', name);
+                self.def(n, sym, "macro", m);
+                let name = self.bang(name);
+                self.bind(m, name, Binding::Def(sym));
             }
-            "extern_crate_declaration" => {
-                let krate = self.field(n, "name").unwrap_or_default();
-                let local = self.field(n, "alias").unwrap_or_else(|| krate.clone());
-                self.bind(&m, &local, Binding::Import(krate));
+            Kind::ExternCrate => {
+                let (local, krate) = self.extern_crate(n);
+                self.bind(m, local, Binding::Import(krate));
             }
-            "macro_invocation" => self.walk(n),
+            Kind::MacroCall => self.walk(n),
             _ => {}
         }
     }
 
     /// `mod x;` names a file's module; `mod x { .. }` is a module of its own, here.
     fn module_item(&mut self, n: Node, attrs: &[Node]) {
-        let m = self.module.clone();
-        let name = self.field(n, "name").unwrap_or_default();
-        let sym = format!("{m}.{name}");
-        self.bind(&m, &name, Binding::Import(sym.clone()));
-        let Some(body) = n.child_by_field_name("body") else {
+        let (m, name) = (self.module, self.name_of(n));
+        let sym = self.within(m, name);
+        self.bind(m, name, Binding::Import(sym));
+        let Some(body) = n.get(Field::Body) else {
             return;
         };
         let tests = attrs
             .iter()
-            .any(|a| self.text(*a).replace(' ', "").contains("cfg(test)"));
-        let saved = (
-            std::mem::replace(&mut self.module, sym.clone()),
-            std::mem::replace(&mut self.scope, sym.clone()),
-            std::mem::replace(&mut self.owner, sym.clone()),
-            self.in_tests,
-        );
+            .any(|a| a.text().replace(' ', "").contains("cfg(test)"));
+        let saved = (self.module, self.scope, self.owner, self.in_tests);
+        (self.module, self.scope, self.owner) = (sym, sym, sym);
         self.in_tests |= tests;
-        self.ir.inline.insert(sym.clone(), vec![]);
-        self.new_scope(&sym, ScopeKind::Module, None);
+        self.ir.inline.insert(sym, vec![]);
+        self.ir.new_scope(sym, ScopeKind::Module, None);
         self.items(body);
         (self.module, self.scope, self.owner, self.in_tests) = saved;
     }
 
     /// `type X = Y;`: a variable whose value is the type.
     fn type_alias(&mut self, n: Node) {
-        let m = self.module.clone();
-        let name = self.field(n, "name").unwrap_or_default();
-        let sym = format!("{m}.{name}");
-        self.def(n, &sym, "type", &m);
-        let value = n
-            .child_by_field_name("type")
-            .map_or(Expr::Unknown, |t| self.ty(t));
-        self.bind(
-            &m,
-            &name,
-            Binding::Var {
-                kind: VarKind::Var,
-                sym: sym.clone(),
-                value,
-                ann: None,
-                scope: m.clone(),
-            },
-        );
-        let vis = self.visibility(n);
-        self.ir.visibility.push((sym, vis));
+        let (m, name) = (self.module, self.name_of(n));
+        let sym = self.within(m, name);
+        self.def(n, sym, "type", m);
+        let value = n.get(Field::Type).map_or(Expr::Unknown, |t| self.ty(t));
+        self.bind_var(m, name, sym, value, None);
+        self.ir.visibility.push((sym, self.visibility(n)));
     }
 
-    pub(super) fn def(&mut self, n: Node, sym: &str, kind: &'static str, scope: &str) {
-        let line = self.line(n);
+    /// Bind `name` in `scope` to a variable that is read in this module.
+    pub(super) fn bind_var(
+        &mut self,
+        scope: Sym,
+        name: Sym,
+        sym: Sym,
+        value: Expr,
+        ann: Option<Expr>,
+    ) {
+        let to = Binding::Var {
+            kind: VarKind::Var,
+            sym,
+            value,
+            ann,
+            scope: self.module,
+        };
+        self.bind(scope, name, to);
+    }
+
+    pub(super) fn def(&mut self, n: Node, sym: Sym, kind: &'static str, scope: Sym) {
         self.ir.defs.push(Def {
-            sym: sym.into(),
+            sym,
             kind,
-            line,
-            scope: scope.into(),
+            line: n.line(),
+            scope,
         });
     }
 
-    pub(super) fn decorate(&mut self, sym: &str, attrs: &[Node]) {
+    pub(super) fn decorate(&mut self, sym: Sym, attrs: &[Node]) {
         for a in attrs {
-            let Some(attr) = named(*a).into_iter().find(|c| c.kind() == "attribute") else {
+            let Some(attr) = a.children().find(|c| c.kind() == Kind::Attribute) else {
                 continue;
             };
-            let Some(path) = named(attr).into_iter().next() else {
+            let Some(path) = attr.first() else {
                 continue;
             };
-            let name = self.text(path).to_string();
-            let x = if path.kind() == "identifier"
-                && ATTRIBUTES.binary_search(&name.as_str()).is_ok()
-            {
-                self.uses(&format!("#{name}"), false);
-                Expr::Name(format!("#{name}"))
+            let name = path.text();
+            let x = if path.kind() == Kind::Identifier && ATTRIBUTES.binary_search(&name).is_ok() {
+                let none = self.names.get("");
+                let name = self.names.join(none, '#', name);
+                self.uses(name, false);
+                Expr::Name(name)
             } else {
                 self.path(path)
             };
-            self.ir
-                .decorators
-                .push((sym.into(), x, self.module.clone()));
+            self.ir.decorators.push((sym, x, self.module));
         }
     }
 
-    pub(super) fn use_declaration(&mut self, n: Node) {
-        let line = self.line(n);
-        let nested = self.scope != self.module && !self.ir.inline.contains_key(&self.scope);
-        let scope = self.scope.clone();
-        for (local, path, star) in self.use_paths(n) {
-            if star {
-                match self.ir.inline.get_mut(&self.module) {
-                    Some(stars) => stars.push(path),
-                    None => self.ir.stars.push(path),
-                }
+    fn use_declaration(&mut self, n: Node) {
+        let line = n.line();
+        let (scope, module) = (self.scope, self.module);
+        let nested = scope != module && !self.ir.inline.has(scope);
+        for Used { local, path } in self.use_paths(n) {
+            let Some(local) = local else {
+                let own = self.ir.inline.get_mut(module);
+                own.unwrap_or(&mut self.ir.stars).push(path);
                 continue;
-            }
-            self.mention(
-                path.rsplit('.')
-                    .next()
-                    .unwrap_or(&path)
-                    .to_string()
-                    .as_str(),
-            );
-            self.ir.names.insert(local.clone());
-            self.bind(&scope, &local, Binding::Import(path.clone()));
+            };
+            let (source, last) = self.names.cut(path, '.');
+            self.mention(last);
+            self.ir.names.insert(local);
+            self.bind(scope, local, Binding::Import(path));
             self.ir.imports.push(Import {
-                source: parent_of(&path).into(),
+                source,
                 target: path,
                 line,
                 nested,
                 local,
-                module: (self.module != self.ir.module).then(|| self.module.clone()),
+                module: (module != self.ir.module).then_some(module),
             });
         }
     }
 
-    pub(super) fn variable(&mut self, n: Node, sym: &str, kind: &'static str, scope: &str) {
-        let name = sym.rsplit('.').next().unwrap_or(sym).to_string();
+    /// A constant or a static, in the scope or type it is a member of.
+    pub(super) fn variable(&mut self, n: Node, kind: &'static str, scope: Sym) {
+        let name = self.name_of(n);
+        let sym = self.within(scope, name);
         self.def(n, sym, kind, scope);
-        let ann = n.child_by_field_name("type").map(|t| self.ty(t));
-        let value = n.child_by_field_name("value");
-        let saved = (
-            std::mem::replace(&mut self.owner, sym.into()),
-            std::mem::replace(&mut self.ctx, "header"),
-        );
-        let v = value.map_or(Expr::Absent, |v| self.conv(v));
-        if let Some(v) = value {
+        let ann = n.get(Field::Type).map(|t| self.ty(t));
+        let saved = (self.owner, self.ctx);
+        (self.owner, self.ctx) = (sym, "header");
+        let mut value = Expr::Absent;
+        if let Some(v) = n.get(Field::Value) {
+            value = self.conv(v);
             self.walk(v);
         }
         (self.owner, self.ctx) = saved;
-        let m = self.module.clone();
-        self.bind(
-            scope,
-            &name,
-            Binding::Var {
-                kind: VarKind::Var,
-                sym: sym.into(),
-                value: v,
-                ann,
-                scope: m,
-            },
-        );
-        let vis = self.visibility(n);
-        self.ir.visibility.push((sym.into(), vis));
+        self.bind_var(scope, name, sym, value, ann);
+        self.ir.visibility.push((sym, self.visibility(n)));
     }
 }

@@ -1,92 +1,89 @@
-//! Statements, visited in the reference's order.
+//! Statements.
 
 use super::*;
+use ruff_python_ast::{Alias, Pattern};
 
-impl<'a> Parser<'a> {
+impl Parser<'_> {
     pub(super) fn body(&mut self, stmts: &[Stmt]) {
         for s in stmts {
             self.stmt(s);
         }
     }
 
-    pub(super) fn stmt(&mut self, n: &Stmt) {
+    fn stmt(&mut self, n: &Stmt) {
         grasp_syntax::deep(|| self.stmt_at(n))
     }
 
-    pub(super) fn stmt_at(&mut self, n: &Stmt) {
-        match &n.kind {
-            S::FunctionDef(d) => self.function(d, n),
-            S::ClassDef(c) => self.classdef(c, n),
-            S::Import(names) => self.import(names, n.pos.line),
-            S::ImportFrom(module, names, level) => {
-                self.import_from(module.as_deref(), names, *level, n.pos.line)
+    fn stmt_at(&mut self, n: &Stmt) {
+        match n {
+            Stmt::FunctionDef(d) => self.function(d, n),
+            Stmt::ClassDef(c) => self.classdef(c, n),
+            Stmt::Import(i) => self.import(&i.names, self.src.line(n.start())),
+            Stmt::ImportFrom(i) => {
+                let module = i.module.as_ref().map(|m| m.as_str());
+                self.import_from(module, &i.names, i.level, self.src.line(n.start()));
             }
-            S::Assign(targets, value) => {
-                let last = targets.len().saturating_sub(1);
-                for (i, t) in targets.iter().enumerate() {
-                    self.assign(t, Some(value), None, n, i == last);
+            Stmt::Assign(a) => {
+                let last = a.targets.len().saturating_sub(1);
+                for (i, t) in a.targets.iter().enumerate() {
+                    self.assign(t, Some(&a.value), None, n, i == last);
                 }
             }
-            S::AnnAssign(t, a, v) => self.assign(t, v.as_ref(), Some(a), n, true),
-            S::TypeAlias(name, type_params, value) => {
-                self.type_params(type_params, &self.scope.clone());
-                self.assign(name, Some(value), None, n, true);
+            Stmt::AnnAssign(a) => {
+                self.assign(&a.target, a.value.as_deref(), Some(&a.annotation), n, true);
             }
-            S::For(t, iter, body, orelse) => {
-                self.bind_target(t, None, None, VarKind::Var);
-                if !matches!(t.kind, E::Name(_)) {
-                    self.expr(t);
+            Stmt::TypeAlias(t) => {
+                self.type_params(t.type_params.as_deref(), self.at.scope);
+                self.assign(&t.name, Some(&t.value), None, n, true);
+            }
+            Stmt::For(f) => {
+                self.bind_target(&f.target, None, None, VarKind::Var);
+                if !f.target.is_name_expr() {
+                    self.expr(&f.target);
                 }
-                self.expr(iter);
-                self.body(body);
-                self.body(orelse);
+                self.expr(&f.iter);
+                self.body(&f.body);
+                self.body(&f.orelse);
             }
-            S::With(items, body) => {
-                for i in items {
-                    self.expr(&i.context);
-                    if let Some(v) = &i.vars {
-                        let value = self
-                            .want
-                            .has(ir::Want::LINK)
-                            .then(|| self.conv(&i.context, false));
+            Stmt::With(w) => {
+                for i in &w.items {
+                    self.expr(&i.context_expr);
+                    if let Some(v) = &i.optional_vars {
+                        let links = self.want.has(ir::Want::LINK);
+                        let value = links.then(|| self.conv(&i.context_expr, false));
                         self.bind_target(v, value, None, VarKind::Ctx);
-                        if !matches!(v.kind, E::Name(_)) {
+                        if !v.is_name_expr() {
                             self.expr(v);
                         }
                     }
                 }
-                self.body(body);
+                self.body(&w.body);
             }
-            S::Raise(exc, cause) => self.raise(n, exc.as_ref(), cause.as_ref()),
-            _ => {
-                for c in Node::Stmt(n).children() {
-                    self.child(c);
-                }
-            }
+            Stmt::Raise(r) => self.raise(n, r.exc.as_deref(), r.cause.as_deref()),
+            _ => Node::Stmt(n).children(&mut |c| self.child(c)),
         }
     }
 
     /// `import a.b` binds `a`; `import a.b as c` binds `c` to `a.b`.
-    fn import(&mut self, names: &[ast::Alias], line: u32) {
+    fn import(&mut self, names: &[Alias], line: u32) {
         for a in names {
-            let local = a.asname.clone().unwrap_or_else(|| a.name.clone());
-            self.record_import(&a.name, line, &local, &a.name);
-            let first = a.name.split('.').next().unwrap_or("").to_string();
-            let target = if a.asname.is_some() {
-                a.name.clone()
-            } else {
-                first.clone()
+            let name = a.name.as_str();
+            let first = name.split('.').next().unwrap_or("");
+            let (local, bound, target) = match &a.asname {
+                Some(n) => (n.as_str(), n.as_str(), name),
+                None => (name, first, first),
             };
-            let bound = a.asname.clone().unwrap_or(first);
-            self.bind(&bound, Binding::Import(target), None);
+            let (name, target) = (self.names.get(name), self.names.get(target));
+            self.record_import(name, line, local, name);
+            self.bind(bound, Binding::Import(target), self.at.scope);
         }
     }
 
     /// `from m import x`, relative to this module when `level` dots lead.
-    fn import_from(&mut self, module: Option<&str>, names: &[ast::Alias], level: u32, line: u32) {
+    fn import_from(&mut self, module: Option<&str>, names: &[Alias], level: u32, line: u32) {
         let mut base = module.unwrap_or_default().to_string();
         if level > 0 {
-            let mut parts: Vec<String> = self.module.split('.').map(String::from).collect();
+            let mut parts: Vec<&str> = self.names[self.module].split('.').collect();
             let drop = level as i64 - self.is_pkg as i64;
             if drop != 0 {
                 // Python's parts[:len(parts) - drop], negative ends included.
@@ -97,23 +94,24 @@ impl<'a> Parser<'a> {
                 }
                 parts.truncate(k.min(len) as usize);
             }
-            parts.extend(module.map(String::from));
+            parts.extend(module);
             base = parts.join(".");
         }
+        let source = self.names.get(&base);
         for a in names {
-            if a.name == "*" {
-                self.ir.stars.push(base.clone());
-                self.record_import(&base.clone(), line, "*", &base.clone());
-            } else {
-                let target = if base.is_empty() {
-                    a.name.clone()
-                } else {
-                    format!("{base}.{}", a.name)
-                };
-                let local = a.asname.clone().unwrap_or_else(|| a.name.clone());
-                self.record_import(&target, line, &local, &base.clone());
-                self.bind(&local, Binding::Import(target), None);
+            let name = a.name.as_str();
+            if name == "*" {
+                self.record_import(source, line, "*", source);
+                self.ir.stars.push(source);
+                continue;
             }
+            let target = match base.is_empty() {
+                true => self.names.get(name),
+                false => self.names.join(source, '.', name),
+            };
+            let local = a.asname.as_ref().map_or(name, |n| n.as_str());
+            self.record_import(target, line, local, source);
+            self.bind(local, Binding::Import(target), self.at.scope);
         }
     }
 
@@ -121,16 +119,16 @@ impl<'a> Parser<'a> {
         if self.want.has(ir::Want::RAISES)
             && let Some(e) = exc
         {
-            let f = match &e.kind {
-                E::Call(f, ..) => &**f,
+            let f = match e {
+                Expr::Call(c) => &*c.func,
                 _ => e,
             };
             let r = ir::Raise {
-                owner: self.owner.clone(),
-                line: n.pos.line,
-                in_handler: self.handler,
+                owner: self.at.owner,
+                line: self.src.line(n.start()),
+                in_handler: self.at.handler,
                 expr: self.conv(f, false),
-                scope: self.scope.clone(),
+                scope: self.at.scope,
             };
             self.ir.raises.push(r);
         }
@@ -139,34 +137,50 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// What a statement or expression with nothing of its own to record holds.
     pub(super) fn child(&mut self, c: Node) {
         match c {
             Node::Stmt(s) => self.stmt(s),
             Node::Expr(e) => self.expr(e),
+            Node::Elif(_) => c.children(&mut |g| self.child(g)),
             Node::Handler(h) => {
                 if let Some(name) = &h.name {
                     self.bind_unknown(name);
                 }
-                let old = self.save();
-                self.handler = true;
-                for g in c.children() {
-                    self.child(g);
-                }
-                self.restore(old);
+                let handler = std::mem::replace(&mut self.at.handler, true);
+                c.children(&mut |g| self.child(g));
+                self.at.handler = handler;
             }
             Node::Case(case) => {
-                for name in case.pattern.names() {
-                    self.bind_unknown(name);
-                }
-                for g in c.children() {
-                    self.child(g);
-                }
+                self.bind_pattern(&case.pattern);
+                c.children(&mut |g| self.child(g));
             }
-            _ => {}
         }
     }
 
-    pub(super) fn assign(
+    /// The names `x`, `p as x` and `*x` bind.
+    fn bind_pattern(&mut self, p: &Pattern) {
+        match p {
+            Pattern::MatchAs(a) => {
+                a.name.iter().for_each(|n| self.bind_unknown(n));
+                a.pattern.iter().for_each(|p| self.bind_pattern(p));
+            }
+            Pattern::MatchStar(s) => s.name.iter().for_each(|n| self.bind_unknown(n)),
+            Pattern::MatchSequence(s) => s.patterns.iter().for_each(|p| self.bind_pattern(p)),
+            Pattern::MatchOr(o) => o.patterns.iter().for_each(|p| self.bind_pattern(p)),
+            Pattern::MatchMapping(m) => {
+                m.key_pattern_pairs()
+                    .for_each(|(_, p)| self.bind_pattern(p));
+            }
+            Pattern::MatchClass(c) => {
+                let items = c.arguments.items.iter();
+                items.for_each(|i| self.bind_pattern(i.pattern()));
+            }
+            Pattern::MatchValue(_) | Pattern::MatchSingleton(_) => {}
+        }
+    }
+
+    fn assign(
         &mut self,
         target: &Expr,
         value: Option<&Expr>,
@@ -174,68 +188,37 @@ impl<'a> Parser<'a> {
         node: &Stmt,
         visit_value: bool,
     ) {
-        if let (
-            Some(Expr {
-                kind: E::Call(f, args, _),
-                ..
-            }),
-            E::Name(id),
-        ) = (value, &target.kind)
+        if let (Some(Expr::Call(c)), Expr::Name(id)) = (value, target)
+            && let [_, base] = &*c.arguments.args
+            && last_name(&c.func) == "NewType"
         {
-            let fname = match &f.kind {
-                E::Attribute(_, a) => a.as_str(),
-                E::Name(n) => n.as_str(),
-                _ => "",
-            };
-            if args.len() == 2 && fname == "NewType" {
-                // X = NewType("X", Base) is a distinct type below Base.
-                let sym = format!("{}.{id}", self.scope);
-                self.def(&sym, "class", node.pos.line);
-                self.bind(id, Binding::Def(sym.clone()), None);
-                let base = self.conv(&args[1], true);
-                self.ir
-                    .bases
-                    .insert(sym.clone(), (self.scope.clone(), vec![base]));
-                let scope = self.scope.clone();
-                self.new_scope(&sym, ScopeKind::Class, &scope);
-                if visit_value {
-                    self.expr(f);
-                    args.iter().for_each(|x| self.expr(x));
-                }
-                if let Some(a) = ann {
-                    self.expr(a);
-                }
-                return;
+            // X = NewType("X", Base) is a distinct type below Base.
+            let (sym, scope) = (self.here(&id.id), self.at.scope);
+            self.def(sym, "class", node);
+            self.bind(&id.id, Binding::Def(sym), scope);
+            let base = self.conv(base, true);
+            self.ir.bases.insert(sym, (scope, vec![base]));
+            self.ir.new_scope(sym, ScopeKind::Class, Some(scope));
+            if visit_value {
+                self.expr(&c.func);
+                c.arguments.args.iter().for_each(|x| self.expr(x));
             }
+            ann.into_iter().for_each(|a| self.expr(a));
+            return;
         }
-        let value_ir = if self.want.has(ir::Want::LINK) {
-            Some(value.map_or(ir::Expr::Absent, |v| self.conv(v, false)))
-        } else {
-            None
-        };
-        let ann_ir = if self.want.has(ir::Want::LINK) {
-            ann.map(|a| self.conv(a, true))
-        } else {
-            None
-        };
+        let links = self.want.has(ir::Want::LINK);
+        let value_ir = links.then(|| value.map_or(Ex::Absent, |v| self.conv(v, false)));
+        let ann_ir = ann.filter(|_| links).map(|a| self.conv(a, true));
         let sym = self.bind_target(target, value_ir, ann_ir, VarKind::Var);
-        let kind = self.scope_kind();
-        let parts: Vec<&Expr> = value
-            .filter(|_| visit_value)
-            .into_iter()
-            .chain(ann)
-            .collect();
+        let parts = value.filter(|_| visit_value).into_iter().chain(ann);
         match sym {
-            Some(sym) if kind != ScopeKind::Function => {
-                self.def(&sym, "variable", node.pos.line);
-                let old = self.save();
-                (self.owner, self.ctx) = (sym, "header");
-                parts.iter().for_each(|x| self.expr(x));
-                self.restore(old);
+            Some(sym) if self.scope_kind() != ScopeKind::Function => {
+                self.def(sym, "variable", node);
+                parts.for_each(|x| self.within_expr(x, sym, "header", None));
             }
-            _ => parts.iter().for_each(|x| self.expr(x)),
+            _ => parts.for_each(|x| self.expr(x)),
         }
-        if !matches!(target.kind, E::Name(_)) {
+        if !target.is_name_expr() {
             self.expr(target);
         }
     }

@@ -1,226 +1,102 @@
-//! Python source to grasp IR using tree-sitter-python.
+//! Python source to grasp IR, read with ruff's parser.
 //!
-//! Known differences from CPython, each rare in real code:
-//! - A source encoding that is neither UTF-8 nor a single-byte codec (`coding: shift_jis`,
-//!   `coding: utf-16`): the file does not parse. See codecs.rs.
-//! - Type parameter defaults (PEP 696, e.g. `class A[T = int]`) are not yet supported by
-//!   upstream `tree-sitter-python` 0.25.
-//! - CPython refuses more than tree-sitter's grammar does. check.rs and the lowering refuse
-//!   known invalid forms.
+//! Known difference from CPython, rare in real code: a source encoding that is neither UTF-8 nor
+//! a single-byte codec (`coding: shift_jis`, `coding: utf-16`) does not parse. See codecs.rs.
 
-mod ast;
-mod check;
 mod codecs;
 mod extract;
-mod lower;
 mod semantics;
+mod source;
 mod strings;
-mod text;
+mod tree;
 
-pub use extract::{is_test_file, module_name};
-use grasp_ir::{Ir, Want};
-use lower::Lower;
+pub use extract::is_test_file;
+pub use extract::roots::{Roots, is_project_file};
+use grasp_ir::{Ir, Numbered, Want};
+use ruff_python_ast::Stmt;
+use ruff_text_size::Ranged;
+use source::Source;
 use std::borrow::Cow;
-use tree_sitter::{Node, Parser};
+use std::rc::Rc;
+use tree::{Node, Tree};
 
-thread_local! {
-    static PARSER: std::cell::RefCell<Option<Parser>> = const { std::cell::RefCell::new(None) };
-}
-
-fn tree(source: &[u8]) -> Result<tree_sitter::Tree, String> {
-    let parsed = PARSER.with_borrow_mut(|slot| {
-        if slot.is_none() {
-            let mut p = Parser::new();
-            p.set_language(&tree_sitter_python::LANGUAGE.into())
-                .map_err(|e| e.to_string())?;
-            *slot = Some(p);
-        }
-        Ok::<_, String>(slot.as_mut().and_then(|p| p.parse(source, None)))
-    })?;
-    let t = parsed.ok_or("the parser gave up")?;
-    if t.root_node().has_error() {
-        return Err(format!(
-            "SyntaxError: line {}",
-            grasp_syntax::first_error(t.root_node())
-        ));
+/// The text with every `\r` that ends a line by itself made `\n`, which is as long.
+fn newlines(text: Cow<str>) -> Cow<str> {
+    if memchr::memchr(b'\r', text.as_bytes()).is_none() {
+        return text;
     }
-    Ok(t)
-}
-
-fn comments(n: Node, out: &mut Vec<(usize, usize)>) {
-    let mut c = n.walk();
-    let mut stack = vec![n];
-    while let Some(n) = stack.pop() {
-        if n.kind() == "comment" {
-            out.push((n.start_byte(), n.end_byte()));
-            continue;
-        }
-        let kids: Vec<Node> = n.children(&mut c).collect();
-        stack.extend(kids.into_iter().rev());
+    let mut chars = text.chars().peekable();
+    let mut out = String::with_capacity(text.len());
+    while let Some(c) = chars.next() {
+        let alone = c == '\r' && chars.peek() != Some(&'\n');
+        out.push(if alone { '\n' } else { c });
     }
-}
-
-/// A string annotation as `ast.parse(s, mode="eval")` reads it, or None where that fails.
-fn snippet(s: &str) -> Option<ast::Expr> {
-    if s.contains('\0') {
-        return None;
-    }
-    // A first real line that is indented is an IndentationError.
-    let first = s.lines().find(|l| {
-        let t = l.trim_start_matches([' ', '\t', '\x0c']);
-        !t.is_empty() && !t.starts_with('#')
-    })?;
-    if first.starts_with([' ', '\t']) {
-        return None;
-    }
-    let t = tree(s.as_bytes()).ok()?;
-    check::source(&t, s.as_bytes()).ok()?;
-    let root = t.root_node();
-    let mut c = root.walk();
-    let stmts: Vec<Node> = root
-        .named_children(&mut c)
-        .filter(|n| n.kind() != "comment")
-        .collect();
-    let [stmt] = stmts.as_slice() else {
-        return None;
-    };
-    // Its offsets are its own, not the file's: placed past the file, its calls are numbered 0.
-    let lower = Lower::new(s.as_bytes(), SNIPPET);
-    let e = match lower.statement(*stmt).ok()?.kind {
-        ast::S::Expr(e) => e,
-        _ => return None,
-    };
-    if matches!(
-        e.kind,
-        ast::E::Starred(_) | ast::E::NamedExpr(..) | ast::E::Yield(_) | ast::E::YieldFrom(_)
-    ) {
-        return None;
-    }
-    Some(e)
-}
-
-const SNIPPET: usize = 1 << 48;
-
-fn lone_cr(source: &[u8]) -> Vec<u8> {
-    let mut out = source.to_vec();
-    for i in 0..out.len() {
-        if out[i] == b'\r' && out.get(i + 1) != Some(&b'\n') {
-            out[i] = b'\n';
-        }
-    }
-    out
+    Cow::Owned(out)
 }
 
 /// Many files' IRs, in their order, parsed on every core.
 pub fn parse_many(files: &[(String, Vec<u8>)]) -> Vec<Ir> {
-    parse_many_with(files, Want::ALL)
+    grasp_syntax::par_map(files, |(path, source)| parse(path, source))
 }
 
-/// Many files' IRs, extracting only the optional semantic facts in `want`.
-pub fn parse_many_with(files: &[(String, Vec<u8>)], want: Want) -> Vec<Ir> {
-    grasp_syntax::par_map(files, |(path, source)| parse_with(path, source, want))
+/// Many files' IRs, given their paths, modules and contents, extracting only the optional
+/// semantic facts in `want`.
+pub fn parse_many_with(files: &[(String, String, Vec<u8>)], want: Want) -> Vec<Ir> {
+    grasp_syntax::par_map(files, |(path, module, source)| {
+        read(path, module, source, want).text()
+    })
 }
 
 /// One file's IR. A file that does not parse gives an IR with only `error` set.
 pub fn parse(path: &str, source: &[u8]) -> Ir {
-    parse_with(path, source, Want::ALL)
+    let module = Roots::default().module_name(path);
+    read(path, &module, source, Want::ALL).text()
 }
 
-/// One file's IR, extracting only the optional semantic facts in `want`.
-pub fn parse_with(path: &str, source: &[u8], want: Want) -> Ir {
-    match read(path, source, want) {
-        Ok(ir) => ir,
-        Err(e) => Ir {
-            path: path.into(),
-            module: module_name(path),
-            error: Some(e),
-            lang: "python",
-            ..Default::default()
-        },
-    }
+/// The IR of the file at `path`, which is `module`, with its names in a table, extracting only
+/// the optional semantic facts in `want`.
+pub fn read(path: &str, module: &str, source: &[u8], want: Want) -> Numbered {
+    let empty = |error| Numbered::empty(path, module, "python", error);
+    extract(empty(None), source, want).unwrap_or_else(|e| empty(Some(e)))
 }
 
-fn read(path: &str, source: &[u8], want: Want) -> Result<Ir, String> {
-    if source.contains(&0) {
+fn extract(mut file: Numbered, source: &[u8], want: Want) -> Result<Numbered, String> {
+    if memchr::memchr(0, source).is_some() {
         return Err("SyntaxError: source code cannot contain null bytes".into());
     }
-    // Lines are counted in the file as it is, everything else in its text as UTF-8.
-    let original = source;
-    let decoded = codecs::decode(source)?;
-    let source: &[u8] = &decoded;
-    // A lone \r ends a line for Python, not for tree-sitter. \n is as long, so offsets hold.
-    let lines: Cow<[u8]> = match source.windows(2).any(|w| w[0] == b'\r' && w[1] != b'\n')
-        || source.ends_with(b"\r")
-    {
-        true => Cow::Owned(lone_cr(source)),
-        false => Cow::Borrowed(source),
-    };
-    let t = tree(&lines)?;
-    if !want.needs_ast() {
-        let newlines = original.iter().filter(|&&c| c == b'\n').count();
-        let mut ir = Ir {
-            path: path.into(),
-            module: module_name(path),
-            lines: (newlines + usize::from(!original.is_empty() && !original.ends_with(b"\n")))
-                as u32,
-            lang: "python",
-            ..Default::default()
-        };
-        semantics::populate(&mut ir, t.root_node(), &lines, want);
-        return Ok(ir);
+    let text = newlines(codecs::decode(source)?);
+    let mut tree = Tree::parse(&text)?;
+    let src = Rc::new(Source::new(text, std::mem::take(&mut tree.calls)));
+    if want.needs_ast() {
+        file = extract::Parser::run(file, &tree, src.clone(), want);
     }
-    check::source(&t, &lines)?;
-    let body = Lower::new(&lines, 0).block(t.root_node())?;
-    if check::depth(&body) > check::MAX_DEPTH {
-        return Err(format!(
-            "RecursionError: nested deeper than {}",
-            check::MAX_DEPTH
-        ));
+    semantics::populate(&mut file, tree.body(), &src, want);
+    if want.has(Want::NAMES) {
+        file.name_params();
     }
-    let mut spans = vec![];
-    if want.has(Want::BODIES) && source.contains(&b'#') {
-        comments(t.root_node(), &mut spans);
-    }
-    let text = text::Text {
-        source,
-        comments: spans,
-    };
-    let mut ir = extract::Parser::run(path, &body, &text, &snippet, want);
-    semantics::populate(&mut ir, t.root_node(), &lines, want);
-    ir.trim(want);
-    let newlines = original.iter().filter(|&&c| c == b'\n').count();
-    ir.lines = (newlines + usize::from(!original.is_empty() && !original.ends_with(b"\n"))) as u32;
-    Ok(ir)
+    file.ir.trim(want);
+    // Lines are counted in the file as it is.
+    let newlines = memchr::memchr_iter(b'\n', source).count();
+    let unfinished = !source.is_empty() && !source.ends_with(b"\n");
+    file.ir.lines = (newlines + usize::from(unfinished)) as u32;
+    Ok(file)
 }
 
 /// The lines of the function or class whose `def` or `class` is on `line`, decorators
 /// included: (first, last), as `ast` numbers them.
 pub fn definition(source: &[u8], line: usize) -> Option<(usize, usize)> {
-    let t = tree(&codecs::decode(source).ok()?).ok()?;
-    let mut c = t.root_node().walk();
-    let mut todo = vec![t.root_node()];
-    while let Some(n) = todo.pop() {
-        if matches!(n.kind(), "function_definition" | "class_definition")
-            && n.start_position().row + 1 == line
-        {
-            let start = match n.parent() {
-                Some(p) if p.kind() == "decorated_definition" => p.start_position().row + 1,
-                _ => line,
-            };
-            let body = n.child_by_field_name("body").unwrap_or(n);
-            // The last statement, not a comment after it.
-            let mut bc = body.walk();
-            let last = body
-                .named_children(&mut bc)
-                .filter(|k| k.kind() != "comment")
-                .last()
-                .unwrap_or(body);
-            return Some((start.min(line), last.end_position().row + 1));
-        }
-        if n.start_position().row < line {
-            let kids: Vec<Node> = n.children(&mut c).collect();
-            todo.extend(kids.into_iter().rev());
-        }
+    let text = newlines(codecs::decode(source).ok()?);
+    let tree = Tree::parse(&text).ok()?;
+    let src = Source::new(Cow::Borrowed(&text), vec![]);
+    let mut found = None;
+    for s in tree.body() {
+        Node::Stmt(s).walk(|n| {
+            if let Node::Stmt(s @ (Stmt::FunctionDef(_) | Stmt::ClassDef(_))) = n
+                && src.line(src.defined(s)) as usize == line
+            {
+                found = Some((src.line(s.start()) as usize, src.line(s.end()) as usize));
+            }
+        });
     }
-    None
+    found
 }

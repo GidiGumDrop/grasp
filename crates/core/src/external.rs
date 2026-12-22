@@ -10,6 +10,15 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
+/// Facts from outside the source tree: which there are, which predicates that covers, and
+/// what was wrong with their files.
+#[derive(Default)]
+pub(crate) struct ExternalData {
+    pub facts: Vec<String>,
+    pub provided: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Val {
     Int(i64),
