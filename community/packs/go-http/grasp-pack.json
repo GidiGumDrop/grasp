@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "go-http",
+  "version": "1.0.0",
+  "summary": "Go HTTP clients and servers without any timeout",
+  "license": "Apache-2.0",
+  "languages": ["go"],
+  "grasp": ">=0.2.0"
+}

@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "django",
+  "version": "1.0.0",
+  "summary": "SQL and HTML built from values, and views that lost their login",
+  "license": "Apache-2.0",
+  "languages": ["python"],
+  "grasp": ">=0.2.0"
+}

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Predicates rules define for grasp to read. was/1 wraps any fact from the base revision.
-const INTERFACE: [(&str, usize); 14] = [
+pub(crate) const INTERFACE: [(&str, usize); 14] = [
     ("rule", 2),
     ("advice", 1),
     ("external", 2),

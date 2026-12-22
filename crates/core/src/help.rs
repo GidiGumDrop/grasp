@@ -13,7 +13,7 @@ pub struct Command {
 }
 
 /// An option: how it is written, and what it does.
-const OPTIONS: [(&str, &str); 47] = [
+const OPTIONS: [(&str, &str); 52] = [
     (
         "--base REV",
         "compare with REV (auto selects a Git merge base for check)",
@@ -51,6 +51,17 @@ const OPTIONS: [(&str, &str); 47] = [
     ("--no-examples", "leave out example code"),
     ("--pack NAME", "add this pack of rules"),
     ("--list-packs", "name the packs there are"),
+    ("--rev REV", "a branch, tag or commit"),
+    ("--dir DIR", "the pack's directory in the repository"),
+    (
+        "--catalog FILE",
+        "use this list of packs instead of grasp's",
+    ),
+    (
+        "--sha256 HEX",
+        "fail if the pack does not have this checksum",
+    ),
+    ("--force", "give up changes made here to a pack's files"),
     ("--no-baseline", "do not accept what is found today"),
     ("--commits N", "how many commits to look at"),
     ("--out FILE", "write here"),
@@ -121,7 +132,7 @@ const fn command(
     }
 }
 
-const START: [Command; 4] = [
+const START: [Command; 5] = [
     command(
         "scan",
         "[root]",
@@ -149,6 +160,19 @@ const START: [Command; 4] = [
         "show what the rules would have caught in past commits",
         "",
         &["--commits N"],
+    ),
+    command(
+        "pack",
+        "[search [word]] [add PACK] [list] [update [name]]",
+        "find, add and update rules that others wrote",
+        "PACK is a name that search shows, a directory such as ./rules, or a Git address. What is\nadded is pinned to a commit and checksums in .grasp/packs.lock.json. No code in it is run,\nand an update keeps what you changed or stops.",
+        &[
+            "--rev REV",
+            "--dir DIR",
+            "--catalog FILE",
+            "--sha256 HEX",
+            "--force",
+        ],
     ),
 ];
 

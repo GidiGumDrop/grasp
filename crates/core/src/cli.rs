@@ -80,6 +80,7 @@ pub fn run(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Resu
         "lock" => run_lock(a, out),
         "scip" => run_scip(a, out),
         "osv" => run_osv(a, out),
+        "pack" => crate::external_packs::run(a, out),
         _ => Err(Failure::Usage(format!("{} is not run here", a.cmd))),
     }
 }

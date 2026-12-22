@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "react-19",
+  "version": "1.0.0",
+  "summary": "calls that React 19 removed",
+  "license": "Apache-2.0",
+  "languages": ["typescript"],
+  "grasp": ">=0.2.0"
+}

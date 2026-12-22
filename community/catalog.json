@@ -1,0 +1,49 @@
+{
+  "format": 1,
+  "packs": [
+    {
+      "name": "django",
+      "version": "1.0.0",
+      "summary": "SQL and HTML built from values, and views that lost their login",
+      "languages": [
+        "python"
+      ],
+      "git": "https://github.com/GidiGumDrop/grasp",
+      "dir": "community/packs/django",
+      "sha256": "9451cc6d3b82c03f7c4179411a6eb1642ec7e8c647bf482c693304a78cad0a3f"
+    },
+    {
+      "name": "go-http",
+      "version": "1.0.0",
+      "summary": "Go HTTP clients and servers without any timeout",
+      "languages": [
+        "go"
+      ],
+      "git": "https://github.com/GidiGumDrop/grasp",
+      "dir": "community/packs/go-http",
+      "sha256": "047f1a6e193942dcf0201e9445b757bab6d4e4af7729ea4aadda03c74a674ab8"
+    },
+    {
+      "name": "react-19",
+      "version": "1.0.0",
+      "summary": "calls that React 19 removed",
+      "languages": [
+        "typescript"
+      ],
+      "git": "https://github.com/GidiGumDrop/grasp",
+      "dir": "community/packs/react-19",
+      "sha256": "a567bccad9dfcf2b27447af97b666a59a545d11c56caea73ea7361032a7a5da8"
+    },
+    {
+      "name": "requests",
+      "version": "1.0.0",
+      "summary": "HTTP calls made with requests that can wait forever",
+      "languages": [
+        "python"
+      ],
+      "git": "https://github.com/GidiGumDrop/grasp",
+      "dir": "community/packs/requests",
+      "sha256": "e829398347b6ac1aa2eb2abb782a2b077ad92e56ff2c8bc94106c4e5fa67684d"
+    }
+  ]
+}

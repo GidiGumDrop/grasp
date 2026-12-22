@@ -9,6 +9,7 @@ pub mod check;
 pub mod cli;
 pub mod connect;
 pub mod external;
+pub mod external_packs;
 pub mod facts;
 pub mod guard;
 pub mod help;
