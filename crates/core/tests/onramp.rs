@@ -328,7 +328,11 @@ fn connecting_adds_to_what_is_there() {
     let agents = read("AGENTS.md");
     assert!(agents.starts_with("# Guide\n\nUse the client.\n\n<!-- grasp -->\n## Code rules"));
     assert_eq!(read("CLAUDE.md"), "@AGENTS.md\n");
-    assert!(read(".github/workflows/grasp.yml").contains("branches: [main]"));
+    let workflow = read(".github/workflows/grasp.yml");
+    assert!(workflow.contains("branches: [main]"));
+    let version = env!("CARGO_PKG_VERSION");
+    assert!(workflow.contains(&format!("GidiGumDrop/grasp@v{version}")));
+    assert!(workflow.contains(&format!("version: v{version}")));
     let hook = read(".git/hooks/pre-commit");
     assert_eq!(hook, "#!/bin/sh\nexec grasp check --base HEAD\n");
 
@@ -403,11 +407,175 @@ fn an_agent_hears_of_what_it_broke() {
         0,
     );
     assert!(said.starts_with("{\"systemMessage\":"), "{said}");
-    run_in(t.path(), &["hook"], "{}", 2);
+    run_in(t.path(), &["hook"], "", 2);
 }
 
 #[test]
 fn the_version_is_known() {
     let out = run_grasp(&["--version"]);
     assert_eq!(text(&out), format!("grasp {}\n", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn scan_leaves_no_rules_or_cache_and_respects_existing_files() {
+    let t = project("scan");
+    let root = t.path();
+    let before = run_git(root, &["status", "--porcelain", "-uall"]).stdout;
+    let result = run_in(root, &["scan", "--commits", "2"], "", 0);
+    assert!(
+        result.contains("app.redis_store") && result.contains("Previewed"),
+        "{result}"
+    );
+    assert!(
+        result.contains("Hide what goes wrong") && result.contains("no-swallowed-errors"),
+        "{result}"
+    );
+    assert_eq!(
+        run_git(root, &["status", "--porcelain", "-uall"]).stdout,
+        before
+    );
+    assert!(!root.join(".grasp").exists());
+    t.write(".grasp/keep.lp", "% local file");
+    let result = run_in(root, &["scan", "--commits", "0"], "", 0);
+    assert!(!result.contains("would have flagged"));
+    assert_eq!(
+        std::fs::read_to_string(root.join(".grasp/keep.lp")).unwrap(),
+        "% local file"
+    );
+    assert_eq!(std::fs::read_dir(root.join(".grasp")).unwrap().count(), 1);
+}
+
+#[test]
+fn guidance_names_the_wrapper_and_a_budget_keeps_whole_rules() {
+    let t = project("compact");
+    let root = t.path();
+    run_in(root, &["init"], "", 0);
+    t.write("app/list_bills.py", "import redis\n");
+    let spec = run_in(root, &["spec", "--path", "app/list_bills.py"], "", 0);
+    let brief = run_in(
+        root,
+        &["spec", "--path", "app/list_bills.py", "--budget", "60"],
+        "",
+        0,
+    );
+    let check = run_in(root, &["check"], "", 1);
+    for text in [&spec, &brief, &check] {
+        assert!(
+            text.contains("import redis only in app.redis_store"),
+            "{text}"
+        );
+    }
+    assert!(
+        brief.starts_with("[error] gateways") && brief.split_whitespace().count() <= 60,
+        "{brief}"
+    );
+    let short = run_in(root, &["spec", "--compact"], "", 0);
+    assert!(!short.contains("Why:") && short.len() < spec.len());
+}
+
+#[test]
+fn an_auto_base_catches_a_committed_regression_and_allows_an_override() {
+    let t = TmpDir::new("auto-base");
+    let root = t.path();
+    run_git(root, &["init", "-b", "main"]);
+    t.write(
+        "test_cart.py",
+        "def test_total():\n    assert total(0) == 0\n    assert total(1) == 7\n",
+    );
+    run_git(root, &["add", "."]);
+    run_git(root, &["commit", "-m", "original"]);
+    run_git(root, &["switch", "-c", "feature"]);
+    run_in(root, &["init"], "", 0);
+    t.write(
+        "test_cart.py",
+        "def test_total():\n    assert total(0) == 0\n",
+    );
+    run_git(root, &["commit", "-am", "lose one assertion"]);
+    let said = run_in(root, &["check", "--base", "auto"], "", 1);
+    assert!(said.contains("no-weakened-tests"), "{said}");
+    run_in(root, &["check", "--base", "HEAD"], "", 0);
+    run_in(root, &["connect", "agents"], "", 0);
+    let guide = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
+    assert!(guide.contains("--base auto") && guide.contains("--compact"));
+}
+
+#[test]
+fn test_rule_filters_examples_and_rejects_mistyped_ids() {
+    let t = TmpDir::new("one-rule");
+    t.write("a.py", "x = 1\n");
+    run_in(t.path(), &["init"], "", 0);
+    let said = run_in(t.path(), &["test", "--rule", "no-eval", "-v"], "", 0);
+    assert!(
+        said.contains("no-eval/") && said.contains("for 1 rule") && !said.contains("tests-assert/"),
+        "{said}"
+    );
+    run_in(t.path(), &["test", "--rule", "no-such-rule"], "", 2);
+}
+
+#[test]
+fn agents_can_limit_guidance_and_inspect_or_test_a_single_rule() {
+    let t = project("mcp-guidance");
+    let root = t.path();
+    run_in(root, &["init"], "", 0);
+    t.write("app/list_bills.py", "import redis\n");
+    let requests = r#"{"id":1,"method":"tools/call","params":{"name":"grasp_spec","arguments":{"path":"app/list_bills.py","budget":50}}}
+{"id":2,"method":"tools/call","params":{"name":"grasp_test","arguments":{"rule":"gateways"}}}
+{"id":3,"method":"tools/call","params":{"name":"grasp_explain","arguments":{"rule":"gateways"}}}
+{"id":4,"method":"tools/call","params":{"name":"grasp_spec","arguments":{"budget":-1}}}
+{"id":5,"method":"tools/call","params":{"name":"grasp_test","arguments":{"rule":false}}}
+"#;
+    let out = run_in(root, &["mcp"], requests, 0);
+    let lines: Vec<_> = out.lines().collect();
+    assert_eq!(lines.len(), 5, "{out}");
+    assert!(
+        lines[0].contains("[error] gateways") && !lines[0].contains("Why:"),
+        "{out}"
+    );
+    assert!(lines[1].contains("for 1 rule"), "{out}");
+    assert!(lines[2].contains("app.redis_store"), "{out}");
+    assert!(lines[3].contains("nonnegative integer"), "{out}");
+    assert!(lines[4].contains("expected a rule ID"), "{out}");
+    let tiny = run_in(root, &["spec", "--budget", "2"], "", 0);
+    assert!(tiny.contains("omitted") && tiny.split_whitespace().count() == 2);
+}
+
+#[test]
+fn editors_get_one_location_per_new_finding_with_the_usual_exit_code() {
+    let t = TmpDir::new("diagnostics");
+    t.write("app.py", "x = eval(input())\n");
+    run_in(t.path(), &["init"], "", 0);
+    let args = &["check", "--format", "gcc", "--errors-only"];
+    assert_eq!(run_in(t.path(), args, "", 0), "");
+    t.write("app.py", "x = eval(input())\ny = eval(other)\n");
+    let line = run_in(t.path(), args, "", 1);
+    assert_eq!(line.lines().count(), 1, "{line}");
+    assert!(line.starts_with("app.py:2: error: [no-eval]"), "{line}");
+    assert!(line.contains("Parse the text"), "{line}");
+}
+
+#[test]
+fn library_clients_can_preview_then_adopt_without_changing_directories() {
+    let t = project("library-guidance");
+    let run = |args: &[&str]| {
+        let flags: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let mut a = grasp_core::options::parse(&flags).ok().unwrap();
+        a.root = t.path().to_path_buf();
+        a.no_cache = true;
+        let mut text = vec![];
+        let code = grasp_core::cli::run(&a, &mut text, None).ok().unwrap();
+        (code, String::from_utf8(text).unwrap())
+    };
+    let (code, preview) = run(&["scan", "--commits", "1"]);
+    assert_eq!(code, 0);
+    assert!(preview.contains("app.redis_store"));
+    assert!(!t.path().join(".grasp").exists());
+    assert_eq!(run(&["init"]).0, 0);
+    t.write("app/cart.py", "import redis\n");
+    let (code, diag) = run(&["check", "--format", "gcc"]);
+    assert_eq!(code, 1);
+    assert!(diag.contains("app/cart.py:1: error: [gateways]"));
+    let (code, spec) = run(&["spec", "--path", "app/cart.py", "--budget", "50"]);
+    assert_eq!(code, 0);
+    assert!(spec.starts_with("[error] gateways"));
+    assert_eq!(run(&["test", "--rule", "gateways"]).0, 0);
 }

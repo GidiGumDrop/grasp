@@ -1,0 +1,78 @@
+name: False positive
+description: Report a rule that flagged valid code.
+title: "[FP]: "
+labels: ["false-positive"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form when a built-in pack rule or self-check rule flags code that should pass.
+        A minimal snippet and `grasp facts --path <file>` output make fixes much faster.
+
+  - type: input
+    id: version
+    attributes:
+      label: grasp version
+      description: Output of `grasp --version` (or commit SHA if built from source).
+      placeholder: "grasp 0.2.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: language
+    attributes:
+      label: Language
+      options:
+        - Python
+        - Rust
+        - TypeScript / JavaScript
+        - Go
+        - Multi-language
+    validations:
+      required: true
+
+  - type: input
+    id: rule
+    attributes:
+      label: Rule ID and pack
+      description: Name of the rule and where it lives (e.g. `no-swallowed-errors` in `errors` pack, or custom `.lp`).
+      placeholder: "no-missing-await (async pack)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: snippet
+    attributes:
+      label: Minimal code example
+      description: Smallest self-contained snippet that reproduces the false positive (include `base` and `head` versions for `--base` diff rules).
+      placeholder: |
+        async def handle():
+            ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual_output
+    attributes:
+      label: Actual `grasp check` output
+      description: Include the command you ran (including flags like `--base` or `--facts`) and its output.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: facts_output
+    attributes:
+      label: "`grasp facts --path <file>` output (optional)"
+      description: Helps distinguish a parser/linker issue from a rule logic bug.
+      render: prolog
+    validations:
+      required: false
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Why this code is valid
+      description: Briefly explain why the rule should allow this pattern.
+    validations:
+      required: true

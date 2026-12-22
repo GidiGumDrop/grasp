@@ -28,10 +28,19 @@ stale() {
   [ -z "$1" ] || [ ! -e "$1" ] || [ -n "$(find crates Cargo.toml Cargo.lock -name target -prune -o -newer "$1" -print 2>/dev/null)" ]
 }
 
+workspace_tests() (
+  # Linked worktree hooks export GIT_DIR and GIT_INDEX_FILE. The test suite
+  # creates independent repositories, so let Git discover each one by cwd.
+  local git_vars
+  git_vars=$(git rev-parse --local-env-vars) || return 1
+  for var in $git_vars; do unset "$var"; done
+  cargo test --workspace -q
+)
+
 if stale "$grasp" || ! git diff --quiet "$base" -- crates Cargo.toml; then
   step "rustfmt" cargo fmt --all --check
   step "clippy" cargo clippy --workspace --all-targets -q -- -D warnings
-  step "cargo test" cargo test --workspace -q
+  step "cargo test" workspace_tests
   if stale "$grasp"; then step "build binary" cargo build --release --bin grasp -q; fi
 fi
 step "grasp check" "$grasp" check --no-server --no-cache --base "$base" --facts .grasp/vulns.jsonl

@@ -6,6 +6,9 @@ exclude("examples/*").
 % The packs' examples, good and bad code. `grasp init` installs them, and tests check them there.
 exclude("crates/core/packs/*").
 
+% The same for packs from the community: crates/core/tests/community.rs checks them.
+exclude("community/*").
+
 % Library code: the Rust crates in crates/ without their tests, examples, and benchmarks.
 rs_lib(M) :- module(M,_,rust), not rs_aside(M).
 rs_aside(M) :- module(M,_,rust), segment(M,("tests";"examples";"benches")).

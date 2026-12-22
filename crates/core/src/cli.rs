@@ -70,13 +70,18 @@ pub fn run(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Resu
         "spec" => crate::spec::spec(a, out, session),
         "baseline" => write_baseline(a, out),
         "test" => crate::spec::test(a, out),
+        "rule" => crate::author::run(a, None, out),
+        "query" => crate::query::run(a, out),
         "lint" => lint(a, out),
         "explain" => explain(a, out),
+        "scan" => crate::init::scan(a, out),
         "init" => crate::init::run(a, out),
         "history" => crate::init::history(a, out),
+        "learn" => crate::learn::history::run(a, out),
         "lock" => run_lock(a, out),
         "scip" => run_scip(a, out),
         "osv" => run_osv(a, out),
+        "pack" => crate::external_packs::run(a, out),
         _ => Err(Failure::Usage(format!("{} is not run here", a.cmd))),
     }
 }
@@ -98,7 +103,12 @@ fn lint(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
 
 fn explain(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
     match a.names.as_slice() {
+        [] if a.trace => {
+            let e = "which rule? grasp explain RULE --trace";
+            return Err(Failure::Usage(e.into()));
+        }
         [] => {}
+        [id] if a.trace => return crate::trace::run(a, id, out),
         [id] => return show::rule(a, id, out),
         [_, more, ..] => {
             let e = format!("one rule at a time: what is `{more}`?");
@@ -219,7 +229,9 @@ fn check(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Result
         .unwrap_or_else(|| profile.default_baseline());
     let (mut res, dir) = outcome(a, session, false)?;
     let v = verdict(a, &mut res, &dir, mode, profile.block_on_unknown())?;
-    if a.format.as_deref() == Some("sarif") {
+    if a.format.as_deref() == Some("gcc") {
+        report::write_gcc(out, &res, &v, a.errors_only, profile.block_on_unknown())?;
+    } else if a.format.as_deref() == Some("sarif") {
         report::write_sarif(out, &res, &v)?;
     } else if a.json || a.format.as_deref() == Some("json") {
         report::write_json(out, &res, &v)?;

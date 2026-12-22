@@ -58,7 +58,15 @@ fn some(names: &[&str]) -> String {
 }
 
 impl Written {
-    fn add(&mut self, rule: &'static str, says: String, facts: &str, text: &str) {
+    fn add(&mut self, rule: &'static str, says: String, facts: &str, text: &str, guide: String) {
+        // Carry the same evidence into spec, check, MCP and SARIF. Escape names as LP strings.
+        let start = format!("fix({}, \"", quoted(rule));
+        let prefix = quoted(&format!("Here, {guide}. "));
+        let text = text.replacen(
+            &start,
+            &format!("{start}{}", &prefix[1..prefix.len() - 1]),
+            1,
+        );
         let _ = write!(self.rules, "\n{facts}\n{text}");
         self.summary.push(Summary { rule, says });
     }
@@ -87,7 +95,29 @@ impl Written {
             false => format!("only in {}", some(&places)),
         };
         let rest = CONFINED.replace("RULE", rule).replace("WHAT", what);
-        self.add(rule, says, &facts, &format!("{text}\n{rest}"));
+        let action = match what {
+            "env" => "read environment variables",
+            "process" => "start processes",
+            _ => "print",
+        };
+        let guide = found
+            .iter()
+            .map(|c| {
+                if c.only_in.is_empty() {
+                    format!("no {} module does this", c.lang)
+                } else {
+                    format!(
+                        "{action} only in {} ({} of {} {} modules)",
+                        c.only_in.join(", "),
+                        c.only_in.len(),
+                        c.of,
+                        c.lang
+                    )
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(". ");
+        self.add(rule, says, &facts, &format!("{text}\n{rest}"), guide);
     }
 }
 
@@ -112,7 +142,19 @@ impl Written {
             [one] => format!("{one} imports nothing built on it"),
             _ => format!("{} import nothing built on them", some(&names)),
         };
-        self.add("layers", says, &facts, LAYERS);
+        let paths = layers
+            .iter()
+            .map(|x| {
+                let mut allowed = vec![x.area.clone()];
+                allowed.extend(x.may.clone());
+                format!(
+                    "{} imports local code only from {}",
+                    x.area,
+                    allowed.join(", ")
+                )
+            })
+            .collect::<Vec<_>>();
+        self.add("layers", says, &facts, LAYERS, paths.join(". "));
         self.examples.extend(example::layer(first));
     }
 
@@ -131,7 +173,13 @@ impl Written {
             names.push(format!("{} only in {}", x.package, x.through));
         }
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        self.add("gateways", some(&names), &facts, GATEWAYS);
+        self.add(
+            "gateways",
+            some(&names),
+            &facts,
+            GATEWAYS,
+            format!("import {}", names.join(", ")),
+        );
         self.examples.extend(example::gateway(first));
     }
 
@@ -147,7 +195,23 @@ impl Written {
             names.push(format!("...{}", example::capital(&x.word)));
         }
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        self.add("class-names", some(&names), &facts, CLASS_NAMES);
+        let guide = endings
+            .iter()
+            .map(|x| {
+                format!(
+                    "end subclasses of {} with {}",
+                    x.base,
+                    example::capital(&x.word)
+                )
+            })
+            .collect::<Vec<_>>();
+        self.add(
+            "class-names",
+            some(&names),
+            &facts,
+            CLASS_NAMES,
+            guide.join(". "),
+        );
         self.examples.extend(example::ending(first));
     }
 }
@@ -173,4 +237,53 @@ pub fn write(l: &Learned) -> Written {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn learned_fixes_name_the_places_and_patterns_a_contributor_can_use() {
+        let lang = "python".to_owned();
+        let learned = Learned {
+            layers: vec![Layer {
+                lang: lang.clone(),
+                area: "domain".into(),
+                may: vec!["model".into()],
+                used_by: 5,
+            }],
+            gateways: vec![Gateway {
+                lang: lang.clone(),
+                package: "redis".into(),
+                through: "app.redis_store".into(),
+                used_by: 3,
+            }],
+            endings: vec![Ending {
+                lang: lang.clone(),
+                base: "app.BaseEvent".into(),
+                word: "event".into(),
+                classes: 10,
+            }],
+            confined: vec![Confined {
+                lang,
+                what: "env".into(),
+                only_in: vec!["app.settings".into()],
+                of: 23,
+            }],
+        };
+        let rules = write(&learned).rules;
+        let fixes: Vec<_> = rules
+            .lines()
+            .filter(|line| line.starts_with("fix("))
+            .collect();
+        for guide in [
+            "domain imports local code only from domain, model",
+            "import redis only in app.redis_store",
+            "end subclasses of app.BaseEvent with Event",
+            "read environment variables only in app.settings (1 of 23 python modules)",
+        ] {
+            assert!(fixes.iter().any(|row| row.contains(guide)), "{fixes:?}");
+        }
+    }
 }

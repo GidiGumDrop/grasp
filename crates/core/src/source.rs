@@ -4,7 +4,7 @@
 use crate::pipeline::threads;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 
 /// Path -> content, sorted by path.
@@ -134,6 +134,45 @@ pub fn from_dir(root: &Path, exclude: &[String]) -> Files {
     walk(root, exclude)
         .into_iter()
         .map(|(p, full)| (p, std::fs::read(full).unwrap_or_default()))
+        .collect()
+}
+
+/// The rule files of a directory, as path relative to it -> text, in the order Python's
+/// `sorted(rglob)` gives: by path components.
+pub fn rule_files(dir: &Path) -> Result<Vec<(String, String)>, String> {
+    fn walk(dir: &Path, rel: &[String], out: &mut Vec<(Vec<String>, PathBuf)>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let mut parts = rel.to_vec();
+            parts.push(name.clone());
+            let Ok(ft) = e.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let p = e.path();
+            if ft.is_dir() && name != "fixtures" {
+                walk(&p, &parts, out);
+            } else if name.ends_with(".lp") {
+                out.push((parts, p));
+            }
+        }
+    }
+    let mut found = vec![];
+    walk(dir, &[], &mut found);
+    found.retain(|(parts, _)| parts.last().is_some_and(|n| n != "baseline.lp"));
+    found.sort();
+    found
+        .into_iter()
+        .map(|(parts, p)| {
+            std::fs::read_to_string(&p)
+                .map(|t| (parts.join("/"), t))
+                .map_err(|e| format!("{}: {e}", p.display()))
+        })
         .collect()
 }
 

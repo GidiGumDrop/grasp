@@ -13,17 +13,17 @@ pub struct Command {
 }
 
 /// An option: how it is written, and what it does.
-const OPTIONS: [(&str, &str); 27] = [
+const OPTIONS: [(&str, &str); 54] = [
     (
         "--base REV",
-        "also check rules about change, against this revision",
+        "compare with REV (auto selects a Git merge base for check)",
     ),
     ("--errors-only", "leave warnings out"),
     (
         "-v, --verbose",
         "show every finding, why its rule exists, and undecided places",
     ),
-    ("--format FORMAT", "text, json or sarif"),
+    ("--format FORMAT", "text, json, sarif or gcc"),
     ("--json", "short for --format json"),
     ("--baseline FILE", "use this instead of .grasp/baseline.lp"),
     ("--baseline-mode MODE", "warn, error, ignore or ratchet"),
@@ -42,14 +42,77 @@ const OPTIONS: [(&str, &str); 27] = [
     ("--no-cache", "use nothing that an earlier check saved"),
     ("--no-server", "do not ask a running grasp serve"),
     ("--path FILE", "only what concerns this file"),
+    (
+        "--compact",
+        "rank concise guidance by relevance to the file",
+    ),
+    ("--budget N", "show up to N words of compact guidance"),
+    ("--rule ID", "test only this rule and its fixtures"),
     ("--no-examples", "leave out example code"),
     ("--pack NAME", "add this pack of rules"),
     ("--list-packs", "name the packs there are"),
+    ("--rev REV", "a branch, tag or commit"),
+    ("--dir DIR", "the pack's directory in the repository"),
+    (
+        "--catalog FILE",
+        "use this list of packs instead of grasp's",
+    ),
+    (
+        "--sha256 HEX",
+        "fail if the pack does not have this checksum",
+    ),
+    ("--force", "give up changes made here to a pack's files"),
     ("--no-baseline", "do not accept what is found today"),
     ("--commits N", "how many commits to look at"),
+    ("--history", "learn from what past commits corrected"),
+    (
+        "--accept RULE",
+        "write this suggested rule and its examples, or all",
+    ),
     ("--out FILE", "write here"),
     ("--rules DIR", "use this instead of the nearest .grasp/"),
     ("--color WHEN", "auto, always or never"),
+    ("--limit N", "show this many"),
+    (
+        "--trace",
+        "show the facts and statements that each finding follows from",
+    ),
+    ("--dry-run", "show what would be written, and write nothing"),
+    (
+        "--template NAME",
+        "restricted-call, restricted-import, naming or required-decorator",
+    ),
+    ("--why TEXT", "why the rule matters"),
+    (
+        "--target NAME",
+        "the function, package or decorator; can be repeated",
+    ),
+    (
+        "--allow MODULE",
+        "leave out this module and what is inside it; can be repeated",
+    ),
+    (
+        "--within MODULE",
+        "look only at this module and what is inside it; can be repeated",
+    ),
+    (
+        "--kind KIND",
+        "class, function, method, struct, enum or interface",
+    ),
+    (
+        "--inherits NAME",
+        "only what inherits from this class or trait",
+    ),
+    (
+        "--ends-with WORD",
+        "the last word of the names; can be repeated",
+    ),
+    ("--lang LANGUAGE", "python, rust, typescript or go"),
+    ("--id ID", "the rule's id"),
+    ("--title TEXT", "the rule in one sentence"),
+    ("--fix TEXT", "what to do about a finding"),
+    ("--severity LEVEL", "error or warn"),
+    ("--applies GLOB", "the files that grasp spec shows it for"),
     ("--engine NAME", ""),
     ("-h, --help", "show help for a command"),
     ("-V, --version", "show the version"),
@@ -74,7 +137,14 @@ const fn command(
     }
 }
 
-const START: [Command; 3] = [
+const START: [Command; 6] = [
+    command(
+        "scan",
+        "[root]",
+        "preview conventions and findings without changing the repository",
+        "Tries the default packs in temporary storage. Use --commits 0 to skip history.",
+        &["--commits N", "--pack NAME"],
+    ),
     command(
         "init",
         "[root]",
@@ -95,6 +165,26 @@ const START: [Command; 3] = [
         "show what the rules would have caught in past commits",
         "",
         &["--commits N"],
+    ),
+    command(
+        "pack",
+        "[search [word]] [add PACK] [list] [update [name]]",
+        "find, add and update rules that others wrote",
+        "PACK is a name that search shows, a directory such as ./rules, or a Git address. What is\nadded is pinned to a commit and checksums in .grasp/packs.lock.json. No code in it is run,\nand an update keeps what you changed or stops.",
+        &[
+            "--rev REV",
+            "--dir DIR",
+            "--catalog FILE",
+            "--sha256 HEX",
+            "--force",
+        ],
+    ),
+    command(
+        "learn",
+        "--history [root]",
+        "suggest rules from what past commits kept correcting",
+        "Looks for calls, imports and missing arguments that commits corrected again and again, runs\na rule for each on that history, and shows those that hold up. Writes nothing without --accept.",
+        &["--history", "--commits N", "--accept RULE"],
     ),
 ];
 
@@ -126,7 +216,7 @@ const DAILY: [Command; 4] = [
         "[root]",
         "show the rules for a file before you edit it",
         "",
-        &["--path FILE", "--no-examples"],
+        &["--path FILE", "--no-examples", "--compact", "--budget N"],
     ),
     command(
         "rules",
@@ -144,7 +234,44 @@ const DAILY: [Command; 4] = [
     ),
 ];
 
-const WRITING: [Command; 5] = [
+const WRITING: [Command; 7] = [
+    command(
+        "rule",
+        "new [root]",
+        "write a rule from a template, with examples that prove it",
+        "Asks for what the options do not say when it runs at a terminal. A script has to say\n--template, --why and what the template needs:\n  restricted-call, restricted-import   --target\n  naming                               --kind, --ends-with, and --within or --inherits\n  required-decorator                   --kind, --target, and --within or --inherits\nNothing is written unless the rule flags its bad example and passes its good one.",
+        &[
+            "--template NAME",
+            "--why TEXT",
+            "--target NAME",
+            "--allow MODULE",
+            "--within MODULE",
+            "--kind KIND",
+            "--inherits NAME",
+            "--ends-with WORD",
+            "--lang LANGUAGE",
+            "--id ID",
+            "--title TEXT",
+            "--fix TEXT",
+            "--severity LEVEL",
+            "--applies GLOB",
+            "--dry-run",
+        ],
+    ),
+    command(
+        "query",
+        "['QUESTION'] [root]",
+        "ask what the body of a rule would match in this code",
+        "Such as grasp query 'call(At, F, _, \"eval\"), def(F, function, M, _)'. What the rules\nconclude can be asked for too. Without a question it reads one from each line of input.",
+        &[
+            "--path FILE",
+            "--limit N",
+            "--json",
+            "--base REV",
+            "--facts FILE",
+            "--scip FILE",
+        ],
+    ),
     command(
         "facts",
         "[name]",
@@ -157,14 +284,21 @@ const WRITING: [Command; 5] = [
         "[root]",
         "check every rule against its good and bad examples",
         "",
-        &["-v, --verbose"],
+        &["-v, --verbose", "--rule ID"],
     ),
     command(
         "explain",
         "[rule]",
         "show one rule: its text, its reason, and what it finds",
-        "Without a rule it shows how all of them are evaluated.",
-        &["--base REV"],
+        "Without a rule it shows how all of them are evaluated. With --trace it shows how each\nfinding came about, or where the rule stops matching when it finds nothing.",
+        &[
+            "--trace",
+            "--limit N",
+            "--path FILE",
+            "--base REV",
+            "--facts FILE",
+            "--scip FILE",
+        ],
     ),
     command(
         "lint",

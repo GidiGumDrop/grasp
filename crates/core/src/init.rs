@@ -39,6 +39,21 @@ struct Setup<'a> {
     style: Style,
 }
 
+/// Try the same packs and learner as init, even in a repo with custom rules.
+/// The guard owns all generated files and cleans up on errors too.
+pub fn scan(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
+    if a.rules.is_some() {
+        return Err(Failure::Usage(
+            "scan tries fresh rules. Use check --rules DIR to run existing ones.".into(),
+        ));
+    }
+    let scratch = tempfile::Builder::new().prefix(".grasp-scan-").tempdir()?;
+    let mut trial = a.clone();
+    trial.rules = Some(scratch.path().into());
+    trial.no_baseline = true;
+    run(&trial, out)
+}
+
 pub fn run(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
     let style = Style::of(a);
     if a.list_packs {
@@ -137,7 +152,17 @@ impl Setup<'_> {
         self.packs(&found, asked)?;
         self.learn(&found)?;
         let now = self.accept()?;
-        self.look_back()?;
+        if self.a.commits != Some(0) {
+            self.look_back()?;
+        }
+        if self.a.cmd == "scan" {
+            let rules = count(now.meta.len(), "rule");
+            writeln!(
+                self.out,
+                "\nPreviewed {rules}. Run grasp init to install them in .grasp/."
+            )?;
+            return Ok(0);
+        }
         self.next(&found, &now, t.elapsed().as_secs_f64())?;
         Ok(0)
     }
@@ -199,7 +224,11 @@ impl Setup<'_> {
             facts: &[],
             scip: &[],
             examples: false,
-            cache: Cache::find(&self.a.root, &self.dir),
+            cache: if self.a.cmd == "scan" {
+                None
+            } else {
+                Cache::find(&self.a.root, &self.dir)
+            },
         };
         once::check(&load(&self.dir)?, &request).map_err(Failure::Other)
     }
@@ -236,7 +265,11 @@ impl Setup<'_> {
             now = self.check()?;
         }
         self.title("Found today")?;
-        if now.violations.is_empty() {
+        if !now.parse_errors.is_empty() {
+            for message in &now.parse_errors {
+                writeln!(self.out, "  Could not parse {message}")?;
+            }
+        } else if now.violations.is_empty() {
             writeln!(self.out, "  Nothing: every rule holds")?;
         }
         self.worst(&now)?;
@@ -288,7 +321,8 @@ impl Setup<'_> {
         let span = Span {
             root: &self.a.root,
             rules_dir: &self.dir,
-            commits: COMMITS,
+            commits: self.a.commits.unwrap_or(COMMITS),
+            temporary: self.a.cmd == "scan",
             time: Some(LOOK_BACK),
         };
         // Not every codebase is in git, and a history can be too odd to go through.
@@ -403,6 +437,7 @@ pub fn history(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
         rules_dir: &dir,
         commits: a.commits.unwrap_or(COMMITS),
         time: None,
+        temporary: false,
     };
     let seen = history::replay(&rules, &span, &mut |_, _| ()).map_err(Failure::Other)?;
     writeln!(

@@ -29,8 +29,8 @@ const SECTION: &str = "\
 
 The rules for this codebase are in `.grasp/`, and grasp checks them.
 
-- Before you edit a file, read the rules for it: `grasp spec --path FILE`
-- After you edit, run `grasp check`. Fix the code, not the rules.
+- Before you edit a file, read its rules with `grasp spec --path FILE --compact`
+- After you edit, run `grasp check --base auto`. Fix the code, not the rules.
 - Leave `.grasp/baseline.lp` alone: a human decides what is accepted. If a rule is wrong, change
   it together with an example that shows the case, and say so.
 ";
@@ -65,6 +65,7 @@ jobs:
           fetch-depth: 0
       - uses: GidiGumDrop/grasp@vVERSION
         with:
+          version: vVERSION
           base: ${{ github.event.pull_request.base.sha }}
 ";
 

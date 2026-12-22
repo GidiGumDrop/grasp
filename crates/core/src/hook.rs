@@ -16,7 +16,7 @@ const TELL_AGENT: i32 = 2;
 const ASK: &str = "grasp: this breaks a rule. Fix the code, not the rules or the baseline.\n\n";
 
 /// Where the branch left the main one, so that rules about change see all of it.
-fn base(root: &Path) -> Option<String> {
+pub fn base(root: &Path) -> Option<String> {
     let git = |args: &[&str]| {
         let out = source::git(root, args).ok()?;
         let out = String::from_utf8_lossy(&out).trim().to_string();

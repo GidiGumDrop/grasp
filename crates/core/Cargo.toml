@@ -19,6 +19,7 @@ grasp-python.workspace = true
 grasp-rust.workspace = true
 grasp-typescript.workspace = true
 rustc-hash.workspace = true
+tempfile = "3"
 sha2.workspace = true
 
 [build-dependencies]

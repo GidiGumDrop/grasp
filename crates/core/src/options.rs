@@ -1,5 +1,6 @@
 //! The command line, parsed.
 
+use crate::author::Draft;
 use crate::cli::Failure;
 use crate::connect;
 use crate::guard::{BaselineMode, Profile};
@@ -21,6 +22,9 @@ pub struct Args {
     pub errors_only: bool,
     pub path: Option<String>,
     pub no_examples: bool,
+    pub compact: bool,
+    pub budget: Option<usize>,
+    pub test_rule: Option<String>,
     pub no_server: bool,
     pub profile: Option<Profile>,
     pub baseline_mode: Option<BaselineMode>,
@@ -35,6 +39,21 @@ pub struct Args {
     pub no_cache: bool,
     pub no_baseline: bool,
     pub commits: Option<usize>,
+    /// How each finding came about, rather than the rule.
+    pub trace: bool,
+    pub limit: Option<usize>,
+    /// What `grasp rule new` is told about the rule to write.
+    pub draft: Draft,
+    /// What `grasp pack` takes: a Git revision, the directory in it, a list of packs, a checksum
+    /// to insist on, and whether edits here may be lost.
+    pub rev: Option<String>,
+    pub dir: Option<String>,
+    pub catalog: Option<PathBuf>,
+    pub sha256: Option<String>,
+    pub force: bool,
+    /// For `learn`: from the commits, and the names of the suggested rules to write.
+    pub history: bool,
+    pub accept: Vec<String>,
     /// Whether to print colours; None until `main` has looked at where output goes.
     pub color: Option<bool>,
 }
@@ -64,6 +83,11 @@ fn apply_flag<'a>(
         "--rules-hash" => a.rules_hash = Some(value()?),
         "--out" => a.out_path = Some(value()?.into()),
         "--pack" => a.packs.push(value()?),
+        "--rev" => a.rev = Some(value()?),
+        "--dir" => a.dir = Some(value()?),
+        "--catalog" => a.catalog = Some(value()?.into()),
+        "--sha256" => a.sha256 = Some(value()?),
+        "--force" => a.force = true,
         "--list-packs" => a.list_packs = true,
         "--format" => set_format(a, &value()?)?,
         "--profile" => a.profile = Some(Profile::parse(&value()?).map_err(Failure::Usage)?),
@@ -72,6 +96,12 @@ fn apply_flag<'a>(
         }
         "--max-memory-mb" => a.max_memory_mb = Some(number(flag, &value()?)?),
         "--commits" => a.commits = Some(number(flag, &value()?)?),
+        "--trace" => a.trace = true,
+        "--limit" => a.limit = Some(number(flag, &value()?)?),
+        "--dry-run" => a.draft.dry_run = true,
+        _ if Draft::takes(flag) => a.draft.set(flag, &value()?).map_err(Failure::Usage)?,
+        "--history" => a.history = true,
+        "--accept" => a.accept.push(value()?),
         "--engine" => {
             let e = value()?;
             if e != "rust" {
@@ -84,6 +114,9 @@ fn apply_flag<'a>(
         "--json" => a.json = true,
         "-v" | "--verbose" => a.verbose = true,
         "--errors-only" => a.errors_only = true,
+        "--compact" if a.cmd == "spec" => a.compact = true,
+        "--budget" if a.cmd == "spec" => a.budget = Some(number(flag, &value()?)?),
+        "--rule" if a.cmd == "test" => a.test_rule = Some(value()?),
         "--no-examples" => a.no_examples = true,
         "--no-cache" => a.no_cache = true,
         "--no-baseline" => a.no_baseline = true,
@@ -106,9 +139,9 @@ fn apply_flag<'a>(
 }
 
 fn set_format(a: &mut Args, fmt: &str) -> Result<(), Failure> {
-    if !matches!(fmt, "text" | "json" | "sarif") {
+    if !matches!(fmt, "text" | "json" | "sarif" | "gcc") {
         return Err(Failure::Usage(format!(
-            "--format takes text, json or sarif, not `{fmt}`"
+            "--format takes text, json, sarif or gcc, not `{fmt}`"
         )));
     }
     a.json |= fmt == "json";
@@ -120,7 +153,10 @@ fn set_format(a: &mut Args, fmt: &str) -> Result<(), Failure> {
 fn is_name(cmd: &str, x: &str) -> bool {
     match cmd {
         "connect" => connect::TARGETS.contains(&x),
-        "hook" => true,
+        "hook" | "pack" => true,
+        "rule" => x == "new",
+        // A question has parts in parentheses. A directory hardly does.
+        "query" => x.contains('('),
         "explain" | "facts" => !x.contains('/') && !x.starts_with('.'),
         _ => false,
     }

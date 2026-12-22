@@ -3,11 +3,13 @@
 //! (verdicts) -> cli, or serve to keep it all in memory between checks.
 
 mod args;
+pub mod author;
 pub mod baseline;
 pub mod check;
 pub mod cli;
 pub mod connect;
 pub mod external;
+pub mod external_packs;
 pub mod facts;
 pub mod guard;
 pub mod help;
@@ -17,6 +19,7 @@ pub mod init;
 pub mod json;
 pub mod json_parse;
 pub mod learn;
+pub mod logic;
 pub mod mcp;
 pub mod once;
 pub mod options;
@@ -25,6 +28,7 @@ pub mod outcome;
 pub mod packs;
 mod pipeline;
 pub mod program;
+pub mod query;
 pub mod reads;
 pub mod report;
 pub mod rules;
@@ -36,3 +40,4 @@ pub mod spec;
 pub mod style;
 pub mod survey;
 pub mod text;
+pub mod trace;

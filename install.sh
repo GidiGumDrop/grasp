@@ -31,4 +31,4 @@ mkdir -p "$bin"
 mv "$tmp/$name/grasp" "$bin/grasp"
 echo "Installed grasp $tag in $bin"
 case ":$PATH:" in *":$bin:"*) ;; *) echo "Add $bin to your PATH to run it by name." ;; esac
-echo "Next: run grasp init in a repository"
+echo "Next: try grasp scan in a repository"

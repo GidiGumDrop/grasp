@@ -2,7 +2,8 @@
 //! built on, which packages are used in one place, how classes are named, and what only a few
 //! modules do. `grasp init` writes it down as rules, so that it stays true.
 
-mod example;
+pub(crate) mod example;
+pub mod history;
 mod write;
 
 use crate::once::{Request, Table, ask};
@@ -124,7 +125,7 @@ struct Code<'t> {
     inside: Vec<(&'t str, &'t str)>,
 }
 
-fn separator(lang: &str) -> char {
+pub(crate) fn separator(lang: &str) -> char {
     match lang {
         "typescript" | "go" => '/',
         _ => '.',

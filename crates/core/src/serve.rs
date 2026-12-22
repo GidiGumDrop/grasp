@@ -94,6 +94,8 @@ fn encode(a: &Args) -> Vec<u8> {
         flag(a.errors_only),
         opt(&a.path),
         flag(a.no_examples),
+        flag(a.compact),
+        a.budget.map(|n| n.to_string()).unwrap_or_default(),
         flag(a.color == Some(true)),
     ];
     fields.join("\0").into_bytes()
@@ -114,6 +116,8 @@ fn decode(raw: &[u8]) -> Option<(String, Args)> {
         errors_only,
         path,
         no_examples,
+        compact,
+        budget,
         color,
     ] = f[..]
     else {
@@ -131,6 +135,12 @@ fn decode(raw: &[u8]) -> Option<(String, Args)> {
         errors_only: !errors_only.is_empty(),
         path: some(path),
         no_examples: !no_examples.is_empty(),
+        compact: !compact.is_empty(),
+        budget: if budget.is_empty() {
+            None
+        } else {
+            Some(budget.parse().ok()?)
+        },
         color: Some(!color.is_empty()),
         no_server: true,
         ..Default::default()
@@ -360,4 +370,28 @@ fn answer(conn: &mut UnixStream, server: &mut Server, me: &str) -> bool {
     let _ = conn.write_all(&out);
     let _ = conn.write_all(&err);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_warm_server_keeps_the_requested_guidance_budget() {
+        for budget in [None, Some(0), Some(50)] {
+            let request = Args {
+                cmd: "spec".into(),
+                path: Some("app/cart.py".into()),
+                compact: true,
+                budget,
+                color: Some(false),
+                ..Args::default()
+            };
+            let (_, decoded) = decode(&encode(&request)).unwrap();
+            assert!(decoded.compact);
+            assert_eq!(decoded.budget, budget);
+            assert_eq!(decoded.path, request.path);
+            assert_eq!(decoded.color, Some(false));
+        }
+    }
 }

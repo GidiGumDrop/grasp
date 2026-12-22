@@ -294,6 +294,10 @@ impl Session {
         &self.files
     }
 
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
     pub fn explain(&mut self) -> String {
         self.engine.explain()
     }

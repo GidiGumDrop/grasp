@@ -1,7 +1,7 @@
 //! `grasp spec`, what an agent reads instead of a skill file, and `grasp test`, every rule
 //! against its own good and bad examples.
 
-use crate::check::{Meta, Session};
+use crate::check::{Meta, Outcome, Session};
 use crate::cli::{Failure, load, outcome, rules_dir};
 use crate::options::Args;
 use crate::rules::RuleSet;
@@ -97,17 +97,93 @@ fn entry(out: &mut dyn Write, s: Style, id: &str, m: &Meta, kind: &str) -> Resul
     Ok(())
 }
 
+/// Keep the most local information first. A budget drops whole entries only.
+fn compact(a: &Args, res: &Outcome, out: &mut dyn Write) -> Result<(), Failure> {
+    let path = a.path.as_deref();
+    let here = |id: &str| {
+        res.violations
+            .iter()
+            .chain(&res.unknowns)
+            .any(|f| f.rule == id && Some(f.path.as_str()) == path)
+    };
+    let testing = path.is_some_and(|p| p.contains("test") || p.contains(".spec."));
+    let mut rows = vec![];
+    for (entries, advice) in [(&res.meta, false), (&res.advice, true)] {
+        for (id, m) in entries {
+            let applies = |g: &&String| path.is_none_or(|p| glob(g, p));
+            let Some(specific) = m.applies.iter().filter(applies).map(|g| g != "*").max() else {
+                if path.is_some() {
+                    continue;
+                }
+                rows.push(((true, true, true, true, advice, id), m));
+                continue;
+            };
+            let local = matches!(
+                id.as_str(),
+                "gateways" | "layers" | "class-names" | "env-access" | "processes" | "prints"
+            );
+            let priority = (
+                !here(id),
+                !(specific || local),
+                !(testing && id.contains("test")),
+                m.severity != "error",
+                advice,
+                id,
+            );
+            rows.push((priority, m));
+        }
+    }
+    rows.sort_by_key(|(priority, _)| *priority);
+    let mut left = a.budget.unwrap_or(usize::MAX);
+    let mut skipped = 0;
+    for ((_, _, _, _, advice, id), m) in rows {
+        let kind = if advice { "advice" } else { &m.severity };
+        let row = format!(
+            "[{kind}] {id} — {}. {}",
+            m.title.trim_end_matches('.'),
+            m.fix
+        );
+        let size = row.split_whitespace().count();
+        if size <= left {
+            writeln!(out, "{row}")?;
+            left -= size;
+        } else {
+            skipped += 1;
+        }
+    }
+    if skipped > 0 && left > 0 {
+        match left {
+            1 => writeln!(out, "…")?,
+            2 => writeln!(out, "{skipped} omitted")?,
+            _ => writeln!(out, "{skipped} entries omitted")?,
+        }
+    }
+    Ok(())
+}
+
 pub fn spec(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Result<i32, Failure> {
+    let brief = a.compact || a.budget.is_some();
+    let examples = !brief && !a.no_examples;
     let (res, files) = match session {
         Some(s) => {
-            let res = s.check(true).map_err(Failure::Other)?;
-            (res, s.files().clone())
+            let res = s.check(examples).map_err(Failure::Other)?;
+            (
+                res,
+                if examples {
+                    s.files().clone()
+                } else {
+                    Files::new()
+                },
+            )
         }
         None => {
             // Examples are read from the tree, the few that are shown.
-            (outcome(a, None, true)?.0, Files::new())
+            (outcome(a, None, examples)?.0, Files::new())
         }
     };
+    if brief {
+        return compact(a, &res, out).map(|_| 0);
+    }
     let style = Style::of(a);
     let here = a.path.as_deref().unwrap_or("");
     let here = here.rsplit_once('/').map_or(here, |(d, _)| d);
@@ -182,10 +258,26 @@ fn dirs(p: &Path) -> Vec<PathBuf> {
     out
 }
 
+fn test_ids<'r>(a: &Args, rules: &'r RuleSet) -> Result<Vec<&'r str>, Failure> {
+    let ids: Vec<_> = rules
+        .parsed
+        .iter()
+        .filter_map(crate::rules::rule_id)
+        .filter(|id| a.test_rule.as_deref().is_none_or(|wanted| wanted == *id))
+        .collect();
+    if let Some(id) = &a.test_rule
+        && ids.is_empty()
+    {
+        return Err(Failure::Usage(format!("no active rule named {id}")));
+    }
+    Ok(ids)
+}
+
 /// Every rule must flag its bad fixtures and pass its good ones.
 pub fn test(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
     let dir = rules_dir(a)?;
     let rules = load(&dir)?;
+    let ids = test_ids(a, &rules)?;
     let root = dir.join("fixtures");
     let common = if root.join("_common").is_dir() {
         source::from_dir(&root.join("_common"), &[])
@@ -204,7 +296,7 @@ pub fn test(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
         else {
             continue;
         };
-        if rules.off.contains(&rid) {
+        if rules.off.contains(&rid) || a.test_rule.as_ref().is_some_and(|wanted| *wanted != rid) {
             continue;
         }
         for case in dirs(&rule_dir) {
@@ -225,17 +317,7 @@ pub fn test(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
             }
         }
     }
-    for line in rules.text.lines() {
-        let Some(rid) = line
-            .strip_prefix("rule(\"")
-            .and_then(|r| r.split_once('"'))
-            .map(|(id, _)| id)
-        else {
-            continue;
-        };
-        if rules.off.contains(rid) {
-            continue;
-        }
+    for rid in ids {
         for need in ["bad", "good"] {
             if !seen.get(rid).is_some_and(|w| w.iter().any(|x| x == need)) {
                 failed += 1;

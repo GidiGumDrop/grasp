@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "requests",
+  "version": "1.0.0",
+  "summary": "HTTP calls made with requests that can wait forever",
+  "license": "Apache-2.0",
+  "languages": ["python"],
+  "grasp": ">=0.2.0"
+}

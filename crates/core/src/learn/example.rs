@@ -6,22 +6,22 @@ use super::{Confined, Ending, Gateway, Layer, separator};
 pub type Example = (String, String);
 
 /// A made-up codebase in one language.
-struct Tree {
+pub(crate) struct Tree {
     lang: String,
     /// `RULE/good-learned` or the like.
     dir: String,
-    files: Vec<Example>,
+    pub files: Vec<Example>,
 }
 
 /// `repository` as the end of a class name.
-pub(super) fn capital(word: &str) -> String {
+pub(crate) fn capital(word: &str) -> String {
     let mut chars = word.chars();
     let first = chars.next().map(|c| c.to_uppercase().to_string());
     first.unwrap_or_default() + chars.as_str()
 }
 
 /// A module that is no part of `area`, but next to it.
-fn beside(area: &str, lang: &str) -> String {
+pub(crate) fn beside(area: &str, lang: &str) -> String {
     let sep = separator(lang);
     match area.rsplit_once(sep) {
         Some((parent, _)) => format!("{parent}{sep}a_feature"),
@@ -30,10 +30,14 @@ fn beside(area: &str, lang: &str) -> String {
 }
 
 impl Tree {
-    fn new(rule: &str, case: &str, lang: &str) -> Tree {
+    pub(super) fn new(rule: &str, case: &str, lang: &str) -> Tree {
+        Tree::at(format!("{rule}/{case}-learned"), lang)
+    }
+
+    pub fn at(dir: String, lang: &str) -> Tree {
         Tree {
             lang: lang.into(),
-            dir: format!("{rule}/{case}-learned"),
+            dir,
             files: vec![],
         }
     }
@@ -46,7 +50,7 @@ impl Tree {
     }
 
     /// Add `module` with this code in it.
-    fn module(&mut self, module: &str, code: &str) {
+    pub fn module(&mut self, module: &str, code: &str) {
         match &*self.lang {
             "typescript" => self.put(&format!("{module}.ts"), format!("{code}\n")),
             "go" => {
@@ -75,7 +79,7 @@ impl Tree {
     }
 
     /// The statement by which `from` imports the module or package `to`.
-    fn import(&self, from: &str, to: &str, package: bool) -> String {
+    pub(super) fn import(&self, from: &str, to: &str, package: bool) -> String {
         match &*self.lang {
             "typescript" if package => format!("import * as it from \"{to}\";"),
             "typescript" => {
