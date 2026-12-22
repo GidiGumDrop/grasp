@@ -72,6 +72,7 @@ pub fn run(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Resu
         "test" => crate::spec::test(a, out),
         "lint" => lint(a, out),
         "explain" => explain(a, out),
+        "scan" => crate::init::scan(a, out),
         "init" => crate::init::run(a, out),
         "history" => crate::init::history(a, out),
         "lock" => run_lock(a, out),

@@ -13,10 +13,10 @@ pub struct Command {
 }
 
 /// An option: how it is written, and what it does.
-const OPTIONS: [(&str, &str); 27] = [
+const OPTIONS: [(&str, &str); 30] = [
     (
         "--base REV",
-        "also check rules about change, against this revision",
+        "compare with REV (auto selects a Git merge base for check)",
     ),
     ("--errors-only", "leave warnings out"),
     (
@@ -42,6 +42,12 @@ const OPTIONS: [(&str, &str); 27] = [
     ("--no-cache", "use nothing that an earlier check saved"),
     ("--no-server", "do not ask a running grasp serve"),
     ("--path FILE", "only what concerns this file"),
+    (
+        "--compact",
+        "rank concise guidance by relevance to the file",
+    ),
+    ("--budget N", "show up to N words of compact guidance"),
+    ("--rule ID", "test only this rule and its fixtures"),
     ("--no-examples", "leave out example code"),
     ("--pack NAME", "add this pack of rules"),
     ("--list-packs", "name the packs there are"),
@@ -74,7 +80,14 @@ const fn command(
     }
 }
 
-const START: [Command; 3] = [
+const START: [Command; 4] = [
+    command(
+        "scan",
+        "[root]",
+        "preview conventions and findings without changing the repository",
+        "Tries the default packs in temporary storage. Use --commits 0 to skip history.",
+        &["--commits N", "--pack NAME"],
+    ),
     command(
         "init",
         "[root]",
@@ -126,7 +139,7 @@ const DAILY: [Command; 4] = [
         "[root]",
         "show the rules for a file before you edit it",
         "",
-        &["--path FILE", "--no-examples"],
+        &["--path FILE", "--no-examples", "--compact", "--budget N"],
     ),
     command(
         "rules",
@@ -157,7 +170,7 @@ const WRITING: [Command; 5] = [
         "[root]",
         "check every rule against its good and bad examples",
         "",
-        &["-v, --verbose"],
+        &["-v, --verbose", "--rule ID"],
     ),
     command(
         "explain",

@@ -38,6 +38,8 @@ pub struct Span<'a> {
     pub commits: usize,
     /// Stop after this long.
     pub time: Option<Duration>,
+    /// Keep replay state inside a disposable scan directory.
+    pub temporary: bool,
 }
 
 fn commits(root: &Path, n: usize) -> Result<Vec<Commit>, String> {
@@ -103,10 +105,15 @@ pub fn replay(
     if span.time.is_some() && partial.is_ok() {
         return Err("a partial clone does not have the files of its history".into());
     }
-    let commits = commits(span.root, span.commits + 1)?;
+    let commits = commits(span.root, span.commits.saturating_add(1))?;
     // The first commit of all has nothing to be compared with.
     let total = commits.len().saturating_sub(1);
     let cache = Cache::find(span.root, span.rules_dir).map(|c| Cache {
+        dir: if span.temporary {
+            span.rules_dir.join(".cache")
+        } else {
+            c.dir
+        },
         name: format!("{}-history", c.name),
         ..c
     });

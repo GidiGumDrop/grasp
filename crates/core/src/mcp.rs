@@ -51,6 +51,8 @@ fn tools_list() -> Json {
                 "Show all grasp code rules and advice that apply to a file before editing it.",
                 vec![
                     ("path", "string", "Repository-relative path to inspect"),
+                    ("compact", "boolean", "Rank concise guidance by relevance"),
+                    ("budget", "integer", "Word limit for compact guidance"),
                     ("no_examples", "boolean", "Omit compliant code excerpts"),
                 ],
             ),
@@ -61,7 +63,7 @@ fn tools_list() -> Json {
                     (
                         "base",
                         "string",
-                        "Git base revision for change rules (e.g. HEAD)",
+                        "Git revision for change rules (default auto, or HEAD)",
                     ),
                     (
                         "errors_only",
@@ -74,8 +76,8 @@ fn tools_list() -> Json {
             ),
             tool_def(
                 "grasp_test",
-                "Run every rule against its good/bad fixture examples.",
-                vec![],
+                "Run rules against their good/bad fixture examples.",
+                vec![("rule", "string", "Only test this rule ID")],
             ),
             tool_def(
                 "grasp_explain",
@@ -155,11 +157,23 @@ fn call_tool(base_args: &Args, params: &Value) -> Result<Json, String> {
     };
 
     if name == "grasp_spec" {
+        a.compact = get_bool("compact");
+        if let Some(value) = args.and_then(|o| o.get("budget")) {
+            match value {
+                Value::Num(n) if n.fract() == 0.0 && *n >= 0.0 => a.budget = Some(*n as usize),
+                _ => return Err("budget must be a nonnegative integer".into()),
+            }
+        }
         a.path = get_str("path").map(String::from);
         a.no_examples = get_bool("no_examples");
+    } else if name == "grasp_test" {
+        a.test_rule = get_str("rule").map(String::from);
     } else if name == "grasp_check" {
         a.json = true;
-        a.base = get_str("base").map(String::from);
+        a.base = match get_str("base") {
+            Some("auto") | None => crate::hook::base(&base_args.root),
+            Some(rev) => Some(rev.into()),
+        };
         a.errors_only = get_bool("errors_only");
         if let Some(p) = get_str("profile") {
             a.profile = Some(Profile::parse(p)?);

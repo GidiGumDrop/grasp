@@ -49,6 +49,9 @@ fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let code = match options::parse(&argv) {
         Ok(mut a) => {
+            if a.cmd == "check" && a.base.as_deref() == Some("auto") {
+                a.base = hook::base(&a.root);
+            }
             a.color.get_or_insert(colours(&std::io::stdout()));
             run(&a)
         }

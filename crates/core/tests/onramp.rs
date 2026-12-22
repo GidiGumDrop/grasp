@@ -403,11 +403,107 @@ fn an_agent_hears_of_what_it_broke() {
         0,
     );
     assert!(said.starts_with("{\"systemMessage\":"), "{said}");
-    run_in(t.path(), &["hook"], "{}", 2);
+    run_in(t.path(), &["hook"], "", 2);
 }
 
 #[test]
 fn the_version_is_known() {
     let out = run_grasp(&["--version"]);
     assert_eq!(text(&out), format!("grasp {}\n", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn scan_leaves_no_rules_or_cache_and_respects_existing_files() {
+    let t = project("scan");
+    let root = t.path();
+    let before = run_git(root, &["status", "--porcelain", "-uall"]).stdout;
+    let result = run_in(root, &["scan", "--commits", "2"], "", 0);
+    assert!(
+        result.contains("app.redis_store") && result.contains("Previewed"),
+        "{result}"
+    );
+    assert!(
+        result.contains("Hide what goes wrong") && result.contains("no-swallowed-errors"),
+        "{result}"
+    );
+    assert_eq!(
+        run_git(root, &["status", "--porcelain", "-uall"]).stdout,
+        before
+    );
+    assert!(!root.join(".grasp").exists());
+    t.write(".grasp/keep.lp", "% local file");
+    let result = run_in(root, &["scan", "--commits", "0"], "", 0);
+    assert!(!result.contains("would have flagged"));
+    assert_eq!(
+        std::fs::read_to_string(root.join(".grasp/keep.lp")).unwrap(),
+        "% local file"
+    );
+    assert_eq!(std::fs::read_dir(root.join(".grasp")).unwrap().count(), 1);
+}
+
+#[test]
+fn guidance_names_the_wrapper_and_a_budget_keeps_whole_rules() {
+    let t = project("compact");
+    let root = t.path();
+    run_in(root, &["init"], "", 0);
+    t.write("app/list_bills.py", "import redis\n");
+    let spec = run_in(root, &["spec", "--path", "app/list_bills.py"], "", 0);
+    let brief = run_in(
+        root,
+        &["spec", "--path", "app/list_bills.py", "--budget", "60"],
+        "",
+        0,
+    );
+    let check = run_in(root, &["check"], "", 1);
+    for text in [&spec, &brief, &check] {
+        assert!(
+            text.contains("import redis only in app.redis_store"),
+            "{text}"
+        );
+    }
+    assert!(
+        brief.starts_with("[error] gateways") && brief.split_whitespace().count() <= 60,
+        "{brief}"
+    );
+    let short = run_in(root, &["spec", "--compact"], "", 0);
+    assert!(!short.contains("Why:") && short.len() < spec.len());
+}
+
+#[test]
+fn an_auto_base_catches_a_committed_regression_and_allows_an_override() {
+    let t = TmpDir::new("auto-base");
+    let root = t.path();
+    run_git(root, &["init", "-b", "main"]);
+    t.write(
+        "test_cart.py",
+        "def test_total():\n    assert total(0) == 0\n    assert total(1) == 7\n",
+    );
+    run_git(root, &["add", "."]);
+    run_git(root, &["commit", "-m", "original"]);
+    run_git(root, &["switch", "-c", "feature"]);
+    run_in(root, &["init"], "", 0);
+    t.write(
+        "test_cart.py",
+        "def test_total():\n    assert total(0) == 0\n",
+    );
+    run_git(root, &["commit", "-am", "lose one assertion"]);
+    let said = run_in(root, &["check", "--base", "auto"], "", 1);
+    assert!(said.contains("no-weakened-tests"), "{said}");
+    run_in(root, &["check", "--base", "HEAD"], "", 0);
+    run_in(root, &["connect", "agents"], "", 0);
+    let guide = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
+    assert!(guide.contains("--base auto") && guide.contains("--compact"));
+}
+
+#[test]
+fn test_rule_filters_examples_and_rejects_mistyped_ids() {
+    let t = TmpDir::new("one-rule");
+    t.write("a.py", "x = 1\n");
+    run_in(t.path(), &["init"], "", 0);
+    let said = run_in(t.path(), &["test", "--rule", "no-eval", "-v"], "", 0);
+    assert!(
+        said.contains("no-eval/") && said.contains("for 1 rule") && !said.contains("tests-assert/"),
+        "{said}"
+    );
+    run_in(t.path(), &["test", "--rule", "no-such-rule"], "", 2);
 }
