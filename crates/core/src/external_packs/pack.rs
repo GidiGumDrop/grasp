@@ -3,6 +3,7 @@
 
 use super::fetch::Scratch;
 use super::manifest::{self, Manifest, Version, is_hidden};
+use crate::guard::hex;
 use crate::options::Args;
 use crate::program::Program;
 use crate::rules::{INTERFACE, validate};
@@ -119,7 +120,7 @@ fn check_depth(text: &str) -> Result<(), String> {
 }
 
 pub fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    hex(&Sha256::digest(bytes))
 }
 
 /// What a rule file gives names to.
@@ -328,7 +329,7 @@ impl Pack {
                 h.update(part);
             }
         }
-        format!("{:x}", h.finalize())
+        hex(&h.finalize())
     }
 
     /// Its files by where they go in the rules directory.

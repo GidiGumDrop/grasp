@@ -127,6 +127,11 @@ fn rule_files(dir: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
+/// Bytes as lowercase hexadecimal, two digits each.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Compute a deterministic SHA-256 hex digest over all `.lp` rule files and `baseline.lp`.
 pub fn rules_digest(dir: &Path) -> Result<String, String> {
     let mut h = Sha256::new();
@@ -138,7 +143,7 @@ pub fn rules_digest(dir: &Path) -> Result<String, String> {
         h.update(&bytes);
         h.update([0xffu8]);
     }
-    Ok(format!("{:x}", h.finalize()))
+    Ok(hex(&h.finalize()))
 }
 
 pub fn write_lock(dir: &Path) -> Result<(PathBuf, String), String> {
@@ -171,6 +176,16 @@ pub fn verify_lock(dir: &Path, expected: Option<&str>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checksums_are_written_as_other_tools_write_them() {
+        // The example of FIPS 180-4, and bytes that need a leading zero.
+        assert_eq!(
+            hex(&Sha256::digest(b"abc")),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(hex(&[0, 1, 0x0f, 0xff]), "00010fff");
+    }
 
     #[test]
     fn lock_detects_tampering() {
