@@ -1,6 +1,6 @@
 # Roadmap
 
-The milestones describe the scope of this branch. See [releases](https://github.com/GidiGumDrop/grasp/releases) for published builds.
+These milestones shipped together in v0.5.0. See [releases](https://github.com/GidiGumDrop/grasp/releases) for published builds.
 
 | Milestone | What to try |
 | --- | --- |

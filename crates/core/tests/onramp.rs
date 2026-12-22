@@ -411,6 +411,27 @@ fn an_agent_hears_of_what_it_broke() {
 }
 
 #[test]
+fn an_agent_that_works_through_a_link_hears_of_it_too() {
+    let t = project("linked");
+    run_in(t.path(), &["init"], "", 0);
+    let broken = feature("list_bills").replace("    run(\"list_bills\")", "    eval(\"bills\")");
+    t.write("app/list_bills.py", &broken);
+    let elsewhere = TmpDir::new("link");
+    let link = elsewhere.path().join("project");
+    std::os::unix::fs::symlink(t.path(), &link).unwrap();
+    let edited = |file: &str| {
+        let at = link.display();
+        format!("{{\"cwd\": \"{at}\", \"tool_input\": {{\"file_path\": \"{at}/{file}\"}}}}")
+    };
+    let said = run_in(&link, &["hook", "edit"], &edited("app/list_bills.py"), 2);
+    assert!(said.contains("error[no-eval]"), "{said}");
+    assert_eq!(
+        run_in(&link, &["hook", "edit"], &edited("README.md"), 0),
+        ""
+    );
+}
+
+#[test]
 fn the_version_is_known() {
     let out = run_grasp(&["--version"]);
     assert_eq!(text(&out), format!("grasp {}\n", env!("CARGO_PKG_VERSION")));

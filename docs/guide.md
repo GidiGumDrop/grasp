@@ -241,7 +241,7 @@ Run `grasp mcp` as a stdio server in an MCP client. Each tool accepts a JSON obj
 | `grasp_test` | `{"rule":"gateways"}` | Fixture results for this rule |
 
 The [GitHub action](github.md) can also write SARIF. Use a published tag for both
-the action and the binary. This example assumes the v0.5.0 release is available.
+the action and the binary.
 
 ```yaml
 - uses: GidiGumDrop/grasp@v0.5.0

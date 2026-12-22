@@ -6,8 +6,6 @@ emits safe inline annotations on pull request diffs without requiring PR comment
 
 ## Quick start
 
-The tagged example assumes v0.5.0 has been released. To try this branch from a checkout of grasp, use `uses: ./` for the action and select an available binary version.
-
 Only `contents: read` is required. Because summaries use `$GITHUB_STEP_SUMMARY` and inline
 annotations use GitHub Actions workflow commands (`::error`, `::warning`, `::notice`), workflows
 do **not** need `pull-requests: write` or `issues: write`, and work cleanly on pull requests from

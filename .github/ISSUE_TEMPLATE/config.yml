@@ -1,5 +1,11 @@
 blank_issues_enabled: true
 contact_links:
+  - name: Question or idea
+    url: https://github.com/GidiGumDrop/grasp/discussions
+    about: Ask how to do something, show a rule you wrote, or talk through an idea.
+  - name: Security vulnerability
+    url: https://github.com/GidiGumDrop/grasp/security/advisories/new
+    about: Report it privately. Please do not open a public issue.
   - name: Fact Schema Reference (FACTS.md)
     url: https://github.com/GidiGumDrop/grasp/blob/main/FACTS.md
     about: Check which facts grasp emits before proposing a new rule or reporting a mismatch.

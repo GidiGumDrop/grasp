@@ -28,6 +28,17 @@ pub fn base(root: &Path) -> Option<String> {
         .or_else(|| git(&["rev-parse", "--verify", "HEAD"]))
 }
 
+/// Whether an edit of `file` can change what a check finds. The agent may name the file by way of a
+/// symbolic link, while `root` is where the rules were really found.
+fn concerns(file: &Path, root: &Path, rules: &Path) -> bool {
+    let real = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    [file, &real].into_iter().any(|f| {
+        let within = f.strip_prefix(root).unwrap_or(f);
+        let of_code = within.is_relative() && source::wanted(&within.to_string_lossy(), &[]);
+        of_code || f.starts_with(rules)
+    })
+}
+
 /// Run as `grasp hook edit` or `grasp hook stop`, with what the agent did on `input`.
 pub fn run(
     a: &Args,
@@ -56,12 +67,7 @@ pub fn run(
         .unwrap_or(&root);
     let file = event.get("tool_input").and_then(|i| i.get("file_path"));
     let file = file.and_then(Value::as_str);
-    let of_rules = |f: &str| Path::new(f).starts_with(&rules);
-    let of_code = |f: &str| {
-        let within = Path::new(f).strip_prefix(root).unwrap_or(Path::new(f));
-        within.is_relative() && source::wanted(&within.to_string_lossy(), &[])
-    };
-    if edit && file.is_some_and(|f| !of_code(f) && !of_rules(f)) {
+    if edit && file.is_some_and(|f| !concerns(Path::new(f), root, &rules)) {
         return Ok(0);
     }
     let check = Args {
