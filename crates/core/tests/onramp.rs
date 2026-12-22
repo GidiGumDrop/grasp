@@ -328,7 +328,11 @@ fn connecting_adds_to_what_is_there() {
     let agents = read("AGENTS.md");
     assert!(agents.starts_with("# Guide\n\nUse the client.\n\n<!-- grasp -->\n## Code rules"));
     assert_eq!(read("CLAUDE.md"), "@AGENTS.md\n");
-    assert!(read(".github/workflows/grasp.yml").contains("branches: [main]"));
+    let workflow = read(".github/workflows/grasp.yml");
+    assert!(workflow.contains("branches: [main]"));
+    let version = env!("CARGO_PKG_VERSION");
+    assert!(workflow.contains(&format!("GidiGumDrop/grasp@v{version}")));
+    assert!(workflow.contains(&format!("version: v{version}")));
     let hook = read(".git/hooks/pre-commit");
     assert_eq!(hook, "#!/bin/sh\nexec grasp check --base HEAD\n");
 
@@ -506,4 +510,72 @@ fn test_rule_filters_examples_and_rejects_mistyped_ids() {
         "{said}"
     );
     run_in(t.path(), &["test", "--rule", "no-such-rule"], "", 2);
+}
+
+#[test]
+fn agents_can_limit_guidance_and_inspect_or_test_a_single_rule() {
+    let t = project("mcp-guidance");
+    let root = t.path();
+    run_in(root, &["init"], "", 0);
+    t.write("app/list_bills.py", "import redis\n");
+    let requests = r#"{"id":1,"method":"tools/call","params":{"name":"grasp_spec","arguments":{"path":"app/list_bills.py","budget":50}}}
+{"id":2,"method":"tools/call","params":{"name":"grasp_test","arguments":{"rule":"gateways"}}}
+{"id":3,"method":"tools/call","params":{"name":"grasp_explain","arguments":{"rule":"gateways"}}}
+{"id":4,"method":"tools/call","params":{"name":"grasp_spec","arguments":{"budget":-1}}}
+{"id":5,"method":"tools/call","params":{"name":"grasp_test","arguments":{"rule":false}}}
+"#;
+    let out = run_in(root, &["mcp"], requests, 0);
+    let lines: Vec<_> = out.lines().collect();
+    assert_eq!(lines.len(), 5, "{out}");
+    assert!(
+        lines[0].contains("[error] gateways") && !lines[0].contains("Why:"),
+        "{out}"
+    );
+    assert!(lines[1].contains("for 1 rule"), "{out}");
+    assert!(lines[2].contains("app.redis_store"), "{out}");
+    assert!(lines[3].contains("nonnegative integer"), "{out}");
+    assert!(lines[4].contains("expected a rule ID"), "{out}");
+    let tiny = run_in(root, &["spec", "--budget", "2"], "", 0);
+    assert!(tiny.contains("omitted") && tiny.split_whitespace().count() == 2);
+}
+
+#[test]
+fn editors_get_one_location_per_new_finding_with_the_usual_exit_code() {
+    let t = TmpDir::new("diagnostics");
+    t.write("app.py", "x = eval(input())\n");
+    run_in(t.path(), &["init"], "", 0);
+    let args = &["check", "--format", "gcc", "--errors-only"];
+    assert_eq!(run_in(t.path(), args, "", 0), "");
+    t.write("app.py", "x = eval(input())\ny = eval(other)\n");
+    let line = run_in(t.path(), args, "", 1);
+    assert_eq!(line.lines().count(), 1, "{line}");
+    assert!(line.starts_with("app.py:2: error: [no-eval]"), "{line}");
+    assert!(line.contains("Parse the text"), "{line}");
+}
+
+#[test]
+fn library_clients_can_preview_then_adopt_without_changing_directories() {
+    let t = project("library-guidance");
+    let run = |args: &[&str]| {
+        let flags: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let mut a = grasp_core::options::parse(&flags).ok().unwrap();
+        a.root = t.path().to_path_buf();
+        a.no_cache = true;
+        let mut text = vec![];
+        let code = grasp_core::cli::run(&a, &mut text, None).ok().unwrap();
+        (code, String::from_utf8(text).unwrap())
+    };
+    let (code, preview) = run(&["scan", "--commits", "1"]);
+    assert_eq!(code, 0);
+    assert!(preview.contains("app.redis_store"));
+    assert!(!t.path().join(".grasp").exists());
+    assert_eq!(run(&["init"]).0, 0);
+    t.write("app/cart.py", "import redis\n");
+    let (code, diag) = run(&["check", "--format", "gcc"]);
+    assert_eq!(code, 1);
+    assert!(diag.contains("app/cart.py:1: error: [gateways]"));
+    let (code, spec) = run(&["spec", "--path", "app/cart.py", "--budget", "50"]);
+    assert_eq!(code, 0);
+    assert!(spec.starts_with("[error] gateways"));
+    assert_eq!(run(&["test", "--rule", "gateways"]).0, 0);
 }

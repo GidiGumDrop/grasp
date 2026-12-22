@@ -11,7 +11,7 @@ fn quick(a: &Args) -> bool {
     matches!(a.cmd.as_str(), "check" | "spec")
         && !a.no_server
         && !a.no_cache
-        && a.format.as_deref() != Some("sarif")
+        && !matches!(a.format.as_deref(), Some("sarif" | "gcc"))
         && a.facts.is_empty()
         && a.scip.is_empty()
         && !a.verify_rules

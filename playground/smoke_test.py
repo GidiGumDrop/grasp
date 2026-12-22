@@ -108,6 +108,7 @@ class PlaygroundSmokeTests(unittest.TestCase):
         self.assertIn("#0B0F14", css_text)
         self.assertIn("#F5F3EE", css_text)
         self.assertIn("#E5A93B", css_text)
+        self.assertIn("#99B6FF", css_text)
 
     def test_security_post_only_host_and_origin_checks(self) -> None:
         # GET on /api/* is rejected with 405

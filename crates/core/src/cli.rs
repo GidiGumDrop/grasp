@@ -220,7 +220,9 @@ fn check(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Result
         .unwrap_or_else(|| profile.default_baseline());
     let (mut res, dir) = outcome(a, session, false)?;
     let v = verdict(a, &mut res, &dir, mode, profile.block_on_unknown())?;
-    if a.format.as_deref() == Some("sarif") {
+    if a.format.as_deref() == Some("gcc") {
+        report::write_gcc(out, &res, &v, a.errors_only, profile.block_on_unknown())?;
+    } else if a.format.as_deref() == Some("sarif") {
         report::write_sarif(out, &res, &v)?;
     } else if a.json || a.format.as_deref() == Some("json") {
         report::write_json(out, &res, &v)?;

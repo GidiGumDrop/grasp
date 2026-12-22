@@ -1,6 +1,15 @@
 # Contributing to grasp
 
-Thanks for your interest in contributing to grasp.
+A small example is enough to start. If grasp flags valid code or misses a bug, use the
+[playground](playground/) to reduce the case and export a pair of fixtures. Remove private
+details before attaching anything to an issue.
+
+| What you know | A useful first change |
+| --- | --- |
+| One failing example | Add a fixture or [report a mismatch](https://github.com/GidiGumDrop/grasp/issues/new/choose) |
+| A framework | Write a [community pack](docs/packs.md) and test it in a project you maintain |
+| A language | Compare `grasp facts --path FILE` with [the schema](FACTS.md) and add an extractor test |
+| Rust | Start with a [focused project](docs/roadmap.md) and a failing integration test |
 
 New to the repository? Start with the [5-minute first contribution tutorial](docs/first-contribution.md)
 or browse 20 tested rule patterns in the [Rule Cookbook](docs/cookbook.md).

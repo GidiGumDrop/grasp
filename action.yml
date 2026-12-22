@@ -2,11 +2,11 @@ name: grasp check
 description: Run grasp deterministic repository rules on Python, Rust, TypeScript/JS, and Go
 branding:
   icon: shield
-  color: green
+  color: blue
 
 inputs:
   version:
-    description: grasp release tag to install (e.g. v0.2.0, or latest)
+    description: grasp release tag to install (e.g. v0.5.0, or latest)
     required: false
     default: latest
   rules:
@@ -22,7 +22,7 @@ inputs:
     required: false
     default: balanced
   format:
-    description: Output format (text, json, or sarif)
+    description: Output format (text, json, sarif, or gcc)
     required: false
     default: text
   sarif-file:

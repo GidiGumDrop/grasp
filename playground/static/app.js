@@ -330,7 +330,7 @@
     syncVariantTabsUI();
     syncExpectedUI();
     renderEditor("code");
-    evaluateNow();
+    evaluateNow().catch(reportError);
   }
 
   function onEditorMutated(kind) {
@@ -350,7 +350,7 @@
   function scheduleEvaluate() {
     clearTimeout(state.debounceTimer);
     state.debounceTimer = setTimeout(() => {
-      evaluateNow();
+      evaluateNow().catch(reportError);
     }, 260);
   }
 
@@ -377,7 +377,13 @@
     dom.verdictPillText.textContent = text;
   }
 
+  function reportError(error) {
+    setVerdictPill("status-error", "Error");
+    showToast(error.message || "Unable to run grasp");
+  }
+
   async function evaluateNow() {
+    clearTimeout(state.debounceTimer);
     const seq = ++state.evalSeq;
     setVerdictPill("status-running", "Checking…");
 
@@ -404,9 +410,10 @@
   }
 
   async function runFixtureTests(targetEl) {
-    const ruleId = slugify(dom.exportRuleId.value || extractRuleId(state.rule), "custom-rule");
-    const goodSlug = slugify(dom.exportGoodSlug.value || state.goodSlug, "compliant");
-    const badSlug = slugify(dom.exportBadSlug.value || state.badSlug, "violation");
+    const exportId = targetEl === "export" ? dom.exportRuleId.value : "";
+    const ruleId = slugify(exportId || extractRuleId(state.rule), "custom-rule");
+    const goodSlug = state.goodSlug;
+    const badSlug = state.badSlug;
     const filename = dom.filenameInput.value.trim() || DEFAULT_FILENAMES[state.language];
 
     dom.badgeTest.textContent = "…";
@@ -426,7 +433,7 @@
       rule_id: ruleId,
       good_name: goodSlug,
       bad_name: badSlug,
-    });
+    }).catch(err => ({ ok: false, error: err.message }));
     state.lastTestResult = res;
 
     if (!res.ok) {
@@ -866,6 +873,17 @@
   }
 
   function openExportModal() {
+    // Shared fragments can set the filename. Apply the server's path limits
+    // before creating any file names for an offline archive.
+    const name = dom.filenameInput.value.trim() || DEFAULT_FILENAMES[state.language];
+    const parts = name.split("/");
+    if (!/^[A-Za-z0-9_][A-Za-z0-9_./-]{0,79}$/.test(name) ||
+        !/\.(py|rs|tsx?|jsx?|mjs|cjs|go)$/i.test(name) ||
+        parts.length > 4 || parts.some(p => !p || p.startsWith("."))) {
+      dom.filenameInput.focus();
+      showToast("Use a relative source path, for example src/cart.py");
+      return;
+    }
     state.previousFocus = document.activeElement;
     dom.exportRuleId.value = extractRuleId(state.rule);
     dom.exportGoodSlug.value = state.goodSlug;
@@ -915,7 +933,7 @@
     renderEditor("code");
     renderEditor("rule");
 
-    if (evaluate) evaluateNow();
+    if (evaluate) evaluateNow().catch(reportError);
   }
 
   function switchInspectorPanel(panelName) {
@@ -972,21 +990,22 @@
     document.querySelectorAll(".seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         setActiveExpected(btn.dataset.expected);
-        evaluateNow();
+        evaluateNow().catch(reportError);
       });
     });
 
     dom.autorunToggle.addEventListener("change", () => {
       state.autorun = dom.autorunToggle.checked;
-      if (state.autorun) evaluateNow();
+      if (state.autorun) evaluateNow().catch(reportError);
+      else clearTimeout(state.debounceTimer);
     });
 
-    dom.btnRun.addEventListener("click", () => evaluateNow());
+    dom.btnRun.addEventListener("click", () => evaluateNow().catch(reportError));
     dom.btnTest.addEventListener("click", () => {
       switchInspectorPanel("test");
-      runFixtureTests("panel");
+      runFixtureTests("panel").catch(reportError);
     });
-    dom.btnRunTestPanel.addEventListener("click", () => runFixtureTests("panel"));
+    dom.btnRunTestPanel.addEventListener("click", () => runFixtureTests("panel").catch(reportError));
     dom.btnShare.addEventListener("click", () => shareCurrentState());
     dom.btnExport.addEventListener("click", () => openExportModal());
 
@@ -1079,7 +1098,7 @@
       });
     });
 
-    dom.btnExportVerify.addEventListener("click", () => runFixtureTests("export"));
+    dom.btnExportVerify.addEventListener("click", () => runFixtureTests("export").catch(reportError));
 
     dom.btnDownloadZip.addEventListener("click", () => {
       const b = getExportBundle();
@@ -1131,7 +1150,7 @@
     document.addEventListener("keydown", (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
         e.preventDefault();
-        evaluateNow();
+        evaluateNow().catch(reportError);
       } else if (e.key === "Escape" && !dom.exportModal.hidden) {
         closeExportModal();
       }
@@ -1222,7 +1241,7 @@
     // Check URL fragment share payload first
     const shared = await decodeShareState(window.location.hash);
     if (shared && typeof shared.rule === "string") {
-      state.language = DEFAULT_FILENAMES[shared.lang] ? shared.lang : "python";
+      state.language = Object.hasOwn(DEFAULT_FILENAMES, shared.lang) ? shared.lang : "python";
       state.filename = typeof shared.file === "string" && shared.file ? shared.file : DEFAULT_FILENAMES[state.language];
       state.rule = shared.rule;
       state.badCode = typeof shared.bad === "string" ? shared.bad : "";
@@ -1246,7 +1265,7 @@
       syncExpectedUI();
       renderEditor("code");
       renderEditor("rule");
-      evaluateNow();
+      evaluateNow().catch(reportError);
       showToast("Loaded shared playground state from URL");
     } else if (state.examples.length) {
       loadExample(state.examples[0], true);

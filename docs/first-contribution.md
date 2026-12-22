@@ -4,7 +4,7 @@ The fastest way to contribute to grasp is to write a tested `.lp` rule with `goo
 fixtures — no Rust required to get started. This walkthrough takes you from zero to a validated
 rule and a ready-to-open pull request in about five minutes.
 
-## Prerequisites (30 seconds)
+## Build once before starting
 
 Clone the repository, enable the pre-commit hook, and build the binary once:
 
@@ -21,12 +21,12 @@ cargo build --release --bin grasp
 
 ## Step 1 — See what grasp extracts from code (1 minute)
 
-Create a small sandbox directory outside your working tree (or in `/tmp/grasp-demo`) with a sample
-file:
+Create a temporary project and a Python file. Run the commands in the same shell.
 
 ```bash
-mkdir -p /tmp/grasp-demo/.grasp
-cat <<'EOF' > /tmp/grasp-demo/app.py
+demo=$(mktemp -d)
+mkdir -p "$demo"/.grasp
+cat <<'EOF' > "$demo"/app.py
 def handle_request(user_id):
     print("debug:", user_id)
     return user_id
@@ -36,7 +36,7 @@ EOF
 Ask grasp what facts it emits for `app.py`:
 
 ```bash
-./target/release/grasp facts --path app.py /tmp/grasp-demo
+./target/release/grasp facts --path app.py "$demo"
 ```
 
 You will see facts like:
@@ -50,7 +50,7 @@ arg(at("app.py",2,1),0,str("debug:")).
 file("app.py",code,3).
 ```
 
-Notice the two facts we need to catch bare `print()` calls in application code:
+Notice the three facts we need to catch bare `print()` calls in application code:
 - `call(at(P, L, N), O, _, _)` — call site `at(P, L, N)` inside owner `O`
 - `target(at(P, L, N), "builtins.print")` — resolved target of that call
 - `file(P, code, _)` — excludes tests, examples, and generated files
@@ -64,7 +64,7 @@ See [FACTS.md](../FACTS.md) for every predicate grasp emits.
 Every grasp rule defines seven predicates: `rule/2`, `title/2`, `why/2`, `fix/2`, `applies/2`,
 `scope/2` (what the rule inspects — empty means the rule is broken), and `violation/3`.
 
-Save this as `/tmp/grasp-demo/.grasp/no_print.lp`:
+Save this as `"$demo"/.grasp/no_print.lp`:
 
 ```prolog
 rule("no-print", warn).
@@ -83,7 +83,7 @@ violation("no-print", O, at(P, L, N)) :-
 Check that the syntax and predicate names are valid:
 
 ```bash
-./target/release/grasp lint /tmp/grasp-demo
+./target/release/grasp lint "$demo"
 # Valid: 1 file
 ```
 
@@ -95,15 +95,15 @@ Check that the syntax and predicate names are valid:
 `good-*` example (must pass) under `fixtures/<rule-id>/`:
 
 ```bash
-mkdir -p /tmp/grasp-demo/.grasp/fixtures/no-print/bad-bare-print
-mkdir -p /tmp/grasp-demo/.grasp/fixtures/no-print/good-logger
+mkdir -p "$demo"/.grasp/fixtures/no-print/bad-bare-print
+mkdir -p "$demo"/.grasp/fixtures/no-print/good-logger
 
-cat <<'EOF' > /tmp/grasp-demo/.grasp/fixtures/no-print/bad-bare-print/app.py
+cat <<'EOF' > "$demo"/.grasp/fixtures/no-print/bad-bare-print/app.py
 def handle(x):
     print(x)
 EOF
 
-cat <<'EOF' > /tmp/grasp-demo/.grasp/fixtures/no-print/good-logger/app.py
+cat <<'EOF' > "$demo"/.grasp/fixtures/no-print/good-logger/app.py
 import logging
 log = logging.getLogger(__name__)
 def handle(x):
@@ -124,7 +124,7 @@ Special fixture conventions to know for advanced rules:
 Run the fixture suite, check the sample file, and inspect the rule's explanation:
 
 ```bash
-./target/release/grasp test -v /tmp/grasp-demo
+./target/release/grasp test --rule no-print -v "$demo"
 ```
 
 ```text
@@ -134,7 +134,7 @@ Passed: 2 examples for 1 rule
 ```
 
 ```bash
-./target/release/grasp check --no-server --no-cache /tmp/grasp-demo
+./target/release/grasp check --no-server --no-cache "$demo"
 ```
 
 ```text
@@ -147,17 +147,17 @@ Passed: 1 new warning
 ```
 
 ```bash
-./target/release/grasp explain --no-server no-print /tmp/grasp-demo
+./target/release/grasp explain --no-server no-print "$demo"
 ```
 
-`grasp explain` prints the rule's metadata, logic, fixture path, and every finding in the repo —
+`grasp explain` prints the rule's metadata, logic, fixture path, and matching findings —
 handy for debugging why a rule matched or missed.
 
 ---
 
 ## Step 5 — Turn it into a PR in grasp (30 seconds)
 
-Pick where your contribution belongs:
+For a standalone rule, start with the [community packs](packs.md). For a change to grasp itself, pick the matching path below.
 
 1. **Adding a rule to a built-in pack** (`crates/core/packs/<pack>/`):
    - Add the rule to `crates/core/packs/<pack>/<pack>.lp` (you can use `code_file/1`, `own/2`, and

@@ -1383,7 +1383,7 @@ def run_action_from_env(environ: dict[str, str] | None = None) -> int:
         )
         return code
 
-    # Mode 4: unknown format -> delegate directly to grasp so its usage error and exit 2 stand.
+    # Pass through compiler diagnostics or the CLI usage error for an unknown format.
     pass_args = _build_grasp_args(
         grasp_bin,
         rules=rules,
@@ -1403,8 +1403,16 @@ def run_action_from_env(environ: dict[str, str] | None = None) -> int:
         sys.stderr.write(stderr_text)
         sys.stderr.flush()
     if want_rich:
+        report = None
+        if fmt == "gcc":
+            json_args = _build_grasp_args(
+                grasp_bin, rules=rules, profile=profile, cache=cache, base=base,
+                facts=facts, fmt="json", root=root,
+            )
+            _, detail, _ = _invoke_grasp(json_args, env)
+            report = _parse_json_report(detail)
         _emit_report_outputs(
-            None,
+            report,
             code,
             stderr_text,
             ctx,

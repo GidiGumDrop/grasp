@@ -32,3 +32,9 @@ jobs:
         run: |
           ./target/release/grasp test
           ./target/release/grasp check --no-server --facts .grasp/vulns.jsonl
+
+      - name: Exercise the demo, playground and GitHub check summaries
+        run: |
+          docs/demo/replay.sh target/release/grasp
+          python3 -m unittest discover -s playground -p 'smoke_test.py'
+          python3 -m unittest scripts/test_github_summary.py scripts/test_docs.py

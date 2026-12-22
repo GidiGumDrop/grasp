@@ -1,4 +1,4 @@
-/* grasp Rule Playground — Obsidian / Chalk / Brass Studio Design System */
+/* grasp Rule Playground — Dark theme */
 
 :root {
   --obsidian: #0B0F14;
@@ -9,10 +9,10 @@
   --chalk: #F5F3EE;
   --chalk-soft: #C7C3BA;
   --chalk-muted: #8E8B84;
-  --brass: #E5A93B;
-  --brass-bright: #F2BD58;
-  --brass-dim: rgba(229, 169, 59, 0.14);
-  --brass-border: rgba(229, 169, 59, 0.42);
+  --accent: #99B6FF;
+  --accent-bright: #BDD0FF;
+  --accent-dim: rgba(119, 157, 255, 0.14);
+  --accent-border: rgba(119, 157, 255, 0.42);
 
   --pass: #4CC38A;
   --pass-bg: rgba(76, 195, 138, 0.13);
@@ -38,7 +38,7 @@
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 14px;
-  --focus-ring: 0 0 0 2px var(--obsidian), 0 0 0 4px var(--brass);
+  --focus-ring: 0 0 0 2px var(--obsidian), 0 0 0 4px var(--accent);
 }
 
 *, *::before, *::after {
@@ -62,7 +62,7 @@ body {
   flex-direction: column;
   min-height: 100vh;
   background-image:
-    radial-gradient(ellipse 70% 45% at 50% -12%, rgba(229, 169, 59, 0.08), transparent 70%);
+    radial-gradient(ellipse 70% 45% at 50% -12%, rgba(119, 157, 255, 0.08), transparent 70%);
 }
 
 /* Accessibility utilities */
@@ -84,7 +84,7 @@ body {
   top: 8px;
   z-index: 1000;
   padding: 8px 14px;
-  background: var(--brass);
+  background: var(--accent);
   color: var(--obsidian);
   font-weight: 700;
   border-radius: var(--radius-sm);
@@ -133,14 +133,7 @@ body {
 .brand-mark {
   display: block;
   flex-shrink: 0;
-}
-
-.brand-name {
-  font-family: var(--font-mono);
-  font-weight: 700;
-  font-size: 16px;
-  letter-spacing: -0.02em;
-  color: var(--chalk);
+  color: var(--accent);
 }
 
 .brand-pill {
@@ -149,9 +142,9 @@ body {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.08em;
-  color: var(--brass);
-  background: var(--brass-dim);
-  border: 1px solid var(--brass-border);
+  color: var(--accent);
+  background: var(--accent-dim);
+  border: 1px solid var(--accent-border);
   padding: 2px 7px;
   border-radius: 999px;
 }
@@ -225,7 +218,7 @@ body {
 .filename-input:hover,
 .search-input:hover,
 .text-input:hover {
-  border-color: var(--brass-border);
+  border-color: var(--accent-border);
 }
 
 .btn {
@@ -255,14 +248,14 @@ body {
 }
 
 .btn-primary {
-  background: var(--brass);
+  background: var(--accent);
   color: var(--obsidian);
-  border-color: var(--brass);
+  border-color: var(--accent);
 }
 
 .btn-primary:hover {
-  background: var(--brass-bright);
-  border-color: var(--brass-bright);
+  background: var(--accent-bright);
+  border-color: var(--accent-bright);
 }
 
 .btn-secondary {
@@ -273,8 +266,8 @@ body {
 
 .btn-secondary:hover {
   background: var(--surface-3);
-  border-color: var(--brass-border);
-  color: var(--brass-bright);
+  border-color: var(--accent-border);
+  color: var(--accent-bright);
 }
 
 .btn-ghost {
@@ -299,8 +292,8 @@ body {
 }
 
 .btn-compact:hover {
-  color: var(--brass-bright);
-  border-color: var(--brass-border);
+  color: var(--accent-bright);
+  border-color: var(--accent-border);
 }
 
 .btn-icon {
@@ -317,7 +310,7 @@ body {
 
 .btn-icon:hover {
   color: var(--chalk);
-  border-color: var(--brass-border);
+  border-color: var(--accent-border);
 }
 
 .toggle-chip {
@@ -338,7 +331,7 @@ body {
 
 .toggle-chip input,
 .toggle-inline input {
-  accent-color: var(--brass);
+  accent-color: var(--accent);
   cursor: pointer;
 }
 
@@ -379,9 +372,9 @@ body {
 }
 
 .seg-btn[aria-checked="true"] {
-  background: var(--brass-dim);
-  color: var(--brass-bright);
-  box-shadow: inset 0 0 0 1px var(--brass-border);
+  background: var(--accent-dim);
+  color: var(--accent-bright);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
 }
 
 .verdict-pill {
@@ -438,13 +431,13 @@ body {
 }
 
 .verdict-pill.status-running {
-  color: var(--brass-bright);
-  background: var(--brass-dim);
-  border-color: var(--brass-border);
+  color: var(--accent-bright);
+  background: var(--accent-dim);
+  border-color: var(--accent-border);
 }
 
 .verdict-pill.status-running .pill-dot {
-  background: var(--brass);
+  background: var(--accent);
 }
 
 /* Main Workspace Layout */
@@ -504,7 +497,7 @@ body {
 .mono-tag {
   font-family: var(--font-mono);
   font-weight: 500;
-  color: var(--brass);
+  color: var(--accent);
 }
 
 .meta-badge {
@@ -512,9 +505,9 @@ body {
   font-size: 11px;
   padding: 2px 7px;
   border-radius: 999px;
-  background: var(--brass-dim);
-  color: var(--brass-bright);
-  border: 1px solid var(--brass-border);
+  background: var(--accent-dim);
+  color: var(--accent-bright);
+  border: 1px solid var(--accent-border);
 }
 
 .meta-badge.meta-muted {
@@ -657,13 +650,13 @@ body {
 }
 
 .line-band.band-warn {
-  background: rgba(229, 169, 59, 0.14);
+  background: rgba(119, 157, 255, 0.14);
   border-left: 2px solid var(--warn);
 }
 
 .line-band.band-focus {
-  background: rgba(229, 169, 59, 0.24);
-  border-left: 3px solid var(--brass-bright);
+  background: rgba(119, 157, 255, 0.24);
+  border-left: 3px solid var(--accent-bright);
 }
 
 .code-backdrop,
@@ -694,18 +687,18 @@ body {
 .code-textarea {
   background: transparent;
   color: transparent;
-  caret-color: var(--brass-bright);
+  caret-color: var(--accent-bright);
   resize: none;
   outline: none;
 }
 
 .code-textarea::selection {
-  background: rgba(229, 169, 59, 0.28);
+  background: rgba(119, 157, 255, 0.28);
   color: transparent;
 }
 
 .editor-shell:focus-within {
-  box-shadow: inset 0 0 0 1px var(--brass-border);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
 }
 
 /* Syntax Highlighting Palette (harmonized with Obsidian/Chalk/Brass) */
@@ -779,9 +772,9 @@ body {
 }
 
 .itab.is-active {
-  color: var(--brass-bright);
-  background: var(--brass-dim);
-  border-color: var(--brass-border);
+  color: var(--accent-bright);
+  background: var(--accent-dim);
+  border-color: var(--accent-border);
 }
 
 .count-badge {
@@ -936,7 +929,7 @@ body {
 .finding-rule-id {
   font-family: var(--font-mono);
   font-size: 12px;
-  color: var(--brass-bright);
+  color: var(--accent-bright);
 }
 
 .finding-title {
@@ -950,13 +943,13 @@ body {
   padding: 3px 8px;
   border-radius: var(--radius-sm);
   background: var(--obsidian-deep);
-  color: var(--brass-bright);
-  border: 1px solid var(--brass-border);
+  color: var(--accent-bright);
+  border: 1px solid var(--accent-border);
   cursor: pointer;
 }
 
 .loc-btn:hover {
-  background: var(--brass-dim);
+  background: var(--accent-dim);
 }
 
 .finding-snippet {
@@ -1046,14 +1039,14 @@ body {
 }
 
 .chip:hover {
-  border-color: var(--brass-border);
+  border-color: var(--accent-border);
   color: var(--chalk);
 }
 
 .chip.is-active {
-  background: var(--brass-dim);
-  color: var(--brass-bright);
-  border-color: var(--brass-border);
+  background: var(--accent-dim);
+  color: var(--accent-bright);
+  border-color: var(--accent-border);
 }
 
 .facts-list {
@@ -1086,7 +1079,7 @@ body {
 }
 
 .fact-pred {
-  color: var(--brass-bright);
+  color: var(--accent-bright);
   font-weight: 600;
 }
 
@@ -1113,8 +1106,8 @@ body {
 }
 
 .fact-mini-btn:hover {
-  color: var(--brass-bright);
-  border-color: var(--brass-border);
+  color: var(--accent-bright);
+  border-color: var(--accent-border);
 }
 
 /* grasp test Panel */
@@ -1144,7 +1137,7 @@ body {
 .modal-subtitle code {
   font-family: var(--font-mono);
   font-size: 12px;
-  color: var(--brass-bright);
+  color: var(--accent-bright);
   background: var(--obsidian-deep);
   padding: 1px 5px;
   border-radius: 4px;
@@ -1204,7 +1197,7 @@ body {
   display: flex;
   flex-direction: column;
   background: var(--surface-1);
-  border: 1px solid var(--brass-border);
+  border: 1px solid var(--accent-border);
   border-radius: var(--radius-lg);
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
   overflow: hidden;
@@ -1279,7 +1272,7 @@ body {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: var(--brass);
+  color: var(--accent);
   margin-bottom: 6px;
 }
 
@@ -1338,7 +1331,7 @@ body {
   border-radius: var(--radius-md);
   background: var(--surface-3);
   color: var(--chalk);
-  border: 1px solid var(--brass-border);
+  border: 1px solid var(--accent-border);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
   font-size: 13px;
   font-weight: 500;

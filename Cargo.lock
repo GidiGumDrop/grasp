@@ -261,11 +261,11 @@ dependencies = [
 
 [[package]]
 name = "grasp-bytes"
-version = "0.2.0"
+version = "0.5.0"
 
 [[package]]
 name = "grasp-core"
-version = "0.2.0"
+version = "0.5.0"
 dependencies = [
  "grasp-bytes",
  "grasp-engine",
@@ -282,7 +282,7 @@ dependencies = [
 
 [[package]]
 name = "grasp-engine"
-version = "0.2.0"
+version = "0.5.0"
 dependencies = [
  "grasp-bytes",
  "hashbrown",
@@ -291,7 +291,7 @@ dependencies = [
 
 [[package]]
 name = "grasp-go"
-version = "0.2.0"
+version = "0.5.0"
 dependencies = [
  "grasp-ir",
  "grasp-syntax",
@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "grasp-ir"
-version = "0.2.0"
+version = "0.5.0"
 dependencies = [
  "grasp-bytes",
  "hashbrown",
@@ -311,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "grasp-link"
-version = "0.2.0"
+version = "0.5.0"
 dependencies = [
  "grasp-bytes",
  "grasp-engine",
@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "grasp-python"
-version = "0.2.0"
+version = "0.5.0"
 dependencies = [
  "grasp-ir",
  "grasp-syntax",
@@ -337,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "grasp-rust"
-version = "0.2.0"
+version = "0.5.0"
 dependencies = [
  "grasp-ir",
  "grasp-syntax",
@@ -347,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "grasp-syntax"
-version = "0.2.0"
+version = "0.5.0"
 dependencies = [
  "grasp-ir",
  "memchr",
@@ -357,7 +357,7 @@ dependencies = [
 
 [[package]]
 name = "grasp-typescript"
-version = "0.2.0"
+version = "0.5.0"
 dependencies = [
  "grasp-ir",
  "grasp-syntax",

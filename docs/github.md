@@ -6,6 +6,8 @@ emits safe inline annotations on pull request diffs without requiring PR comment
 
 ## Quick start
 
+The tagged example assumes v0.5.0 has been released. To try this branch from a checkout of grasp, use `uses: ./` for the action and select an available binary version.
+
 Only `contents: read` is required. Because summaries use `$GITHUB_STEP_SUMMARY` and inline
 annotations use GitHub Actions workflow commands (`::error`, `::warning`, `::notice`), workflows
 do **not** need `pull-requests: write` or `issues: write`, and work cleanly on pull requests from
@@ -29,8 +31,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: GidiGumDrop/grasp@v0.2.0
+      - uses: GidiGumDrop/grasp@v0.5.0
         with:
+          version: v0.5.0
           base: ${{ github.event.pull_request.base.sha }}
 ```
 
@@ -78,11 +81,11 @@ Annotations are prioritized (errors before warnings and notices), capped by `max
 
 | Input | Default | Description |
 |---|---|---|
-| `version` | `latest` | `grasp` release tag to install (for example `v0.2.0` or `latest`). |
+| `version` | `latest` | `grasp` release tag to install (for example `v0.5.0` or `latest`). |
 | `rules` | `.grasp` | Path to the `.grasp` rules directory. |
 | `base` | `""` | Git base revision for differential rules (for example `${{ github.event.pull_request.base.sha }}` or `origin/main`). |
 | `profile` | `balanced` | CLI profile: `fast`, `balanced`, or `strict`. |
-| `format` | `text` | Output format: `text`, `json`, or `sarif`. |
+| `format` | `text` | Output format: `text`, `json`, `sarif`, or `gcc`. |
 | `sarif-file` | `""` | If set, write SARIF 2.1.0 output to this path. |
 | `facts` | `""` | Optional external JSONL facts file (for example from `grasp osv` or `grasp scip`). |
 | `cache` | `"false"` | Reuse cached per-file state via `actions/cache@v4` (`"true"` or `"false"`). |
@@ -119,9 +122,10 @@ steps:
     with:
       fetch-depth: 0
   - id: grasp
-    uses: GidiGumDrop/grasp@v0.2.0
+    uses: GidiGumDrop/grasp@v0.5.0
     continue-on-error: true
     with:
+      version: v0.5.0
       base: ${{ github.event.pull_request.base.sha }}
       sarif-file: grasp.sarif
   - if: always()
@@ -141,7 +145,7 @@ run before failing the job; otherwise omit it and let `action.yml` fail the step
 
 - Setting `cache: "true"` restores and saves `$RUNNER_TEMP/grasp-cache` with `actions/cache@v4`.
   Because any job that can write to the cache could influence cached results, keep `cache: "false"`
-  (or use `profile: strict`, which disables cache reuse and verifies `.grasp/rules.lock`) for
+  (or use `profile: strict`, which disables cache reuse and verifies `.grasp/rules.sha256`) for
   security-critical gates.
 - External facts generated earlier in the job (for example `grasp osv report.json --out vulns.jsonl`)
   can be passed via `facts: vulns.jsonl`. Missing or stale facts cause `grasp` to exit `3`

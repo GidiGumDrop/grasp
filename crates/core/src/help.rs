@@ -23,7 +23,7 @@ const OPTIONS: [(&str, &str); 30] = [
         "-v, --verbose",
         "show every finding, why its rule exists, and undecided places",
     ),
-    ("--format FORMAT", "text, json or sarif"),
+    ("--format FORMAT", "text, json, sarif or gcc"),
     ("--json", "short for --format json"),
     ("--baseline FILE", "use this instead of .grasp/baseline.lp"),
     ("--baseline-mode MODE", "warn, error, ignore or ratchet"),

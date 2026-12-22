@@ -81,8 +81,8 @@ fn tools_list() -> Json {
             ),
             tool_def(
                 "grasp_explain",
-                "Show how each rule is evaluated, sized on this repository.",
-                vec![],
+                "Explain a rule with examples and findings, or show how all rules are evaluated.",
+                vec![("rule", "string", "Show this rule ID in detail")],
             ),
         ]),
     )])
@@ -166,8 +166,18 @@ fn call_tool(base_args: &Args, params: &Value) -> Result<Json, String> {
         }
         a.path = get_str("path").map(String::from);
         a.no_examples = get_bool("no_examples");
-    } else if name == "grasp_test" {
-        a.test_rule = get_str("rule").map(String::from);
+    } else if matches!(name, "grasp_test" | "grasp_explain") {
+        if let Some(value) = args.and_then(|o| o.get("rule")) {
+            let id = value
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("expected a rule ID")?;
+            if name == "grasp_test" {
+                a.test_rule = Some(id.into());
+            } else {
+                a.names.push(id.into());
+            }
+        }
     } else if name == "grasp_check" {
         a.json = true;
         a.base = match get_str("base") {
@@ -309,6 +319,13 @@ mod tests {
         assert!(list.contains("grasp_spec"));
         assert!(list.contains("grasp_check"));
         assert!(list.contains("grasp_test"));
+        assert!(list.contains("grasp_explain"));
+        assert!(list.contains("compact") && list.contains("budget"));
+        let invalid = handle_line(
+            &a,
+            r#"{"id":3,"method":"tools/call","params":{"name":"grasp_spec","arguments":{"budget":0.5}}}"#,
+        ).unwrap();
+        assert!(invalid.contains("-32602"));
         assert!(
             handle_line(
                 &a,

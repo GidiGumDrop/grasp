@@ -479,6 +479,14 @@ class EndToEndOfflineTests(unittest.TestCase):
             self.assertIn("Skipped differential rules (1)", summary)
             self.assertIn("`no-deleted-fn`", summary)
 
+            # Compiler diagnostics remain navigable alongside GitHub annotations.
+            compiler = io.StringIO()
+            with redirect_stdout(compiler):
+                code = gs.run_action_from_env(dict(base_env, INPUT_FORMAT="gcc"))
+            self.assertEqual(code, 1)
+            self.assertIn("app.py:2: error: [no-eval]", compiler.getvalue())
+            self.assertIn("::error file=app.py,line=2,", compiler.getvalue())
+
             # 2. JSON mode preserves exact grasp JSON payload on stdout + exit 1 + summary.
             summary_json = Path(tmp) / "summary_json.md"
             json_env = dict(
@@ -693,7 +701,7 @@ class EndToEndOfflineTests(unittest.TestCase):
             with redirect_stdout(out_buf), redirect_stderr(err_buf):
                 code_bad = gs.run_action_from_env(bad_env)
             self.assertEqual(code_bad, 2)
-            self.assertIn("--format takes text, json or sarif", err_buf.getvalue())
+            self.assertRegex(err_buf.getvalue(), r"--format takes .*not `xml`")
             self.assertIn("## grasp check: Failed (`exit 2`)", summary_bad.read_text(encoding="utf-8"))
 
     def test_real_grasp_undecided_missing_external_exit_3(self) -> None:

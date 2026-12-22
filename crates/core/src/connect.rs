@@ -65,6 +65,7 @@ jobs:
           fetch-depth: 0
       - uses: GidiGumDrop/grasp@vVERSION
         with:
+          version: vVERSION
           base: ${{ github.event.pull_request.base.sha }}
 ";
 

@@ -238,3 +238,52 @@ pub fn write(l: &Learned) -> Written {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn learned_fixes_name_the_places_and_patterns_a_contributor_can_use() {
+        let lang = "python".to_owned();
+        let learned = Learned {
+            layers: vec![Layer {
+                lang: lang.clone(),
+                area: "domain".into(),
+                may: vec!["model".into()],
+                used_by: 5,
+            }],
+            gateways: vec![Gateway {
+                lang: lang.clone(),
+                package: "redis".into(),
+                through: "app.redis_store".into(),
+                used_by: 3,
+            }],
+            endings: vec![Ending {
+                lang: lang.clone(),
+                base: "app.BaseEvent".into(),
+                word: "event".into(),
+                classes: 10,
+            }],
+            confined: vec![Confined {
+                lang,
+                what: "env".into(),
+                only_in: vec!["app.settings".into()],
+                of: 23,
+            }],
+        };
+        let rules = write(&learned).rules;
+        let fixes: Vec<_> = rules
+            .lines()
+            .filter(|line| line.starts_with("fix("))
+            .collect();
+        for guide in [
+            "domain imports local code only from domain, model",
+            "import redis only in app.redis_store",
+            "end subclasses of app.BaseEvent with Event",
+            "read environment variables only in app.settings (1 of 23 python modules)",
+        ] {
+            assert!(fixes.iter().any(|row| row.contains(guide)), "{fixes:?}");
+        }
+    }
+}

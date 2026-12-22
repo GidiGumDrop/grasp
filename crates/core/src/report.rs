@@ -1,4 +1,4 @@
-//! JSON and SARIF 2.1.0 output formatting for `grasp check`.
+//! GCC diagnostics, JSON and SARIF 2.1.0 output formatting for `grasp check`.
 
 use crate::check::{Finding, Outcome};
 use crate::cli::Failure;
@@ -190,5 +190,57 @@ pub fn write_sarif(out: &mut dyn Write, res: &Outcome, v: &Verdict) -> Result<()
         ),
     ]);
     writeln!(out, "{}", doc.dump())?;
+    Ok(())
+}
+
+/// Keep each diagnostic on one line even when a title, fix or path contains controls.
+fn clean(value: &str) -> String {
+    value.replace(char::is_control, " ")
+}
+
+/// File and line are known. Omit the column rather than inventing precision.
+pub fn write_gcc(
+    out: &mut dyn Write,
+    res: &Outcome,
+    v: &Verdict,
+    errors_only: bool,
+    block_all: bool,
+) -> Result<(), Failure> {
+    for (findings, unknown) in [(&v.new, false), (&res.unknowns, true)] {
+        for f in findings {
+            let m = res.meta(&f.rule);
+            let error = if unknown {
+                block_all || m.on_unknown == "block"
+            } else {
+                m.severity == "error"
+            };
+            if errors_only && !error {
+                continue;
+            }
+            let level = if error { "error" } else { "warning" };
+            let status = if unknown { "undecided: " } else { "" };
+            let old = if f.old { " (base revision)" } else { "" };
+            let message = format!("[{}] {status}{}{} — {}", f.rule, m.title, old, m.fix);
+            writeln!(
+                out,
+                "{}:{}: {level}: {}",
+                clean(&f.path),
+                f.line.max(1),
+                clean(&message)
+            )?;
+        }
+    }
+    for (label, messages) in [
+        ("error: cannot parse", &res.parse_errors),
+        ("error: empty scope for", &v.vacuous),
+        ("error: missing external facts for", &v.missing_externals),
+        ("warning:", &v.warnings),
+    ] {
+        if !errors_only || label.starts_with("error") {
+            for message in messages {
+                writeln!(out, "grasp: {label} {}", clean(message))?;
+            }
+        }
+    }
     Ok(())
 }

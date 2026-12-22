@@ -112,9 +112,9 @@ fn apply_flag<'a>(
 }
 
 fn set_format(a: &mut Args, fmt: &str) -> Result<(), Failure> {
-    if !matches!(fmt, "text" | "json" | "sarif") {
+    if !matches!(fmt, "text" | "json" | "sarif" | "gcc") {
         return Err(Failure::Usage(format!(
-            "--format takes text, json or sarif, not `{fmt}`"
+            "--format takes text, json, sarif or gcc, not `{fmt}`"
         )));
     }
     a.json |= fmt == "json";

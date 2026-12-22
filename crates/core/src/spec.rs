@@ -151,8 +151,12 @@ fn compact(a: &Args, res: &Outcome, out: &mut dyn Write) -> Result<(), Failure> 
             skipped += 1;
         }
     }
-    if skipped > 0 && left >= 3 {
-        writeln!(out, "{skipped} entries omitted")?;
+    if skipped > 0 && left > 0 {
+        match left {
+            1 => writeln!(out, "…")?,
+            2 => writeln!(out, "{skipped} omitted")?,
+            _ => writeln!(out, "{skipped} entries omitted")?,
+        }
     }
     Ok(())
 }
