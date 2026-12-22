@@ -33,7 +33,8 @@ crates/core/tests/
 .grasp/      rules for this repository, with good/bad examples in .grasp/fixtures/<rule>/
 scripts/     gate, hooks, and offline table generators (gen-codecs, gen-unicode)
 FACTS.md     every fact a rule can read
-docs/        schema.md (multi-language model, data flow, external facts, advice)
+docs/        schema.md (multi-language model, data flow, external facts, advice),
+             authoring.md (writing rules: templates, questions to the code, traces)
 ```
 
 ## Setup

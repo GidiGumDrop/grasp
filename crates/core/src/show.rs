@@ -6,10 +6,10 @@ use crate::check::{Finding, Outcome};
 use crate::cli::{Failure, find_rules, load, outcome};
 use crate::connect;
 use crate::facts::LANGUAGES;
+use crate::logic::made_of;
 use crate::options::Args;
 use crate::outcome::Meta;
 use crate::program::{Program, language};
-use crate::reads;
 use crate::rules::{self, RuleSet};
 use crate::source;
 use crate::style::{Style, count, listed};
@@ -167,18 +167,8 @@ fn logic(rules: &RuleSet, id: &str) -> Vec<String> {
         let names = matches!(&*r.head.name, "scope" | "violation" | "unknown");
         names && matches!(r.head.args.first(), Some(Ast::Str(x)) if x == id)
     };
-    let mut wanted: Vec<&Rule> = rules.parsed.iter().filter(|r| of_rule(r)).collect();
-    let mut i = 0;
-    while let Some(r) = wanted.get(i) {
-        let read = reads::literals(&r.body);
-        let made_of = |r: &&Rule| read.contains(&(&*r.head.name, r.head.args.len()));
-        for r in rules.parsed.iter().filter(made_of) {
-            if !wanted.iter().any(|w| std::ptr::eq(*w, r)) {
-                wanted.push(r);
-            }
-        }
-        i += 1;
-    }
+    let wanted = rules.parsed.iter().filter(|r| of_rule(r)).collect();
+    let wanted = made_of(&rules.parsed, wanted);
     let mut lines: Vec<usize> = wanted.iter().map(|r| r.line).collect();
     let mut seen = BTreeSet::new();
     lines.retain(|l| seen.insert(*l));
@@ -197,17 +187,21 @@ fn logic(rules: &RuleSet, id: &str) -> Vec<String> {
     lines.iter().map(statement).collect()
 }
 
+/// Why there is nothing to say about rule `id`.
+pub(crate) fn unknown_rule(rules: &RuleSet, id: &str) -> Failure {
+    Failure::Other(match rules.off.contains(id) {
+        true => format!("rule {id} is turned off: remove off(\"{id}\"). to use it"),
+        false => format!("there is no rule `{id}`: see grasp rules"),
+    })
+}
+
 /// `grasp explain RULE`.
 pub fn rule(a: &Args, id: &str, out: &mut dyn Write) -> Result<i32, Failure> {
     let s = Style::of(a);
     let (res, dir) = outcome(a, None, false)?;
     let rules = load(&dir)?;
     let Some((_, m)) = res.meta.iter().find(|(r, _)| r == id) else {
-        let why = match rules.off.contains(id) {
-            true => format!("rule {id} is turned off: remove off(\"{id}\"). to use it"),
-            false => format!("there is no rule `{id}`: see grasp rules"),
-        };
-        return Err(Failure::Other(why));
+        return Err(unknown_rule(&rules, id));
     };
     let place = places(&rules).remove(id).unwrap_or_default();
     let shown = short(&dir.join(place));

@@ -1,6 +1,7 @@
 //! Load and statically validate .lp rule files before anything is solved.
 
 use crate::reads::{Uses, constant, reads};
+use crate::source::rule_files;
 use grasp_engine::read;
 use grasp_engine::syntax::{Ast, Lit, Rule};
 use grasp_link::SCHEMA;
@@ -70,51 +71,18 @@ fn arity(name: &str) -> Option<usize> {
     SCHEMA.iter().find(|(p, _)| *p == name).map(|&(_, n)| n)
 }
 
-/// The rule files of a directory, as path relative to it -> text, in the order Python's
-/// `sorted(rglob)` gives: by path components.
-fn sources(dir: &Path) -> Result<Vec<(String, String)>, String> {
-    fn walk(dir: &Path, rel: &[String], out: &mut Vec<(Vec<String>, std::path::PathBuf)>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let mut parts = rel.to_vec();
-            parts.push(name.clone());
-            let Ok(ft) = e.file_type() else {
-                continue;
-            };
-            if ft.is_symlink() {
-                continue;
-            }
-            let p = e.path();
-            if ft.is_dir() && name != "fixtures" {
-                walk(&p, &parts, out);
-            } else if name.ends_with(".lp") {
-                out.push((parts, p));
-            }
-        }
-    }
-    let mut found = vec![];
-    walk(dir, &[], &mut found);
-    found.retain(|(parts, _)| parts.last().is_some_and(|n| n != "baseline.lp"));
-    found.sort();
-    found
-        .into_iter()
-        .map(|(parts, p)| {
-            std::fs::read_to_string(&p)
-                .map(|t| (parts.join("/"), t))
-                .map_err(|e| format!("{}: {e}", p.display()))
-        })
-        .collect()
+pub fn load(dir: &Path) -> Result<RuleSet, String> {
+    load_with(Some(dir), vec![])
 }
 
-pub fn load(dir: &Path) -> Result<RuleSet, String> {
-    let sources = sources(dir)?;
-    if sources.is_empty() {
-        return Err(format!("no .lp files in {}", dir.display()));
+/// The rules of a directory, if there is one, and `more` as further files: name and text.
+pub fn load_with(dir: Option<&Path>, more: Vec<(String, String)>) -> Result<RuleSet, String> {
+    let mut all = dir.map_or(Ok(vec![]), rule_files)?;
+    all.extend(more);
+    match dir {
+        Some(dir) if all.is_empty() => Err(format!("no .lp files in {}", dir.display())),
+        _ => validate(all),
     }
-    validate(sources)
 }
 
 /// A simple constant as facts render it, else None.

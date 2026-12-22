@@ -95,7 +95,7 @@ pub fn count(n: usize, what: &str) -> String {
     match (n, what.strip_suffix("ry")) {
         (1, _) => format!("{out} {what}"),
         (_, Some(stem)) => format!("{out} {stem}ries"),
-        _ if what.ends_with("ss") => format!("{out} {what}es"),
+        _ if what.ends_with("ss") || what.ends_with("ch") => format!("{out} {what}es"),
         _ => format!("{out} {what}s"),
     }
 }
@@ -119,6 +119,7 @@ mod tests {
         );
         assert_eq!(count(1, "entry"), "1 entry");
         assert_eq!(count(2, "entry"), "2 entries");
+        assert_eq!(count(2, "match"), "2 matches");
     }
 
     #[test]

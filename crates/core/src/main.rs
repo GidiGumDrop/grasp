@@ -3,7 +3,7 @@
 use grasp_core::cli::{self, Failure};
 use grasp_core::options::{self, Args};
 use grasp_core::style::Style;
-use grasp_core::{hook, serve};
+use grasp_core::{author, hook, query, serve};
 use std::io::{IsTerminal, Write};
 
 /// Whether a running server can answer this: it knows only the plain options.
@@ -36,10 +36,15 @@ fn run(a: &Args) -> i32 {
         return code;
     }
     let mut out = std::io::stdout().lock();
+    // Someone who can be asked: neither end is a pipe.
+    let person = std::io::stdin().is_terminal() && out.is_terminal();
+    let mut input = std::io::stdin().lock();
     let r = match a.cmd.as_str() {
         "serve" => serve::serve(a),
-        "hook" => hook::run(a, &mut std::io::stdin(), &mut out, &mut std::io::stderr()),
-        "mcp" => grasp_core::mcp::run_stdio(a, std::io::stdin().lock(), &mut out),
+        "hook" => hook::run(a, &mut input, &mut out, &mut std::io::stderr()),
+        "mcp" => grasp_core::mcp::run_stdio(a, input, &mut out),
+        "query" => query::converse(a, &mut input, person, &mut out),
+        "rule" if person => author::run(a, Some(&mut input), &mut out),
         _ => cli::run(a, &mut out, None),
     };
     r.unwrap_or_else(|f| serve::report(f, Style::of(a), &mut std::io::stderr()))

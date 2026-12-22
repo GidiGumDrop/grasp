@@ -13,7 +13,7 @@ pub struct Command {
 }
 
 /// An option: how it is written, and what it does.
-const OPTIONS: [(&str, &str); 30] = [
+const OPTIONS: [(&str, &str); 47] = [
     (
         "--base REV",
         "compare with REV (auto selects a Git merge base for check)",
@@ -56,6 +56,47 @@ const OPTIONS: [(&str, &str); 30] = [
     ("--out FILE", "write here"),
     ("--rules DIR", "use this instead of the nearest .grasp/"),
     ("--color WHEN", "auto, always or never"),
+    ("--limit N", "show this many"),
+    (
+        "--trace",
+        "show the facts and statements that each finding follows from",
+    ),
+    ("--dry-run", "show what would be written, and write nothing"),
+    (
+        "--template NAME",
+        "restricted-call, restricted-import, naming or required-decorator",
+    ),
+    ("--why TEXT", "why the rule matters"),
+    (
+        "--target NAME",
+        "the function, package or decorator; can be repeated",
+    ),
+    (
+        "--allow MODULE",
+        "leave out this module and what is inside it; can be repeated",
+    ),
+    (
+        "--within MODULE",
+        "look only at this module and what is inside it; can be repeated",
+    ),
+    (
+        "--kind KIND",
+        "class, function, method, struct, enum or interface",
+    ),
+    (
+        "--inherits NAME",
+        "only what inherits from this class or trait",
+    ),
+    (
+        "--ends-with WORD",
+        "the last word of the names; can be repeated",
+    ),
+    ("--lang LANGUAGE", "python, rust, typescript or go"),
+    ("--id ID", "the rule's id"),
+    ("--title TEXT", "the rule in one sentence"),
+    ("--fix TEXT", "what to do about a finding"),
+    ("--severity LEVEL", "error or warn"),
+    ("--applies GLOB", "the files that grasp spec shows it for"),
     ("--engine NAME", ""),
     ("-h, --help", "show help for a command"),
     ("-V, --version", "show the version"),
@@ -157,7 +198,44 @@ const DAILY: [Command; 4] = [
     ),
 ];
 
-const WRITING: [Command; 5] = [
+const WRITING: [Command; 7] = [
+    command(
+        "rule",
+        "new [root]",
+        "write a rule from a template, with examples that prove it",
+        "Asks for what the options do not say when it runs at a terminal. A script has to say\n--template, --why and what the template needs:\n  restricted-call, restricted-import   --target\n  naming                               --kind, --ends-with, and --within or --inherits\n  required-decorator                   --kind, --target, and --within or --inherits\nNothing is written unless the rule flags its bad example and passes its good one.",
+        &[
+            "--template NAME",
+            "--why TEXT",
+            "--target NAME",
+            "--allow MODULE",
+            "--within MODULE",
+            "--kind KIND",
+            "--inherits NAME",
+            "--ends-with WORD",
+            "--lang LANGUAGE",
+            "--id ID",
+            "--title TEXT",
+            "--fix TEXT",
+            "--severity LEVEL",
+            "--applies GLOB",
+            "--dry-run",
+        ],
+    ),
+    command(
+        "query",
+        "['QUESTION'] [root]",
+        "ask what the body of a rule would match in this code",
+        "Such as grasp query 'call(At, F, _, \"eval\"), def(F, function, M, _)'. What the rules\nconclude can be asked for too. Without a question it reads one from each line of input.",
+        &[
+            "--path FILE",
+            "--limit N",
+            "--json",
+            "--base REV",
+            "--facts FILE",
+            "--scip FILE",
+        ],
+    ),
     command(
         "facts",
         "[name]",
@@ -176,8 +254,15 @@ const WRITING: [Command; 5] = [
         "explain",
         "[rule]",
         "show one rule: its text, its reason, and what it finds",
-        "Without a rule it shows how all of them are evaluated.",
-        &["--base REV"],
+        "Without a rule it shows how all of them are evaluated. With --trace it shows how each\nfinding came about, or where the rule stops matching when it finds nothing.",
+        &[
+            "--trace",
+            "--limit N",
+            "--path FILE",
+            "--base REV",
+            "--facts FILE",
+            "--scip FILE",
+        ],
     ),
     command(
         "lint",

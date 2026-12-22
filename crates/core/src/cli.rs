@@ -70,6 +70,8 @@ pub fn run(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Resu
         "spec" => crate::spec::spec(a, out, session),
         "baseline" => write_baseline(a, out),
         "test" => crate::spec::test(a, out),
+        "rule" => crate::author::run(a, None, out),
+        "query" => crate::query::run(a, out),
         "lint" => lint(a, out),
         "explain" => explain(a, out),
         "scan" => crate::init::scan(a, out),
@@ -99,7 +101,12 @@ fn lint(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
 
 fn explain(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
     match a.names.as_slice() {
+        [] if a.trace => {
+            let e = "which rule? grasp explain RULE --trace";
+            return Err(Failure::Usage(e.into()));
+        }
         [] => {}
+        [id] if a.trace => return crate::trace::run(a, id, out),
         [id] => return show::rule(a, id, out),
         [_, more, ..] => {
             let e = format!("one rule at a time: what is `{more}`?");

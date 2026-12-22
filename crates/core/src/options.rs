@@ -1,5 +1,6 @@
 //! The command line, parsed.
 
+use crate::author::Draft;
 use crate::cli::Failure;
 use crate::connect;
 use crate::guard::{BaselineMode, Profile};
@@ -38,6 +39,11 @@ pub struct Args {
     pub no_cache: bool,
     pub no_baseline: bool,
     pub commits: Option<usize>,
+    /// How each finding came about, rather than the rule.
+    pub trace: bool,
+    pub limit: Option<usize>,
+    /// What `grasp rule new` is told about the rule to write.
+    pub draft: Draft,
     /// Whether to print colours; None until `main` has looked at where output goes.
     pub color: Option<bool>,
 }
@@ -75,6 +81,10 @@ fn apply_flag<'a>(
         }
         "--max-memory-mb" => a.max_memory_mb = Some(number(flag, &value()?)?),
         "--commits" => a.commits = Some(number(flag, &value()?)?),
+        "--trace" => a.trace = true,
+        "--limit" => a.limit = Some(number(flag, &value()?)?),
+        "--dry-run" => a.draft.dry_run = true,
+        _ if Draft::takes(flag) => a.draft.set(flag, &value()?).map_err(Failure::Usage)?,
         "--engine" => {
             let e = value()?;
             if e != "rust" {
@@ -127,6 +137,9 @@ fn is_name(cmd: &str, x: &str) -> bool {
     match cmd {
         "connect" => connect::TARGETS.contains(&x),
         "hook" => true,
+        "rule" => x == "new",
+        // A question has parts in parentheses. A directory hardly does.
+        "query" => x.contains('('),
         "explain" | "facts" => !x.contains('/') && !x.starts_with('.'),
         _ => false,
     }
