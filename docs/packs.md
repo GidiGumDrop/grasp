@@ -112,7 +112,7 @@ undecided, and a rule about change has `base/` and `head/` in its example.
   "summary": "how our services answer requests",
   "license": "Apache-2.0",
   "languages": ["python"],
-  "grasp": ">=0.2.0, <0.4.0"
+  "grasp": ">=0.5.0, <0.6.0"
 }
 ```
 

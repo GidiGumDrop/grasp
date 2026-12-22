@@ -18,15 +18,16 @@ It runs locally on Python, Rust, TypeScript, JavaScript and Go.
 
 ## Try it in a repository
 
-Build this checkout with Rust 2024 to try the features below before they reach a tagged release.
+On Linux or macOS, install the latest release to `~/.local/bin`.
 
 ```sh
-cargo install --locked --path crates/core
+curl -fsSL https://raw.githubusercontent.com/GidiGumDrop/grasp/main/install.sh | sh
 cd /path/to/your/project
 grasp scan
 ```
 
-For a released binary on Linux or macOS, use the [installer](install.sh) or [download a release](https://github.com/GidiGumDrop/grasp/releases).
+You can read the [installer](install.sh) first, [download a release](https://github.com/GidiGumDrop/grasp/releases) yourself,
+or build a checkout with `cargo install --locked --path crates/core`.
 
 `scan` previews rules, shows findings and replays recent commits. It leaves your working tree
 alone. For example, when all Redis access goes through one module, grasp can learn this rule.
@@ -93,5 +94,7 @@ A useful first contribution is a small example where a rule gets the answer wron
 [Report a finding](https://github.com/GidiGumDrop/grasp/issues/new/choose), follow the
 [first contribution tutorial](docs/first-contribution.md), or pick a task from the
 [roadmap](docs/roadmap.md). The [contributor guide](CONTRIBUTING.md) covers setup and tests.
+Ask questions in [Discussions](https://github.com/GidiGumDrop/grasp/discussions) and report
+vulnerabilities [privately](SECURITY.md).
 
 [Apache 2.0](LICENSE) · [Notices](NOTICE)

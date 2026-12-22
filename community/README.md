@@ -14,9 +14,9 @@ grasp pack search
 grasp pack add django
 ```
 
-`grasp pack add django` fetches the pack from the release that your grasp was built from, so it works
-from the first release that has this directory on. In a checkout of this repository,
-`grasp pack add ./community/packs/django` works now. [docs/packs.md](../docs/packs.md) says what is
+`grasp pack add django` fetches the pack from the release that your grasp was built from, so it needs
+v0.5.0 or newer. From a checkout of this repository, use `grasp pack add ./community/packs/django`.
+[docs/packs.md](../docs/packs.md) says what is
 checked and how updates work.
 
 ## What they find in real code
