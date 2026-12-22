@@ -234,7 +234,7 @@ and `grasp_explain`. The [GitHub action](action.yml) can also write SARIF for an
 request:
 
 ```yaml
-- uses: GidiGumDrop/grasp@v0.1.0
+- uses: GidiGumDrop/grasp@v0.2.0
   with:
     base: origin/main
     sarif-file: grasp.sarif
