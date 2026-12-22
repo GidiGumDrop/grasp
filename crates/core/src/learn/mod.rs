@@ -3,6 +3,7 @@
 //! modules do. `grasp init` writes it down as rules, so that it stays true.
 
 pub(crate) mod example;
+pub mod history;
 mod write;
 
 use crate::once::{Request, Table, ask};

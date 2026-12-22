@@ -51,6 +51,9 @@ pub struct Args {
     pub catalog: Option<PathBuf>,
     pub sha256: Option<String>,
     pub force: bool,
+    /// For `learn`: from the commits, and the names of the suggested rules to write.
+    pub history: bool,
+    pub accept: Vec<String>,
     /// Whether to print colours; None until `main` has looked at where output goes.
     pub color: Option<bool>,
 }
@@ -97,6 +100,8 @@ fn apply_flag<'a>(
         "--limit" => a.limit = Some(number(flag, &value()?)?),
         "--dry-run" => a.draft.dry_run = true,
         _ if Draft::takes(flag) => a.draft.set(flag, &value()?).map_err(Failure::Usage)?,
+        "--history" => a.history = true,
+        "--accept" => a.accept.push(value()?),
         "--engine" => {
             let e = value()?;
             if e != "rust" {

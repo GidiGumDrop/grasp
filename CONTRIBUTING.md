@@ -25,11 +25,13 @@ crates/              Rust workspace (edition 2024):
   engine             stratified rule engine and per-file/cross-file splitter
   core               CLI, server, init/learn, packs, MCP, OSV, SCIP
 crates/core/packs/   built-in rule packs installed by `grasp init`, with fixtures/
+community/           packs for one library each, installed by `grasp pack add`
+playground/          local page for trying rules
 crates/core/tests/   integration tests (extractors, linker, engine, CLI, self_check.rs)
 .grasp/              grasp's own rules and fixtures (enforced on `crates/*.rs`)
 scripts/             gate, hooks, and offline table generators
 FACTS.md             full fact schema reference
-docs/                schema.md, cookbook.md, first-contribution.md
+docs/                guide.md, authoring.md, cookbook.md, packs.md, learning.md, schema.md
 ```
 
 ## Local setup

@@ -30,7 +30,7 @@ pub(crate) fn beside(area: &str, lang: &str) -> String {
 }
 
 impl Tree {
-    fn new(rule: &str, case: &str, lang: &str) -> Tree {
+    pub(super) fn new(rule: &str, case: &str, lang: &str) -> Tree {
         Tree::at(format!("{rule}/{case}-learned"), lang)
     }
 
@@ -79,7 +79,7 @@ impl Tree {
     }
 
     /// The statement by which `from` imports the module or package `to`.
-    fn import(&self, from: &str, to: &str, package: bool) -> String {
+    pub(super) fn import(&self, from: &str, to: &str, package: bool) -> String {
         match &*self.lang {
             "typescript" if package => format!("import * as it from \"{to}\";"),
             "typescript" => {

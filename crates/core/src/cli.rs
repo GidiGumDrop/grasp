@@ -77,6 +77,7 @@ pub fn run(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Resu
         "scan" => crate::init::scan(a, out),
         "init" => crate::init::run(a, out),
         "history" => crate::init::history(a, out),
+        "learn" => crate::learn::history::run(a, out),
         "lock" => run_lock(a, out),
         "scip" => run_scip(a, out),
         "osv" => run_osv(a, out),

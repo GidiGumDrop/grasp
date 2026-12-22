@@ -42,7 +42,7 @@ pub struct Span<'a> {
     pub temporary: bool,
 }
 
-fn commits(root: &Path, n: usize) -> Result<Vec<Commit>, String> {
+pub(crate) fn commits(root: &Path, n: usize) -> Result<Vec<Commit>, String> {
     let n = format!("-{n}");
     let args = [
         "log",

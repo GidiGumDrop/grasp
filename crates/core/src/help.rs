@@ -13,7 +13,7 @@ pub struct Command {
 }
 
 /// An option: how it is written, and what it does.
-const OPTIONS: [(&str, &str); 52] = [
+const OPTIONS: [(&str, &str); 54] = [
     (
         "--base REV",
         "compare with REV (auto selects a Git merge base for check)",
@@ -64,6 +64,11 @@ const OPTIONS: [(&str, &str); 52] = [
     ("--force", "give up changes made here to a pack's files"),
     ("--no-baseline", "do not accept what is found today"),
     ("--commits N", "how many commits to look at"),
+    ("--history", "learn from what past commits corrected"),
+    (
+        "--accept RULE",
+        "write this suggested rule and its examples, or all",
+    ),
     ("--out FILE", "write here"),
     ("--rules DIR", "use this instead of the nearest .grasp/"),
     ("--color WHEN", "auto, always or never"),
@@ -132,7 +137,7 @@ const fn command(
     }
 }
 
-const START: [Command; 5] = [
+const START: [Command; 6] = [
     command(
         "scan",
         "[root]",
@@ -173,6 +178,13 @@ const START: [Command; 5] = [
             "--sha256 HEX",
             "--force",
         ],
+    ),
+    command(
+        "learn",
+        "--history [root]",
+        "suggest rules from what past commits kept correcting",
+        "Looks for calls, imports and missing arguments that commits corrected again and again, runs\na rule for each on that history, and shows those that hold up. Writes nothing without --accept.",
+        &["--history", "--commits N", "--accept RULE"],
     ),
 ];
 

@@ -25,16 +25,24 @@ crates/      Rust workspace: bytes (compact encoding), ir (the IR), syntax (what
 crates/core/src/pipeline/
              one check: parse, link, run the per-file part of the rules, save for the next check
 crates/core/src/learn/
-             what `grasp init` learns: questions to the code (ask.lp) and the rules it writes
+             what `grasp init` learns: questions to the code (ask.lp) and the rules it writes;
+             history/ is `grasp learn --history`, rules from what commits kept correcting
+crates/core/src/author/
+             `grasp rule new`: templates, the questions it asks, the examples it writes
+crates/core/src/external_packs/
+             `grasp pack`: rules from elsewhere, pinned in .grasp/packs.lock.json
 crates/core/packs/
              the packs `grasp init` installs, each with good/bad examples in fixtures/<rule>/
 crates/core/tests/
              integration test suite; self_check.rs plants a violation of every .grasp rule
+community/   packs for one library each, listed in catalog.json; not checked by .grasp
+playground/  a local page to try rules in
 .grasp/      rules for this repository, with good/bad examples in .grasp/fixtures/<rule>/
 scripts/     gate, hooks, and offline table generators (gen-codecs, gen-unicode)
 FACTS.md     every fact a rule can read
 docs/        schema.md (multi-language model, data flow, external facts, advice),
-             authoring.md (writing rules: templates, questions to the code, traces)
+             authoring.md (writing rules: templates, questions to the code, traces),
+             packs.md (grasp pack), learning.md (rules from history), guide.md (configuration)
 ```
 
 ## Setup
