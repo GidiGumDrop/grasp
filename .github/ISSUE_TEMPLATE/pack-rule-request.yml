@@ -1,0 +1,73 @@
+name: Pack or rule request
+description: Propose a new built-in rule, pack, or rule improvement.
+title: "[Rule]: "
+labels: ["rule-request"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Good default rules catch real bugs with very low false-positive rates across real repositories.
+        Check `FACTS.md` to see whether the facts you need already exist.
+
+  - type: dropdown
+    id: request_type
+    attributes:
+      label: Request type
+      options:
+        - New rule in an existing pack
+        - New rule pack
+        - Improvement to an existing rule
+    validations:
+      required: true
+
+  - type: input
+    id: target
+    attributes:
+      label: Target language(s) and framework
+      placeholder: "Python (SQLAlchemy), TypeScript (React), or All languages"
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What bug or invariant drift does this rule prevent, and why is it worth checking automatically?
+    validations:
+      required: true
+
+  - type: textarea
+    id: bad_example
+    attributes:
+      label: Bad example (must fail)
+      description: Code that should trigger a violation.
+    validations:
+      required: true
+
+  - type: textarea
+    id: good_example
+    attributes:
+      label: Good example (must pass)
+      description: Valid code that must not be flagged, including important edge cases.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: facts_needed
+    attributes:
+      label: Can this be expressed with current facts in `FACTS.md`?
+      options:
+        - Yes, existing facts are sufficient
+        - No, requires a new fact in grasp
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: draft_rule
+    attributes:
+      label: Draft `.lp` rule or missing fact details (optional)
+      description: Paste a draft rule or describe the new fact needed.
+      render: prolog
+    validations:
+      required: false

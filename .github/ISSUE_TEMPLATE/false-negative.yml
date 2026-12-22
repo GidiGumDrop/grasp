@@ -1,0 +1,78 @@
+name: False negative
+description: Report a bug or violation that a rule failed to catch.
+title: "[FN]: "
+labels: ["false-negative"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form when an existing rule missed a violation it should have caught.
+        Include `grasp facts --path <file>` if possible so we can see whether the gap is in extraction, linking, or the rule itself.
+
+  - type: input
+    id: version
+    attributes:
+      label: grasp version
+      description: Output of `grasp --version` (or commit SHA if built from source).
+      placeholder: "grasp 0.2.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: language
+    attributes:
+      label: Language
+      options:
+        - Python
+        - Rust
+        - TypeScript / JavaScript
+        - Go
+        - Multi-language
+    validations:
+      required: true
+
+  - type: input
+    id: rule
+    attributes:
+      label: Rule ID and pack
+      description: Name of the rule that missed the case (e.g. `no-blocking-in-async` in `async` pack, or custom `.lp`).
+      placeholder: "no-shell-injection (security pack)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: snippet
+    attributes:
+      label: Minimal code example that should fail
+      description: Smallest self-contained snippet that should trigger the rule (include `base` and `head` versions for `--base` diff rules).
+      placeholder: |
+        import subprocess
+        ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: command_output
+    attributes:
+      label: Command run and actual output
+      description: Include the exact `grasp check` command (and `--base` / `--facts` flags if applicable).
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: facts_output
+    attributes:
+      label: "`grasp facts --path <file>` output (optional)"
+      description: Shows what facts grasp currently emits for the snippet.
+      render: prolog
+    validations:
+      required: false
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected finding
+      description: What violation (or `unknown`) should grasp report, and on which line?
+    validations:
+      required: true

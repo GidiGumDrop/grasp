@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Fact Schema Reference (FACTS.md)
+    url: https://github.com/GidiGumDrop/grasp/blob/main/FACTS.md
+    about: Check which facts grasp emits before proposing a new rule or reporting a mismatch.
+  - name: Schema & Language Model
+    url: https://github.com/GidiGumDrop/grasp/blob/main/docs/schema.md
+    about: Review symbol naming, data flow, external facts, and current analysis limits.

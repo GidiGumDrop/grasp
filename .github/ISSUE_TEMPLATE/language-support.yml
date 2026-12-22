@@ -1,0 +1,58 @@
+name: Language support
+description: Request or propose support for a new programming language.
+title: "[Lang]: "
+labels: ["language-support"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        grasp currently supports Python, Rust, TypeScript/JavaScript, and Go using pure-Rust extractors and per-language incremental linkers.
+        Help us scope support for a new language by sharing its module model and high-value semantics.
+
+  - type: input
+    id: language
+    attributes:
+      label: Language name
+      placeholder: "Java, Kotlin, C#, Ruby, Swift, C++..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Use case and ecosystem
+      description: What kinds of repositories, frameworks, and rules would you run grasp on?
+    validations:
+      required: true
+
+  - type: textarea
+    id: module_model
+    attributes:
+      label: Module, package, and import model
+      description: How do source files map to modules/namespaces, and which manifest files define package roots (e.g. `pom.xml`, `Package.swift`, `Gemfile`)?
+    validations:
+      required: true
+
+  - type: textarea
+    id: semantics
+    attributes:
+      label: High-value language semantics
+      description: Test frameworks (`test`/`asserts`/`skipped`), async model, error handling (`catches`/`propagates`), decorators/annotations, or FFI boundaries.
+    validations:
+      required: false
+
+  - type: textarea
+    id: parser_notes
+    attributes:
+      label: Pure-Rust parser notes (optional)
+      description: Known pure-Rust parser crates or grammar considerations (grasp avoids C FFI where possible to keep builds fast and deterministic).
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: collaboration
+    attributes:
+      label: How you can help
+      options:
+        - label: I can share public open-source repositories to benchmark precision and performance.
+        - label: I am interested in helping implement the extractor or linker.
