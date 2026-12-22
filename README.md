@@ -1,5 +1,7 @@
 # grasp
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-gidigumdrop-grasp-5aea3a9e/badge.svg)](https://www.tensorblock.co/mcp/servers/github-gidigumdrop-grasp-5aea3a9e)
+
 [![CI](https://github.com/GidiGumDrop/grasp/actions/workflows/ci.yml/badge.svg)](https://github.com/GidiGumDrop/grasp/actions/workflows/ci.yml)
 
 **Turn your `AGENTS.md` code rules into fast, deterministic checks coding agents have to pass.**
