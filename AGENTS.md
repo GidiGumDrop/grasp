@@ -42,7 +42,8 @@ plugin/      the Claude Code plugin: hooks, /grasp:setup and /grasp:rule; listed
 plugin-directory/
              the same without hooks or scripts, for Anthropic's plugin directory, which lists those only
              for verified organizations. Named grasp-code-rules there, as "grasp" is taken. Change the
-             skills of both together, and do not write `eval`: the directory takes it for a shell command
+             skills of both together, and do not write `eval`: the directory takes it for a shell command.
+             It may not change settings either, so it does not mention `grasp connect`
 .grasp/      rules for this repository, with good/bad examples in .grasp/fixtures/<rule>/
 scripts/     gate, hooks, and offline table generators (gen-codecs, gen-unicode)
 FACTS.md     every fact a rule can read

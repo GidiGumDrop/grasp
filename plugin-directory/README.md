@@ -2,8 +2,8 @@
 
 Claude reads your CLAUDE.md, agrees with it, and sometimes ignores it anyway.
 [grasp](https://github.com/GidiGumDrop/grasp), an open source command line program, turns your project's conventions
-into rules that Claude reads before an edit and has to pass after it. This plugin sets that up with you and writes new
-rules from your words. It works on Python, TypeScript, JavaScript, Rust and Go.
+into rules that Claude reads before an edit and checks its work against after it. This plugin sets that up with you and
+writes new rules from your words. It works on Python, TypeScript, JavaScript, Rust and Go.
 
 ## Start
 
@@ -12,8 +12,7 @@ rules from your words. It works on Python, TypeScript, JavaScript, Rust and Go.
    not contain or install it.
 2. In your project, type `/grasp-code-rules:setup`. It shows the conventions grasp learned from your code and creates the
    rules you want.
-3. Run `grasp connect claude` yourself to turn the checks on. It adds two hooks to the project's
-   `.claude/settings.json`, which check Claude's work after each edit and before it finishes.
+3. Work as usual. Claude reads the rules for a file before it edits it, and checks them when it is done.
 
 ## Examples
 
@@ -24,9 +23,11 @@ rules from your words. It works on Python, TypeScript, JavaScript, Rust and Go.
 
 ## What it does on your computer
 
-The plugin is two skills. It has no hooks, scripts or servers of its own. The skills ask Claude to run the `grasp`
-program you installed, which reads your code, and writes rules to `.grasp/` when you agree. The checks run on your computer and
-send your code nowhere.
+The plugin is three skills. It has no hooks, scripts or servers, and does not change your settings. The skills ask
+Claude to run the `grasp` program you installed. It reads your code, keeps a cache, and writes rules to `.grasp/` in your
+project when you agree. The checks run on your computer and send your code nowhere.
+
+The skills ask Claude to check its work. They cannot force it to. For a check that nobody can skip, run grasp in CI.
 
 grasp checks structure, not meaning. It can see that an endpoint calls the authentication function, not that the
 function is right. Review the rules before you rely on them.

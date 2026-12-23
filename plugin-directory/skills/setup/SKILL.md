@@ -6,9 +6,8 @@ disable-model-invocation: true
 Set up grasp here with the user. Ask before each step that writes something.
 
 1. **Find grasp.** Run `grasp --version`, or `~/.local/bin/grasp --version` if it is not on the PATH, and use
-   whichever works below. If neither does, or the version is older than 0.6.0, point the user to
-   https://github.com/GidiGumDrop/grasp#try-it-in-a-repository and wait until they have installed it. Do not
-   install it yourself. There are builds for Linux and macOS only. Elsewhere, stop and say so.
+   whichever works below. If neither does, or the version is older than 0.6.0, say that this plugin needs the
+   `grasp` program, that its README links to how to install it, and stop. Do not install it yourself.
 
 2. **Is it set up already?** If there is a `.grasp/` directory, run `grasp rules` and `grasp check --base auto`,
    sum up what they say and stop.
@@ -21,10 +20,5 @@ Set up grasp here with the user. Ask before each step that writes something.
    findings in `.grasp/baseline.lp`, so that only new ones count. Then run `grasp rules`, and turn off each
    rule the user does not want with a line `off("rule-id").` in `.grasp/settings.lp`.
 
-5. **Turn the checks on.** Tell the user to run `grasp connect claude` in the project themselves. It adds two hooks and a ban on
-   editing `.grasp/baseline.lp` to `.claude/settings.json`, and a few lines on the rules to CLAUDE.md. From then
-   on you are checked after each edit and before you finish. Do not run it for them or write those files yourself.
-
-6. **Finish.** Run `grasp check`. Tell the user that `.grasp/` should be reviewed and committed, and that
-   `/grasp-code-rules:rule` adds a rule in their words. For teammates and CI there are `grasp connect agents`,
-   `git` and `github`.
+5. **Finish.** Run `grasp check`. Tell the user that `.grasp/` should be reviewed and committed, that you will read
+   these rules before an edit and check them after it, and that `/grasp-code-rules:rule` adds a rule in their words.
