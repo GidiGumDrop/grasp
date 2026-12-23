@@ -1,19 +1,14 @@
 ---
-description: Set up grasp in this project. Installs it if needed, previews the rules it learns from the code, and creates the ones the user wants.
+description: Set up grasp in this project. Previews the rules it learns from the code, and creates the ones the user wants.
 disable-model-invocation: true
 ---
 
-Set up grasp here with the user. Ask before each step that installs or writes something.
+Set up grasp here with the user. Ask before each step that writes something.
 
 1. **Find grasp.** Run `grasp --version`, or `~/.local/bin/grasp --version` if it is not on the PATH, and use
-   whichever works below. If neither does, or the version is older than 0.6.0, tell the user that this downloads the latest release from
-   https://github.com/GidiGumDrop/grasp to `~/.local/bin` and checks its checksum, and ask before you run it:
-
-   ```sh
-   curl -fsSL https://raw.githubusercontent.com/GidiGumDrop/grasp/main/install.sh | sh
-   ```
-
-   There are builds for Linux and macOS only. Elsewhere, stop and say so.
+   whichever works below. If neither does, or the version is older than 0.6.0, point the user to
+   https://github.com/GidiGumDrop/grasp#try-it-in-a-repository and wait until they have installed it. Do not
+   install it yourself. There are builds for Linux and macOS only. Elsewhere, stop and say so.
 
 2. **Is it set up already?** If there is a `.grasp/` directory, run `grasp rules` and `grasp check --base auto`,
    sum up what they say and stop.

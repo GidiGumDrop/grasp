@@ -1,8 +1,9 @@
 {
   "name": "grasp",
   "displayName": "grasp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Checks every edit against your project's own code rules, and turns what you keep repeating into a rule. Python, TypeScript, JavaScript, Rust and Go.",
+  "icon": "./.claude-plugin/icon.png",
   "author": { "name": "GidiGumDrop", "url": "https://github.com/GidiGumDrop" },
   "homepage": "https://github.com/GidiGumDrop/grasp",
   "repository": "https://github.com/GidiGumDrop/grasp",

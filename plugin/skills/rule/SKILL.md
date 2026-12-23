@@ -27,9 +27,8 @@ If that is empty, take the convention from the conversation, or ask for it.
    grasp rule new --template required-decorator --kind function --within app.api --target app.auth.login --why "REASON"
    ```
 
-   **Otherwise write it by hand.** Read https://github.com/GidiGumDrop/grasp/blob/main/FACTS.md and
-   https://github.com/GidiGumDrop/grasp/blob/main/docs/cookbook.md, and use a rule in `.grasp/` as the
-   pattern. Build the body with `grasp query 'BODY'` until it matches what it should and nothing else. Put at least one
+   **Otherwise write it by hand.** Read [FACTS.md](FACTS.md) and [cookbook.md](cookbook.md), which are next to this
+   file, and use a rule in `.grasp/` as the pattern. Build the body with `grasp query 'BODY'` until it matches what it should and nothing else. Put at least one
    example each in `.grasp/fixtures/RULE/bad-CASE/` and `good-CASE/`.
 
 5. **Test it.** Run `grasp test --rule RULE`, then `grasp check`. Read the code behind each finding. If one is not a real
