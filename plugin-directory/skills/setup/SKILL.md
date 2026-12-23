@@ -26,5 +26,5 @@ Set up grasp here with the user. Ask before each step that writes something.
    on you are checked after each edit and before you finish. Do not run it for them or write those files yourself.
 
 6. **Finish.** Run `grasp check`. Tell the user that `.grasp/` should be reviewed and committed, and that
-   `/enforced-rules:rule` adds a rule in their words. For teammates and CI there are `grasp connect agents`,
+   `/grasp-code-rules:rule` adds a rule in their words. For teammates and CI there are `grasp connect agents`,
    `git` and `github`.

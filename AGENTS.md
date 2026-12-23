@@ -41,7 +41,7 @@ plugin/      the Claude Code plugin: hooks, /grasp:setup and /grasp:rule; listed
              Raise `version` in its plugin.json with every change, or nobody gets the update
 plugin-directory/
              the same without hooks or scripts, for Anthropic's plugin directory, which lists those only
-             for verified organizations. Named enforced-rules there, as "grasp" is taken. Change the
+             for verified organizations. Named grasp-code-rules there, as "grasp" is taken. Change the
              skills of both together, and do not write `eval`: the directory takes it for a shell command
 .grasp/      rules for this repository, with good/bad examples in .grasp/fixtures/<rule>/
 scripts/     gate, hooks, and offline table generators (gen-codecs, gen-unicode)
