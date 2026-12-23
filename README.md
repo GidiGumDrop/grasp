@@ -50,6 +50,14 @@ Review the generated files before committing them. You can edit any rule, add ex
 or disable one with `off("rule-id").` in `.grasp/settings.lp`. Use `advice` for judgment
 calls that should stay visible to agents without blocking a change.
 
+In Claude Code, the [plugin](plugin/) does all of this from inside a session. It also turns a
+convention into a rule when you type `/grasp:rule` and describe it.
+
+```
+/plugin install grasp --marketplace GidiGumDrop/grasp
+/grasp:setup
+```
+
 Choose where to run checks with `grasp connect`. Each target is optional.
 
 | Command | What it adds |

@@ -411,6 +411,44 @@ fn an_agent_hears_of_what_it_broke() {
 }
 
 #[test]
+fn an_agent_does_not_answer_for_what_was_there_before() {
+    let t = project("before");
+    run_in(t.path(), &["init"], "", 0);
+    // Nobody accepted what list_ads does.
+    t.write(".grasp/baseline.lp", "");
+    commit(&t, "Rules");
+    run_in(t.path(), &["check"], "", 1);
+    assert_eq!(run_in(t.path(), &["hook", "stop"], "{}", 0), "");
+    let broken = feature("list_bills").replace("    run(\"list_bills\")", "    eval(\"bills\")");
+    t.write("app/list_bills.py", &broken);
+    let said = run_in(t.path(), &["hook", "stop"], "{}", 2);
+    assert!(said.contains("app/list_bills.py:5"), "{said}");
+    assert!(!said.contains("list_ads"), "{said}");
+    // Once more of the same in the same place is new.
+    run_git(t.path(), &["checkout", "-q", "app"]);
+    let twice = "    except Exception:\n        pass\n    try:\n        run(\"x\")\n    \
+                 except Exception:\n        pass\n";
+    let once = "    except Exception:\n        pass\n";
+    let ads = std::fs::read_to_string(t.path().join("app/list_ads.py")).unwrap();
+    t.write("app/list_ads.py", &ads.replace(once, twice));
+    let said = run_in(t.path(), &["hook", "stop"], "{}", 2);
+    assert!(said.contains("app/list_ads.py"), "{said}");
+}
+
+#[test]
+fn what_a_branch_broke_stays_broken_once_it_is_committed() {
+    let t = project("branch");
+    run_in(t.path(), &["init"], "", 0);
+    commit(&t, "Rules");
+    run_git(t.path(), &["checkout", "-qb", "feature"]);
+    let broken = feature("list_bills").replace("    run(\"list_bills\")", "    eval(\"bills\")");
+    t.write("app/list_bills.py", &broken);
+    commit(&t, "Break a rule");
+    let said = run_in(t.path(), &["hook", "stop"], "{}", 2);
+    assert!(said.contains("app/list_bills.py:5"), "{said}");
+}
+
+#[test]
 fn an_agent_that_works_through_a_link_hears_of_it_too() {
     let t = project("linked");
     run_in(t.path(), &["init"], "", 0);

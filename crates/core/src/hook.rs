@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 /// Exit code by which a hook hands its error output to the agent.
 const TELL_AGENT: i32 = 2;
 
-const ASK: &str = "grasp: this breaks a rule. Fix the code, not the rules or the baseline.\n\n";
+const ASK: &str = "grasp: this breaks a rule. Fix the code, not the rules or the baseline. \
+    If you did not change that code, leave it and tell the user.\n\n";
 
 /// Where the branch left the main one, so that rules about change see all of it.
 pub fn base(root: &Path) -> Option<String> {
@@ -75,6 +76,8 @@ pub fn run(
         root: root.to_path_buf(),
         rules: Some(rules.clone()),
         base: base(root),
+        // What was there before is not for the agent to fix, nor a reason to interrupt it.
+        accept_base: true,
         // Warnings can wait until the agent is done.
         errors_only: edit,
         color: Some(false),

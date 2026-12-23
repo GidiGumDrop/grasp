@@ -7,14 +7,27 @@ pub type Counter = BTreeMap<(String, String, String), i64>;
 
 pub const BASELINE_HEAD: &str = "% Accepted baseline findings. Written by `grasp baseline`; keep outside the agent's write scope.\n";
 
+pub fn count(findings: &[Finding]) -> Counter {
+    let mut c = Counter::new();
+    for f in findings {
+        *c.entry(f.key()).or_default() += 1;
+    }
+    c
+}
+
+/// What one of the two accepts. What both have is the same finding, not two.
+pub fn either(mut a: Counter, b: &Counter) -> Counter {
+    for (key, n) in b {
+        let have = a.entry(key.clone()).or_default();
+        *have = (*have).max(*n);
+    }
+    a
+}
+
 pub fn to_baseline(violations: &[Finding], unknowns: &[Finding]) -> String {
     let mut out = BASELINE_HEAD.to_string();
     for (name, fs) in [("baseline", violations), ("baseline_unknown", unknowns)] {
-        let mut c = Counter::new();
-        for f in fs {
-            *c.entry(f.key()).or_default() += 1;
-        }
-        for ((r, s, sn), n) in c {
+        for ((r, s, sn), n) in count(fs) {
             let q = grasp_link::q;
             out.push_str(&format!("{name}({},{},{},{n}).\n", q(&r), q(&s), q(&sn)));
         }

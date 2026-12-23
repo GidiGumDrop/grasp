@@ -226,7 +226,7 @@ files that are there and lists what it changed:
 
 | Name | What it does |
 |---|---|
-| `claude` | hooks in `.claude/settings.json`: Claude Code hears of a broken rule right after the edit, cannot finish while one is broken, and cannot edit the baseline |
+| `claude` | hooks in `.claude/settings.json`: Claude Code hears of a broken rule right after the edit, cannot finish while one is broken, and cannot edit the baseline. It hears only of what its branch broke, not of what `main` has already |
 | `agents` | a section in `AGENTS.md` that tells every agent to read the rules before an edit and check after it |
 | `git` | a pre-commit hook, or the lines to add where Husky, pre-commit or a hook of your own is there already |
 | `github` | a workflow that checks each pull request against its base |
@@ -244,9 +244,9 @@ The [GitHub action](github.md) can also write SARIF. Use a published tag for bot
 the action and the binary.
 
 ```yaml
-- uses: GidiGumDrop/grasp@v0.5.0
+- uses: GidiGumDrop/grasp@v0.6.0
   with:
-    version: v0.5.0
+    version: v0.6.0
     base: origin/main
     sarif-file: grasp.sarif
 ```

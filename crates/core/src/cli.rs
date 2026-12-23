@@ -1,14 +1,16 @@
 //! grasp command line. Exit codes: 0 pass, 1 violation, 2 bad rules or usage, 3 blocked on
 //! unknown. Output goes to a writer, so a server can run commands for its clients.
 
-use crate::baseline;
+use crate::baseline::{self, Counter};
 use crate::check::{Outcome, Session};
 use crate::guard::{self, BaselineMode, Profile};
 use crate::once::{self, Cache, Request};
 pub use crate::options::{Args, parse};
+use crate::outcome::Texts;
 use crate::report::{self, Verdict};
 use crate::rules::{self, RuleSet};
 use crate::show;
+use crate::source::Files;
 use crate::style::{Style, count};
 use crate::text;
 use std::io::Write;
@@ -241,6 +243,32 @@ fn check(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Result
     Ok(v.code)
 }
 
+/// What the rules find in revision `rev`.
+fn found_at(a: &Args, dir: &Path, rev: &str) -> Result<Counter, Failure> {
+    let request = Request {
+        root: &a.root,
+        head: Some(rev),
+        base: None,
+        facts: &a.facts,
+        scip: &a.scip,
+        examples: false,
+        // Apart from the state of the working tree, which this must not replace.
+        cache: Cache::find(&a.root, dir).map(|c| Cache {
+            name: format!("{}-before", c.name),
+            ..c
+        }),
+    };
+    let mut res = once::check(&load(dir)?, &request).map_err(Failure::Other)?;
+    res.quote(&Texts {
+        root: &a.root,
+        files: &Files::new(),
+        disk: false,
+        base: None,
+        revs: vec![rev],
+    });
+    Ok(baseline::count(&res.violations))
+}
+
 fn verdict(
     a: &Args,
     res: &mut Outcome,
@@ -263,6 +291,13 @@ fn verdict(
     let (new, accepted, fixed) = match mode {
         BaselineMode::Error | BaselineMode::Ignore => (res.violations.clone(), 0, 0),
         BaselineMode::Warn | BaselineMode::Ratchet => baseline::ratchet(&res.violations, &known),
+    };
+    let new = match a.base.as_deref().filter(|_| a.accept_base) {
+        Some(rev) if !report::errors(res, &new).is_empty() => {
+            let known = baseline::either(known, &found_at(a, dir, rev)?);
+            baseline::ratchet(&res.violations, &known).0
+        }
+        _ => new,
     };
     res.unknowns = match mode {
         BaselineMode::Error | BaselineMode::Ignore => res.unknowns.clone(),

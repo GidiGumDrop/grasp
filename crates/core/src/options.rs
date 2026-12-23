@@ -15,6 +15,8 @@ pub struct Args {
     pub names: Vec<String>,
     pub rules: Option<PathBuf>,
     pub base: Option<String>,
+    /// Also accept what `base` breaks. For the hooks: an agent answers for its own work.
+    pub accept_base: bool,
     pub baseline: Option<PathBuf>,
     pub json: bool,
     pub format: Option<String>,
