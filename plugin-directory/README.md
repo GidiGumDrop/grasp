@@ -1,25 +1,26 @@
-# grasp rules
+# Enforced code rules
 
-Claude reads your CLAUDE.md, agrees with it, and sometimes ignores it anyway. grasp turns your project's
-conventions into rules that Claude reads before an edit and has to pass after it. This plugin sets that up with you
-and writes new rules from your words. It works on Python, TypeScript, JavaScript, Rust and Go.
+Claude reads your CLAUDE.md, agrees with it, and sometimes ignores it anyway.
+[grasp](https://github.com/GidiGumDrop/grasp), an open source command line program, turns your project's conventions
+into rules that Claude reads before an edit and has to pass after it. This plugin sets that up with you and writes new
+rules from your words. It works on Python, TypeScript, JavaScript, Rust and Go.
 
 ## Start
 
 1. Install the `grasp` program, version 0.6.0 or later, on Linux or macOS. The
    [instructions](https://github.com/GidiGumDrop/grasp#try-it-in-a-repository) are in its repository. The plugin does
    not contain or install it.
-2. In your project, type `/grasp-rules:setup`. It shows the conventions grasp learned from your code and creates the
+2. In your project, type `/enforced-rules:setup`. It shows the conventions grasp learned from your code and creates the
    rules you want.
 3. Run `grasp connect claude` yourself to turn the checks on. It adds two hooks to the project's
    `.claude/settings.json`, which check Claude's work after each edit and before it finishes.
 
 ## Examples
 
-- `/grasp-rules:setup` in a project without rules previews what grasp learned and changes nothing until you agree.
-- `/grasp-rules:rule only app/cache.py may import redis` writes that rule with an example that breaks it and one
+- `/enforced-rules:setup` in a project without rules previews what grasp learned and changes nothing until you agree.
+- `/enforced-rules:rule only app/cache.py may import redis` writes that rule with an example that breaks it and one
   that keeps it, tests both and shows what it finds today.
-- `/grasp-rules:rule every function in app/api needs the login decorator` does the same for a missing decorator.
+- `/enforced-rules:rule every function in app/api needs the login decorator` does the same for a missing decorator.
 
 ## What it does on your computer
 

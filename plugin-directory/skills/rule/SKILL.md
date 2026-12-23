@@ -13,7 +13,7 @@ If that is empty, take the convention from the conversation, or ask for it.
    whether a rule covers it already.
 
 2. **Find the names.** Look at code that keeps the convention and code that breaks it, and run
-   `grasp facts --path FILE` on both. Rules use the names shown there, such as `builtins.eval` for `eval`.
+   `grasp facts --path FILE` on both. Rules use the names shown there, such as `builtins.print` for `print`.
 
 3. **Ask why it matters**, unless the user has said. The reason is shown with every finding. Do not make one up.
 
@@ -22,7 +22,7 @@ If that is empty, take the convention from the conversation, or ask for it.
 
    ```sh
    grasp rule new --template restricted-import --target redis --allow app.cache --why "REASON"
-   grasp rule new --template restricted-call --target os.system --allow app.shell --why "REASON"
+   grasp rule new --template restricted-call --target time.sleep --allow app.retry --why "REASON"
    grasp rule new --template naming --kind class --inherits app.db.Repository --ends-with Repository --why "REASON"
    grasp rule new --template required-decorator --kind function --within app.api --target app.auth.login --why "REASON"
    ```
@@ -31,13 +31,13 @@ If that is empty, take the convention from the conversation, or ask for it.
    as the pattern. A rule has a title, a reason, a fix, the files it is for, and what breaks it:
 
    ```prolog
-   rule("no-eval", error).
-   title("no-eval", "Text is not run as code").
-   why("no-eval", "Whoever controls the text controls the program.").
-   fix("no-eval", "Parse the text, or choose from a table of functions.").
-   applies("no-eval", "*").
-   scope("no-eval", M) :- module(M, _, _).
-   violation("no-eval", Owner, At) :- target(At, "builtins.eval"), call(At, Owner, _, _).
+   rule("no-print", error).
+   title("no-print", "Output goes through the logger").
+   why("no-print", "What is printed has no level and cannot be turned off.").
+   fix("no-print", "Call the logger of the module.").
+   applies("no-print", "*").
+   scope("no-print", M) :- module(M, _, _).
+   violation("no-print", Owner, At) :- target(At, "builtins.print"), call(At, Owner, _, _).
    ```
 
    Build the body with `grasp query 'BODY'` until it matches what it should and nothing else. Put at least one
