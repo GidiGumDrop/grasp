@@ -1,0 +1,12 @@
+{
+  "name": "grasp",
+  "description": "Code rules that Claude reads before an edit and has to pass after it",
+  "owner": { "name": "GidiGumDrop", "url": "https://github.com/GidiGumDrop" },
+  "plugins": [
+    {
+      "name": "grasp",
+      "source": "./plugin",
+      "description": "Checks every edit against your project's own code rules, and turns what you keep repeating into a rule"
+    }
+  ]
+}

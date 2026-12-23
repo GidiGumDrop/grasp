@@ -1,0 +1,13 @@
+{
+  "name": "grasp",
+  "displayName": "grasp",
+  "version": "0.1.0",
+  "description": "Checks every edit against your project's own code rules, and turns what you keep repeating into a rule. Python, TypeScript, JavaScript, Rust and Go.",
+  "author": { "name": "GidiGumDrop", "url": "https://github.com/GidiGumDrop" },
+  "homepage": "https://github.com/GidiGumDrop/grasp",
+  "repository": "https://github.com/GidiGumDrop/grasp",
+  "documentationUrl": "https://github.com/GidiGumDrop/grasp/blob/main/docs/guide.md",
+  "supportUrl": "https://github.com/GidiGumDrop/grasp/discussions",
+  "license": "Apache-2.0",
+  "keywords": ["code-rules", "conventions", "linter", "static-analysis", "agents-md", "claude-md"]
+}
