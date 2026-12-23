@@ -13,7 +13,7 @@ If that is empty, take the convention from the conversation, or ask for it.
    whether a rule covers it already.
 
 2. **Find the names.** Look at code that keeps the convention and code that breaks it, and run
-   `grasp facts --path FILE` on both. Rules use the names shown there, such as `builtins.eval` for `eval`.
+   `grasp facts --path FILE` on both. Rules use the names shown there, such as `builtins.print` for `print`.
 
 3. **Ask why it matters**, unless the user has said. The reason is shown with every finding. Do not make one up.
 
@@ -22,7 +22,7 @@ If that is empty, take the convention from the conversation, or ask for it.
 
    ```sh
    grasp rule new --template restricted-import --target redis --allow app.cache --why "REASON"
-   grasp rule new --template restricted-call --target os.system --allow app.shell --why "REASON"
+   grasp rule new --template restricted-call --target time.sleep --allow app.retry --why "REASON"
    grasp rule new --template naming --kind class --inherits app.db.Repository --ends-with Repository --why "REASON"
    grasp rule new --template required-decorator --kind function --within app.api --target app.auth.login --why "REASON"
    ```
