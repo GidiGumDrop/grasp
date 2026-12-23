@@ -4,7 +4,7 @@
 
 if ! command -v grasp >/dev/null 2>&1 && ! [ -x ~/.local/bin/grasp ]; then
   echo "This project has code rules in .grasp/, but grasp is not installed, so nothing checks them."
-  echo "Tell the user, and that /grasp:setup installs it."
+  echo "Tell the user, and that /grasp:setup says how to install it."
   exit 0
 fi
 

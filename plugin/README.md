@@ -3,13 +3,11 @@
 Claude reads your CLAUDE.md, agrees with it, and sometimes ignores it anyway. With this plugin, your project's
 conventions are rules that Claude reads before an edit and has to pass after it.
 
-```
-/plugin install grasp --marketplace GidiGumDrop/grasp
-/grasp:setup
-```
+1. [Install the `grasp` program](https://github.com/GidiGumDrop/grasp#try-it-in-a-repository). The plugin runs it but does not contain it.
+2. Install the plugin: `/plugin install grasp --marketplace GidiGumDrop/grasp`
+3. In your project, type `/grasp:setup`.
 
-`/grasp:setup` installs grasp if you agree, shows the conventions it learned from your code, and creates the rules
-you want. It works on Python, TypeScript, JavaScript, Rust and Go, on Linux and macOS.
+`/grasp:setup` shows the conventions grasp learned from your code, and creates the rules you want. It works on Python, TypeScript, JavaScript, Rust and Go, on Linux and macOS.
 
 ## What you get
 
@@ -27,6 +25,13 @@ function is right. Review the rules before you rely on them.
 Claude asks before it runs a command that is new to it. To let it read your rules without asking, allow `Bash(grasp spec *)`
 in `/permissions`.
 
+## Examples
+
+- `/grasp:setup` in a project without rules previews what grasp learned and changes nothing until you agree.
+- `/grasp:rule only app/cache.py may import redis` writes that rule with an example that breaks it and one that
+  keeps it, tests both and shows what it finds today.
+- `/grasp:rule every function in app/api needs the login decorator` does the same for a missing decorator.
+
 ## What it runs
 
 The plugin is a few short shell scripts and two skills. In a project without a `.grasp/` directory, the hooks do nothing.
@@ -38,11 +43,8 @@ The plugin is a few short shell scripts and two skills. In a project without a `
 | After an edit | `grasp hook edit` |
 | Before Claude finishes | `grasp hook stop` |
 
-The checks run on your computer and send nothing anywhere. The plugin does not contain or download the `grasp` program.
-It needs grasp 0.6.0 or later.
-`/grasp:setup` asks you before it runs the
-[installer](https://github.com/GidiGumDrop/grasp/blob/main/install.sh), which downloads a release from GitHub and
-checks its checksum. You can also [install it yourself](https://github.com/GidiGumDrop/grasp#try-it-in-a-repository).
+The checks run on your computer and send nothing anywhere. The plugin does not contain, download or install the `grasp` program.
+It needs grasp 0.6.0 or later. If that is missing, `/grasp:setup` tells you how to install it.
 
 If you ran `grasp connect claude` in a project, the checks are set up there already and the plugin leaves them to it.
 

@@ -185,3 +185,18 @@ fn the_baseline_is_not_for_the_agent_to_edit() {
         assert_eq!(s.run(Grasp::OnPath, "keep-baseline.sh", other), quiet);
     }
 }
+
+#[test]
+fn the_plugin_carries_the_current_guides() {
+    for (guide, copy) in [
+        ("FACTS.md", "FACTS.md"),
+        ("docs/cookbook.md", "cookbook.md"),
+    ] {
+        let read = |path: &str| std::fs::read_to_string(repo_root().join(path)).unwrap();
+        let carried = read(&format!("plugin/skills/rule/{copy}"));
+        assert!(
+            read(guide) == carried,
+            "copy {guide} to plugin/skills/rule/{copy}"
+        );
+    }
+}
