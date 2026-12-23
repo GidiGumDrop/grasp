@@ -200,3 +200,41 @@ fn the_plugin_carries_the_current_guides() {
         );
     }
 }
+
+/// Anthropic's directory lists a plugin with hooks or scripts only for organizations it has verified.
+#[test]
+fn the_directory_plugin_is_only_skills() {
+    let mut files = Vec::new();
+    let root = repo_root().join("plugin-directory");
+    let mut folders = vec![root.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let file = path.strip_prefix(&root).unwrap();
+                files.push(file.to_str().unwrap().to_owned());
+            }
+        }
+    }
+    files.sort();
+    let expected = [
+        ".claude-plugin/icon.png",
+        ".claude-plugin/plugin.json",
+        "LICENSE",
+        "README.md",
+        "skills/rule/SKILL.md",
+        "skills/setup/SKILL.md",
+    ];
+    assert_eq!(files, expected);
+    // The rule skills differ only in what they say about writing a rule by hand.
+    let shared = |plugin: &str| {
+        let path = repo_root().join(plugin).join("skills/rule/SKILL.md");
+        let skill = std::fs::read_to_string(path).unwrap();
+        let (before, by_hand) = skill.split_once("**Otherwise write it by hand.**").unwrap();
+        let (_, after) = by_hand.split_once("5. **Test it.**").unwrap();
+        (before.to_owned(), after.to_owned())
+    };
+    assert_eq!(shared("plugin"), shared("plugin-directory"));
+}

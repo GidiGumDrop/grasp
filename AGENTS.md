@@ -39,6 +39,9 @@ community/   packs for one library each, listed in catalog.json; not checked by 
 playground/  a local page to try rules in
 plugin/      the Claude Code plugin: hooks, /grasp:setup and /grasp:rule; listed in .claude-plugin/.
              Raise `version` in its plugin.json with every change, or nobody gets the update
+plugin-directory/
+             the same without hooks or scripts, for Anthropic's plugin directory, which lists those only
+             for verified organizations. Named grasp-rules there; change the skills of both together
 .grasp/      rules for this repository, with good/bad examples in .grasp/fixtures/<rule>/
 scripts/     gate, hooks, and offline table generators (gen-codecs, gen-unicode)
 FACTS.md     every fact a rule can read
