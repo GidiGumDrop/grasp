@@ -25,9 +25,12 @@ const HEAD: &str = "\
 
 /// What the rules about capabilities share.
 const MAY_DO: &str = "
-% kept(What, Language): only the parts in only_in(What, Part) do it, each with all below it.
+% kept(What, Language): only the parts in only_in(What, Part) do it, each with all below it, and
+% the modules in only_at(What, Module), without what is below.
 may_do(M, What) :- only_in(What, A), within(M, A).
+may_do(M, What) :- only_at(What, M).
 only_in(\"nothing\", \"nowhere\").
+only_at(\"nothing\", \"nowhere\").
 ";
 
 /// A learned rule: its id, and in a few words what it holds.
@@ -83,7 +86,11 @@ impl Written {
                 c.only_in.len()
             );
             for m in &c.only_in {
-                let _ = writeln!(facts, "only_in({}, {}).", quoted(what), quoted(m));
+                let fact = match c.alone.contains(m) {
+                    true => "only_at",
+                    false => "only_in",
+                };
+                let _ = writeln!(facts, "{fact}({}, {}).", quoted(what), quoted(m));
             }
         }
         let places: Vec<&str> = found
@@ -116,7 +123,7 @@ impl Written {
                 }
             })
             .collect::<Vec<_>>()
-            .join(". ");
+            .join("; ");
         self.add(rule, says, &facts, &format!("{text}\n{rest}"), guide);
     }
 }
@@ -192,7 +199,10 @@ impl Written {
             let (base, word) = (quoted(&x.base), quoted(&x.word));
             let classes = count(x.classes, "class");
             let _ = writeln!(facts, "ends_with({base}, {word}).  % {classes}");
-            names.push(format!("...{}", example::capital(&x.word)));
+            let name = format!("...{}", example::capital(&x.word));
+            if !names.contains(&name) {
+                names.push(name);
+            }
         }
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let guide = endings
@@ -210,7 +220,7 @@ impl Written {
             some(&names),
             &facts,
             CLASS_NAMES,
-            guide.join(". "),
+            guide.join("; "),
         );
         self.examples.extend(example::ending(first));
     }
@@ -269,6 +279,7 @@ mod tests {
                 lang,
                 what: "env".into(),
                 only_in: vec!["app.settings".into()],
+                alone: vec![],
                 of: 23,
             }],
         };

@@ -40,7 +40,8 @@ fix("no-focused-tests", "Remove `.only`.").
 applies("no-focused-tests", "*").
 
 scope("no-focused-tests", M) :- module(M, _, _).
-violation("no-focused-tests", T, At) :- skipped(T, only), def(T, _, _, At).
+% Two tests can have one name, so what counts is where `only` is said.
+violation("no-focused-tests", T, at(P,L,K)) :- skipped(T, only), def(T, _, _, at(P,L,_)), call(at(P,L,K), _, _, ("only";"each")).
 
 rule("tests-assert", warn).
 title("tests-assert", "A test checks a result").
@@ -56,5 +57,9 @@ checks(F) :- call(_, F, _, N), says_check(N).
 checks(F) :- raises(F, _, _, _).
 checks(F) :- propagates(F, _).
 checks(F) :- call(S, F, _, _), target(S, G), checks(G).
+% A helper that cannot be resolved is known by its name, and a fixture that is called may check.
+checks(T) :- test(T), call(S, T, _, N), unresolved(S), helper(N).
+checks(T) :- test(T), call(_, T, _, N), param(T, _, N).
+helper(N) :- asserts(G, _, K), K > 0, not test(G), named(G, N).
 scope("tests-assert", M) :- module(M, _, _).
 violation("tests-assert", T, At) :- test(T), not checks(T), not skipped(T, _), body(T, _, N), N > 0, def(T, _, _, At).

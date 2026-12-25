@@ -8,4 +8,4 @@ doing("env", At) :- target(At, ("os.getenv";"os.environ.get";"os.Getenv";"os.Loo
 doing("env", At) :- access(_, _, "environ", "os", At).
 doing("env", At) :- ref(F, "os.environ", _), def(F, _, _, At).
 doing("env", at(P,1,0)) :- ref(M, "os.environ", _), module(M, P, _).
-doing("env", At) :- access(_, _, "env", "process", At).
+doing("env", At) :- access(_, _, "env", ("process";"import.meta"), At).
