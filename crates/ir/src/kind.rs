@@ -68,10 +68,14 @@ mod tests {
             ("examples/b/tests/main.rs", "test"),
             ("crates/x/benches/y.rs", "test"),
             ("src/contest/a.ts", "code"),
-            ("src/Cart.vue", "component"),
-            ("tests/Cart.svelte", "test"),
         ] {
             assert_eq!(file_kind(path), kind, "{path}");
         }
+    }
+
+    #[test]
+    fn components_are_their_own_kind_unless_they_are_tests() {
+        assert_eq!(file_kind("src/Cart.vue"), "component");
+        assert_eq!(file_kind("tests/Cart.svelte"), "test");
     }
 }
