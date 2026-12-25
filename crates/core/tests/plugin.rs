@@ -224,6 +224,7 @@ fn the_directory_plugin_is_only_skills() {
         ".claude-plugin/plugin.json",
         "LICENSE",
         "README.md",
+        "skills/check/SKILL.md",
         "skills/rule/SKILL.md",
         "skills/setup/SKILL.md",
     ];
