@@ -6,5 +6,6 @@ applies("processes", "*").
 
 doing("process", At) :- target(At, ("subprocess.run";"subprocess.Popen";"subprocess.call";"subprocess.check_call";"subprocess.check_output";"os.system")).
 doing("process", At) :- target(At, ("asyncio.create_subprocess_exec";"asyncio.create_subprocess_shell")).
-doing("process", At) :- target(At, ("child_process.spawn";"child_process.exec";"child_process.execFile";"child_process.execSync";"child_process.spawnSync";"child_process.execFileSync")).
+doing("process", At) :- target(At, ("child_process.spawn";"child_process.exec";"child_process.execFile";"child_process.execSync";"child_process.spawnSync";"child_process.execFileSync";"child_process.fork")).
+doing("process", At) :- arg(At, _, ref(("child_process.exec";"child_process.execFile"))).
 doing("process", At) :- target(At, ("os/exec.Command";"os/exec.CommandContext";"std.process.Command.new";"tokio.process.Command.new")).

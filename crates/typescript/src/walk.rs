@@ -60,6 +60,8 @@ pub(crate) struct Walk {
     scope: Sym,
     owner: Sym,
     exported: bool,
+    /// In what is assigned to an `only` of one's own.
+    defines_only: bool,
     sites: Sites,
 }
 
@@ -76,6 +78,7 @@ impl Walk {
             scope: module,
             owner: module,
             exported: false,
+            defines_only: false,
             sites: Sites::default(),
         };
         w.ir.generated = want.has(Want::GENERATED) && is_generated(src.as_bytes());

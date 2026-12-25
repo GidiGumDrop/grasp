@@ -106,6 +106,38 @@ fn typescript_semantic_facts_and_tests() {
 }
 
 #[test]
+fn what_a_typescript_test_checks_is_seen_in_each_way_of_saying_it() {
+    let facts = link_all(&[
+        (
+            "a.test.js",
+            "it('refuses', () => { assert.throws(f); console.log(1); });
+it('waits', function (done) { f({}, done); });
+it.each([1, 2])('adds %d', (n) => { expect(n).toBe(n); });
+it('only runs', () => { f(1); });
+test.only = (name, g) => { it.only(name, g); };
+",
+        ),
+        ("b.test-d.ts", "test('takes a number', () => { f(1); });\n"),
+        ("C.vue", "<script>useCart()</script>\n"),
+        ("env.ts", "export const url = import.meta.env.URL;\n"),
+    ]);
+    for f in [
+        r#"asserts("a.test.test_refuses",weak,1)"#,
+        r#"asserts("a.test.test_waits",weak,1)"#,
+        r#"asserts("a.test.test_adds_%d",strong,1)"#,
+        r#"asserts("a.test.test_only_runs",weak,0)"#,
+        r#"asserts("b.test-d.test_takes_a_number",weak,1)"#,
+        r#"word("throws","throws")"#,
+        r#"mentioned("useCart")"#,
+        r#"file("C.vue",component,1)"#,
+        r#"access("env","URL","env","import.meta",at("env.ts",1,0))"#,
+    ] {
+        assert!(facts.contains(f), "missing fact: {f}");
+    }
+    assert!(!facts.iter().any(|f| f.starts_with("skipped(")));
+}
+
+#[test]
 fn typescript_body_catch_new_function_and_chains() {
     let files: &[(&str, &str)] = &[(
         "src/checks.ts",

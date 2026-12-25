@@ -81,6 +81,27 @@ fn go_modules_defs_and_visibility() {
 }
 
 #[test]
+fn a_go_helper_that_takes_the_test_has_its_assertions() {
+    let text = "package p
+func check(t *testing.T, n int) { t.Run(\"x\", func(t *testing.T) { t.Fatal(n) }) }
+func plain(err error) string { return err.Error() }
+func TestMain(m *testing.M) { m.Run() }
+func TestA(t *testing.T) { check(t, 1) }
+";
+    let facts = link_all(&[("go.mod", "module p\n"), ("a_test.go", text)]);
+    for (fact, there) in [
+        (r#"asserts("p.check",weak,1)"#, true),
+        (r#"test("p.check")"#, false),
+        (r#"asserts("p.plain",weak,1)"#, false),
+        (r#"test("p.TestMain")"#, false),
+        (r#"test("p.TestA")"#, true),
+        (r#"word("Fatal","fatal")"#, true),
+    ] {
+        assert_eq!(facts.contains(fact), there, "{fact}");
+    }
+}
+
+#[test]
 fn go_incremental_matches_fresh() {
     let paths = ["go.mod", "pkg/a.go", "pkg/b.go", "pkg/a_test.go"];
     let mods = ["module example.com/one\n", "module example.com/two\n"];

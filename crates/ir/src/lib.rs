@@ -2,9 +2,11 @@
 //! scopes, bindings, calls, imports, references, and semantic facts. Expressions stay unresolved;
 //! the linker resolves them across files.
 
+mod kind;
 mod names;
 pub mod pack;
 mod pystr;
+pub use kind::{file_kind, is_component};
 pub use names::{NameSet, Named, Names, Numbered, Sym, name_hash};
 pub use pystr::PyStr;
 
@@ -322,44 +324,6 @@ pub fn canonical_path(raw: &str) -> String {
     if out.is_empty() { "/".into() } else { out }
 }
 
-/// What a file is for, by where it is and what it is called: `test`, `example` or `code`.
-pub fn file_kind(path: &str) -> &'static str {
-    const TESTS: [&str; 14] = [
-        "test",
-        "tests",
-        "__tests__",
-        "testing",
-        "testdata",
-        "test_utils",
-        "__fixtures__",
-        "fixtures",
-        "__mocks__",
-        "e2e",
-        "spec",
-        "bench",
-        "benches",
-        "benchmarks",
-    ];
-    let mut parts = path.rsplit('/');
-    let name = parts.next().unwrap_or(path);
-    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    let named = stem.starts_with("test_")
-        || stem.ends_with("_test")
-        || stem == "conftest"
-        || stem.contains(".test")
-        || stem.contains(".spec");
-    let mut kind = "code";
-    for dir in parts {
-        if TESTS.contains(&dir) {
-            return "test";
-        }
-        if matches!(dir, "examples" | "example") {
-            kind = "example";
-        }
-    }
-    if named { "test" } else { kind }
-}
-
 /// Whether the leading lines of a source file mark it as generated code.
 pub fn is_generated(src: &[u8]) -> bool {
     let head = &src[..src.len().min(1024)];
@@ -471,30 +435,6 @@ impl<N: Name<Set: Default>> Ir<N> {
         }
         if !want.has(Want::DECORATORS) {
             self.decorators = Vec::new();
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::file_kind;
-
-    #[test]
-    fn files_are_told_apart_by_place_and_name() {
-        for (path, kind) in [
-            ("src/a.py", "code"),
-            ("src/latest.py", "code"),
-            ("test_a.py", "test"),
-            ("pkg/a_test.go", "test"),
-            ("tests/helpers.py", "test"),
-            ("src/a.test.ts", "test"),
-            ("src/a.spec.tsx", "test"),
-            ("examples/b/main.rs", "example"),
-            ("examples/b/tests/main.rs", "test"),
-            ("crates/x/benches/y.rs", "test"),
-            ("src/contest/a.ts", "code"),
-        ] {
-            assert_eq!(file_kind(path), kind, "{path}");
         }
     }
 }

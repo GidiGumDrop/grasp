@@ -15,6 +15,27 @@ pub struct Survey {
     /// Which of the packages that packs ask for are in use.
     pub uses: BTreeSet<&'static str>,
     pub linters: Vec<&'static str>,
+    /// How many of the TypeScript files are JavaScript.
+    pub javascript: usize,
+}
+
+impl Survey {
+    /// The languages as people name them, JavaScript apart, the most used first.
+    pub fn written_in(&self) -> Vec<(&str, usize)> {
+        let mut out: Vec<(&str, usize)> = vec![];
+        for &(lang, n) in &self.langs {
+            let js = if lang == "typescript" {
+                self.javascript
+            } else {
+                0
+            };
+            out.push((crate::style::language(lang), n - js));
+            out.push(("JavaScript", js));
+        }
+        out.retain(|(_, n)| *n > 0);
+        out.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        out
+    }
 }
 
 /// Directories for code that comes from elsewhere or is written by a tool.
@@ -114,7 +135,8 @@ fn foreign(path: &str) -> Option<&str> {
 /// Look at `root`. `packages` are those to look for in the manifests.
 pub fn survey(root: &Path, packages: &[&'static str]) -> Survey {
     let stamps = source::stamps(root, &[]);
-    let sources: Vec<&String> = stamps.keys().filter(|p| !is_manifest(p)).collect();
+    let is_code = |p: &&String| !is_manifest(p) && !grasp_ir::is_component(p);
+    let sources: Vec<&String> = stamps.keys().filter(is_code).collect();
     let mut out: BTreeSet<String> = ignored(root, &sources).into_iter().collect();
     out.extend(
         sources
@@ -130,6 +152,12 @@ pub fn survey(root: &Path, packages: &[&'static str]) -> Survey {
     let mut langs: Vec<(&str, usize)> = langs.into_iter().collect();
     langs.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
     let of_code = |p: &str| own(p) && grasp_ir::file_kind(p) == "code";
+    let is_js = |p: &str| {
+        [".js", ".jsx", ".mjs", ".cjs"]
+            .iter()
+            .any(|e| p.ends_with(e))
+    };
+    let javascript = sources.iter().filter(|p| own(p) && is_js(p)).count();
     let manifests = stamps.keys().filter(|p| is_manifest(p) && of_code(p));
     let manifests: Vec<String> = manifests
         .map(|p| String::from_utf8_lossy(&source::read(root, p)).into_owned())
@@ -137,6 +165,7 @@ pub fn survey(root: &Path, packages: &[&'static str]) -> Survey {
     let uses = packages.iter().copied();
     Survey {
         langs,
+        javascript,
         uses: uses
             .filter(|u| manifests.iter().any(|m| m.contains(u)))
             .collect(),

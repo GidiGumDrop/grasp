@@ -208,7 +208,9 @@ impl Walk {
             self.record_http(n, ft, name, line, site);
         }
         if self.want.has(Want::NAMES) {
-            self.ir.mentioned.insert(self.names.get(name));
+            let called = self.names.get(name);
+            self.ir.mentioned.insert(called);
+            self.ir.names.insert(called);
         }
         self.visit(func);
         if let Some(types) = n.get(Field::TypeArguments) {

@@ -295,7 +295,9 @@ impl Walk {
     }
 
     fn func_body(&mut self, n: Node, sym: Sym, nm: &str, no_recv: bool) {
+        // `TestMain` runs the tests and is none.
         let is_test = no_recv
+            && nm != "TestMain"
             && self.ir.path.ends_with("_test.go")
             && nm.strip_prefix("Test").is_some_and(|rest| {
                 rest.is_empty() || rest.chars().next().is_some_and(|c| !c.is_lowercase())
@@ -332,10 +334,15 @@ impl Walk {
         }
         let (asserts, skipped) = (self.asserts, self.skipped);
         (self.scope, self.owner, self.asserts, self.skipped) = prev;
-        if is_test && self.want.has(Want::TESTS) {
+        // `err.Error()` is an assertion only where there is a test to fail.
+        let takes_test = n
+            .get(Field::Parameters)
+            .is_some_and(|ps| ps.text().contains("testing."));
+        let helps = takes_test && asserts.0 + asserts.1 > 0;
+        if (is_test || helps) && self.want.has(Want::TESTS) {
             self.ir.tests.push(Test {
                 sym,
-                collected: true,
+                collected: is_test,
                 strong: asserts.0,
                 weak: asserts.1,
             });
