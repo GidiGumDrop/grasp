@@ -29,9 +29,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: GidiGumDrop/grasp@v0.7.0
+      - uses: GidiGumDrop/grasp@v0.8.0
         with:
-          version: v0.7.0
+          version: v0.8.0
           base: ${{ github.event.pull_request.base.sha }}
 ```
 
@@ -79,7 +79,7 @@ Annotations are prioritized (errors before warnings and notices), capped by `max
 
 | Input | Default | Description |
 |---|---|---|
-| `version` | `latest` | `grasp` release tag to install (for example `v0.7.0` or `latest`). |
+| `version` | `latest` | `grasp` release tag to install (for example `v0.8.0` or `latest`). |
 | `rules` | `.grasp` | Path to the `.grasp` rules directory. |
 | `base` | `""` | Git base revision for differential rules (for example `${{ github.event.pull_request.base.sha }}` or `origin/main`). |
 | `profile` | `balanced` | CLI profile: `fast`, `balanced`, or `strict`. |
@@ -120,10 +120,10 @@ steps:
     with:
       fetch-depth: 0
   - id: grasp
-    uses: GidiGumDrop/grasp@v0.7.0
+    uses: GidiGumDrop/grasp@v0.8.0
     continue-on-error: true
     with:
-      version: v0.7.0
+      version: v0.8.0
       base: ${{ github.event.pull_request.base.sha }}
       sarif-file: grasp.sarif
   - if: always()
