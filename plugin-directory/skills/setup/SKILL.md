@@ -5,9 +5,9 @@ disable-model-invocation: true
 
 Set up grasp here with the user. Ask before each step that writes something.
 
-1. **Find grasp.** Run `grasp --version`, or `~/.local/bin/grasp --version` if it is not on the PATH, and use
-   whichever works below. If neither does, or the version is older than 0.6.0, say that this plugin needs the
-   `grasp` program, that its README links to how to install it, and stop. Do not install it yourself.
+1. **Find grasp.** Run `grasp --version`. If it is not on the PATH, or the version is older than 0.6.0,
+   say that this plugin needs the `grasp` program on the PATH, that its README links to how to install it,
+   and stop. Do not install it yourself.
 
 2. **Is it set up already?** If there is a `.grasp/` directory, run `grasp rules` and `grasp check --base auto`,
    sum up what they say and stop.
