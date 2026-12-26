@@ -21,6 +21,7 @@ mod package;
 mod relations;
 mod resolve;
 mod schema;
+mod shell;
 mod strings;
 mod tables;
 mod values;

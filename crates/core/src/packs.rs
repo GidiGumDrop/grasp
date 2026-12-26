@@ -48,6 +48,11 @@ pub static PACKS: &[Pack] = &[
         "unused and duplicated functions, breakpoints, todo!()",
     ),
     pack("go", &["go"], "contexts stored in structs"),
+    pack(
+        "bash",
+        &["bash"],
+        "downloads run unread, unquoted rm -r, failures nobody hears of",
+    ),
     Pack {
         needs: Some("fastapi"),
         ..pack(

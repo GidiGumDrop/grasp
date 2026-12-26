@@ -6,7 +6,7 @@
 **grasp finds the conventions your code already follows and writes them as tested rules.
 Your coding agent reads them before an edit, and your CI checks them after it.**
 
-It works on Python, TypeScript, JavaScript, Rust and Go, runs locally, and needs no model or account.
+It works on Python, TypeScript, JavaScript, Rust, Go and Bash, runs locally, and needs no model or account.
 
 [![CI](https://github.com/GidiGumDrop/grasp/actions/workflows/ci.yml/badge.svg)](https://github.com/GidiGumDrop/grasp/actions/workflows/ci.yml)
 
@@ -81,7 +81,8 @@ The [Claude Code plugin](plugin/) sets this up from inside a session:
 ```
 
 To write your own, run `grasp rule new` or see the [authoring guide](docs/authoring.md), [20 recipes](docs/cookbook.md),
-[playground](playground/), [community packs](docs/packs.md), [rules from Git history](docs/learning.md) and [fact reference](FACTS.md).
+[playground](playground/), [community packs](docs/packs.md), [rules from Git history](docs/learning.md),
+[how shell scripts are read](docs/bash.md) and [fact reference](FACTS.md).
 
 ## How is this different?
 

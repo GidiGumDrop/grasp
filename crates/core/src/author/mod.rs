@@ -14,7 +14,6 @@ use crate::cli::{Failure, load, rules_dir};
 use crate::learn::example::Example;
 use crate::options::Args;
 use crate::packs::put;
-use crate::program::{is_manifest, language};
 use crate::query::evaluate;
 use crate::rules::{self, RuleSet};
 use crate::source::{self, Files};
@@ -259,8 +258,7 @@ pub fn run(a: &Args, input: Option<&mut dyn BufRead>, out: &mut dyn Write) -> Re
     let (s, dir) = (Style::of(a), rules_dir(a)?);
     let exclude = load(&dir)?.exclude;
     let stamps = source::stamps(&a.root, &exclude);
-    let sources = stamps.keys().filter(|p| !is_manifest(p));
-    let langs: BTreeSet<&str> = sources.map(|p| language(p)).collect();
+    let langs: BTreeSet<&str> = stamps.values().filter_map(|s| s.lang).collect();
     let langs: Vec<&str> = langs.into_iter().collect();
     if langs.is_empty() {
         let root = a.root.display();

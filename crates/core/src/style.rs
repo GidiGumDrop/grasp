@@ -69,6 +69,7 @@ pub fn language(name: &str) -> &str {
         "rust" => "Rust",
         "typescript" => "TypeScript",
         "go" => "Go",
+        "bash" => "Bash",
         other => other,
     }
 }

@@ -32,6 +32,7 @@ pub fn file_kind(path: &str) -> &'static str {
     let named = stem.starts_with("test_")
         || stem.ends_with("_test")
         || stem == "conftest"
+        || name.ends_with(".bats")
         || stem.contains(".test")
         || stem.contains(".spec");
     let mut kind = if is_component(path) {
@@ -77,5 +78,13 @@ mod tests {
     fn components_are_their_own_kind_unless_they_are_tests() {
         assert_eq!(file_kind("src/Cart.vue"), "component");
         assert_eq!(file_kind("tests/Cart.svelte"), "test");
+    }
+
+    #[test]
+    fn scripts_are_told_apart_too() {
+        assert_eq!(file_kind("a/run.bats"), "test");
+        assert_eq!(file_kind("test/run.sh"), "test");
+        assert_eq!(file_kind("bin/run"), "code");
+        assert_eq!(file_kind("examples/run.sh"), "example");
     }
 }

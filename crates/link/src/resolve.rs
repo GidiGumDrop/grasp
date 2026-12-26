@@ -52,7 +52,7 @@ impl Linker {
         self.index.funcs.get(&sym).cloned()
     }
 
-    fn is_module(&mut self, m: Id) -> bool {
+    pub(crate) fn is_module(&mut self, m: Id) -> bool {
         self.read(Key::M(m));
         self.index.mods.contains(&m)
     }
@@ -137,7 +137,7 @@ impl Linker {
                         if r.named().is_some() {
                             return r;
                         }
-                    } else if ext_fallback.is_none() {
+                    } else if ext_fallback.is_none() && self.lang != "bash" {
                         ext_fallback = Some(star);
                     }
                 }
@@ -194,6 +194,9 @@ impl Linker {
             && let Some(b) = self.builtin(name)
         {
             return Res::of(b, Kind::Ext);
+        }
+        if self.lang == "bash" {
+            return self.outside(name);
         }
         Res::nothing()
     }

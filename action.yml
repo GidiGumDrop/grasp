@@ -1,12 +1,12 @@
 name: grasp check
-description: Run grasp deterministic repository rules on Python, Rust, TypeScript/JS, and Go
+description: Run grasp deterministic repository rules on Python, Rust, TypeScript/JS, Go, and Bash
 branding:
   icon: shield
   color: blue
 
 inputs:
   version:
-    description: grasp release tag to install (e.g. v0.6.0, or latest)
+    description: grasp release tag to install (e.g. v0.7.0, or latest)
     required: false
     default: latest
   rules:

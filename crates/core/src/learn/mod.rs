@@ -130,7 +130,7 @@ struct Code<'t> {
 
 pub(crate) fn separator(lang: &str) -> char {
     match lang {
-        "typescript" | "go" => '/',
+        "typescript" | "go" | "bash" => '/',
         _ => '.',
     }
 }
@@ -359,7 +359,9 @@ impl<'t> Code<'t> {
     }
 
     fn confined(&self, does: &'t Table) -> Vec<Confined> {
-        let langs: BTreeSet<&str> = self.lang.values().copied().collect();
+        // To start programs and to print is all that a shell script does.
+        let langs = self.lang.values().copied().filter(|l| *l != "bash");
+        let langs: BTreeSet<&str> = langs.collect();
         let mut out = vec![];
         for (what, ..) in write::CAPABILITIES {
             for lang in &langs {

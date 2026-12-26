@@ -37,7 +37,8 @@ structs! {
         tests, raises, compares, access, bodies, mentioned, names, scopes, lang, inline,
         implements, visibility, generated, field_types, reexports, dynamic, discarded,
         asyncs, awaited, catches,
-        propagates, skipped, flows, routes, requests, bindings,
+        propagates, skipped, flows, routes, requests, bindings, shebang, chains, redirects,
+        unquoted,
     }
 }
 

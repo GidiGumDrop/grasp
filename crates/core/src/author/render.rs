@@ -40,7 +40,8 @@ pub enum Named {
 /// Something by the name that facts have for it.
 pub fn exact(lang: &str, target: &str, what: Named) -> Result<String, String> {
     match (lang, what) {
-        _ if target.contains('.') => Ok(target.into()),
+        // `lib/log.sh.say` is a function of that script, and `say` a command.
+        _ if target.contains('.') || lang == "bash" => Ok(target.into()),
         ("python", _) => Ok(format!("builtins.{target}")),
         ("rust", Named::Decorator) => Ok(target.into()),
         ("rust", Named::Function) => Ok(format!("std.{}", target.trim_end_matches('!'))),

@@ -10,6 +10,13 @@ use std::path::Path;
 
 /// The module and what is in it, of the full name of a function.
 fn split<'n>(name: &'n str, lang: &str) -> (&'n str, &'n str) {
+    if lang == "bash" {
+        // `lib/log.sh.say`, or a command.
+        let of_script = name
+            .rsplit_once('.')
+            .filter(|(module, _)| module.contains('.'));
+        return of_script.unwrap_or(("", name));
+    }
     let start = match lang {
         // `github.com/a/b.F`: what comes before the last slash is no part of a name.
         "go" | "typescript" => name.rfind('/').map_or(0, |i| i + 1),
@@ -31,6 +38,8 @@ fn calls(name: &str, args: &str, lang: &str) -> Vec<String> {
         "go" => vec![format!(
             "import it \"{module}\"\n\nfunc Run() {{\n\tit.{rest}({args})\n}}"
         )],
+        "bash" if module.is_empty() => vec![format!("{name} {args}")],
+        "bash" => vec![format!("source \"{module}\"\n{rest} {args}")],
         _ => {
             let path = name.replace('.', "::");
             let of_std = path.strip_prefix("std::").unwrap_or(&path);
@@ -47,6 +56,7 @@ fn plain(lang: &str) -> &'static str {
         "python" => "x = 1",
         "typescript" => "export const x = 1;",
         "go" => "const X = 1",
+        "bash" => "x=1",
         _ => "pub const X: u8 = 1;",
     }
 }

@@ -1,5 +1,6 @@
 //! `grasp-pack.json`: what a pack says about itself, and which versions of grasp it is for.
 
+use crate::facts::LANGUAGES;
 use crate::json_parse::{Value, parse};
 
 /// The manifest's name in a pack.
@@ -13,7 +14,6 @@ const KEYS: [&str; 7] = [
     "languages",
     "grasp",
 ];
-const LANGUAGES: [&str; 4] = ["python", "typescript", "rust", "go"];
 /// The longest name, and the longest summary or licence.
 const NAME: usize = 40;
 const LINE: usize = 120;

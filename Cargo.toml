@@ -3,12 +3,13 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+grasp-bash = { path = "crates/bash" }
 grasp-bytes = { path = "crates/bytes" }
 grasp-core = { path = "crates/core" }
 grasp-engine = { path = "crates/engine" }

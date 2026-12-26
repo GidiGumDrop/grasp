@@ -10,16 +10,18 @@ belongs to its type, whichever file the `impl` is in.
 
 Python modules are named from the directory they are imported from: that of the nearest
 `pyproject.toml`, `setup.cfg` or `requirements.txt`, so `backend/app/db.py` is `app.db`. A Go module is
-a package, whichever of its files something is in. In TypeScript `const f = () => ..` at the top of a
+a package, whichever of its files something is in. A shell script is a module by its path, `bin/x.sh`, and a
+command has its own name: `rm`. [docs/bash.md](docs/bash.md) has more on scripts. In TypeScript `const f = () => ..` at the top of a
 module is a function like any other, and Node's own modules have one name, with or without `node:`.
 
 | Fact | Meaning |
 |---|---|
-| `module(M, Path, Lang)` | a source file of module M, in language Lang (`python`, `rust`, `typescript`, `go`) |
+| `module(M, Path, Lang)` | a source file of module M, in language Lang (`python`, `rust`, `typescript`, `go`, `bash`) |
 | `file(Path, Kind, N)` | a source file of N lines; Kind is `code`, `test` (tests, fixtures and benchmarks), `example`, `component` (a `.vue`, `.svelte` or `.astro` file, of which only `mentioned` is read) or `generated` (its header says so) |
 | `lines(M, N)` | a file of module M has N lines; a Go module is a package of several files, so prefer `file` |
 | `within(M, Pkg)` | M is Pkg or inside it |
-| `segment(M, S)` | S is one component of M (`.` for Python/Rust, `/` for TypeScript/Go) |
+| `segment(M, S)` | S is one component of M (`.` for Python/Rust, `/` for TypeScript/Go/Bash) |
+| `shebang(M, Text)` | the first line of a script without its `#!`: `/usr/bin/env bash` |
 | `parse_error(Path)` | file could not be read (also fails the run) |
 | `def(S, Kind, M, At)` | `class`, `function`, `method`, `variable`; Rust adds `struct`, `enum`, `union`, `interface` (a trait), `type`, `constant`, `field`, `variant`, `macro`. M is the module the definition is written in |
 | `implements(T, I)` | type T implements trait I (Rust `impl I for T`) |
@@ -39,8 +41,10 @@ module is a function like any other, and Node's own modules have one name, with 
 | `target(At, S)` | what it calls, resolved |
 | `unresolved(At)` | **the target could not be resolved** |
 | `on(At, S)` / `receiver(At, T)` | `x` in `x.f()`: its symbol / its type |
-| `chain(At, Prev)` | the call runs on the result of call Prev, directly or through a local variable |
-| `arg(At, Key, V)` | argument by index or keyword |
+| `chain(At, Prev)` | the call runs on the result of call Prev, directly or through a local variable. Bash: `b` in `a \| b` runs on `a` |
+| `arg(At, Key, V)` | argument by index or keyword. Bash: options are keywords too, `"-r"` and `"-f"` for `-rf` |
+| `unquoted(At, I)` | Bash: the I-th argument has a `$x` or `$(..)` in it that is not in quotes |
+| `redirect(At, Op, V)` | Bash: the command reads from or writes to V: `">"`, `">>"`, `"2>"`, `"<"`, `"<<<"` |
 | `value(Var, V)` | what a module or class variable is set to |
 | `optional(F, P)` | parameter P has a default |
 | `raises(F, E, At, plain\|handler)` | F raises E, inside an `except` block or not. Rust: `panic!`, `todo!`, `unimplemented!`, `unreachable!`, `.unwrap()` and `.expect()` raise `std.panic` |
@@ -56,10 +60,10 @@ module is a function like any other, and Node's own modules have one name, with 
 | `reexports(M, Target, Name)` | M re-exports Target as Name (Rust `pub use`, TS `export {x} from`, Python `__init__.py`) |
 | `dispatch(At, static\|virtual)` | whether a resolved call has one fixed target or several |
 | `dynamic(At, Kind)` | unanalysable construct: `eval`, `getattr`, `dynamic_import`, `reflection`, `macro`, `unsafe`, `any` |
-| `discarded(At)` | a call's return value is ignored (standalone statement or `_ = f()`) |
+| `discarded(At)` | a call's return value is ignored (standalone statement or `_ = f()`). Bash: nothing sees whether the command failed |
 | `async(F)` / `awaited(At)` | F is `async`: calling it gives a coroutine, promise or future / the result of the call is awaited on the spot |
-| `catches(F, E, At, reraises\|swallows\|explained\|handles)` | error/exception handler (`except`, `catch`, `match Err`, `if err != nil`). An empty one `swallows` the error, or is `explained` if a comment in it says why |
-| `propagates(F, At)` | error returned to the caller (Rust `?`, Go `return ..., err`) |
+| `catches(F, E, At, reraises\|swallows\|explained\|handles)` | error/exception handler (`except`, `catch`, `match Err`, `if err != nil`, `cmd \|\| ..`). An empty one `swallows` the error, or is `explained` if a comment in it says why |
+| `propagates(F, At)` | error returned to the caller (Rust `?`, Go `return ..., err`, Bash `\|\| return`) |
 | `skipped(T, How)` | skipped test (`skip`, `skipif`, `xfail`, `ignore`), or in TypeScript `only` |
 | `flow(From, To, copy\|derived)` | intra- and inter-procedural value flow across `local/2`, `param/2`, `ret/1`, `result/1`, `input/2`, `field/2` |
 | `route(F, Method, PathKey)` / `request(At, Method, PathKey)` | HTTP route / client call with canonical path key (`/users/{}`) |

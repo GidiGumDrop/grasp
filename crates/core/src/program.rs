@@ -1,5 +1,6 @@
 //! A source tree's IRs, parsing only what changed.
 
+use crate::language::language;
 use grasp_ir::{Ir, Want};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use std::hash::{Hash, Hasher};
@@ -43,7 +44,8 @@ impl Program {
     }
 
     fn queue(&mut self, p: String, s: Vec<u8>, names: &Manifests, todo: &mut Pending) {
-        let (module, root) = names.module(&p);
+        let lang = language(&p, &s).unwrap_or("python");
+        let (module, root) = names.module(&p, lang);
         let key = format!("{module}\0{root}");
         let hash = digest(&s);
         if self
@@ -53,18 +55,27 @@ impl Program {
         {
             return;
         }
-        if p.ends_with(".rs") {
-            todo.rust_meta.push((hash, key));
-            todo.rust.push((p, module, root, s));
-        } else if p.ends_with(".go") {
-            todo.go_meta.push((hash, key));
-            todo.go.push((p, module, s));
-        } else if grasp_typescript::is_source(&p) {
-            todo.ts_meta.push(hash);
-            todo.ts.push((p, s));
-        } else {
-            todo.python_meta.push((hash, key));
-            todo.python.push((p, module, s));
+        match lang {
+            "rust" => {
+                todo.rust_meta.push((hash, key));
+                todo.rust.push((p, module, root, s));
+            }
+            "go" => {
+                todo.go_meta.push((hash, key));
+                todo.go.push((p, module, s));
+            }
+            "typescript" => {
+                todo.ts_meta.push(hash);
+                todo.ts.push((p, s));
+            }
+            "bash" => {
+                todo.bash_meta.push(hash);
+                todo.bash.push((p, s));
+            }
+            _ => {
+                todo.python_meta.push((hash, key));
+                todo.python.push((p, module, s));
+            }
         }
     }
 
@@ -87,6 +98,12 @@ impl Program {
         if !todo.ts.is_empty() {
             let irs = grasp_typescript::parse_many_with(&todo.ts, self.want);
             for (((p, _), h), ir) in todo.ts.into_iter().zip(todo.ts_meta).zip(irs) {
+                self.files.insert(p, (h, "\0".into(), Rc::new(ir)));
+            }
+        }
+        if !todo.bash.is_empty() {
+            let irs = grasp_bash::parse_many_with(&todo.bash, self.want);
+            for (((p, _), h), ir) in todo.bash.into_iter().zip(todo.bash_meta).zip(irs) {
                 self.files.insert(p, (h, "\0".into(), Rc::new(ir)));
             }
         }
@@ -178,27 +195,15 @@ impl Manifests {
         out
     }
 
-    /// The module `path` is, and the root module of its crate: what its extractor is told.
-    pub fn module(&self, path: &str) -> (String, String) {
-        match language(path) {
+    /// The module that `path`, in the language `lang`, is, and the root module of its crate: what
+    /// its extractor is told.
+    pub fn module(&self, path: &str, lang: &str) -> (String, String) {
+        match lang {
             "rust" => grasp_rust::module_name(path, &self.crates),
             "go" => (grasp_go::package_name(path, &self.go_mods), String::new()),
             "python" => (self.python.module_name(path), String::new()),
             _ => Default::default(),
         }
-    }
-}
-
-/// The language a source file is written in.
-pub fn language(path: &str) -> &'static str {
-    if path.ends_with(".rs") {
-        "rust"
-    } else if path.ends_with(".go") {
-        "go"
-    } else if grasp_typescript::is_source(path) {
-        "typescript"
-    } else {
-        "python"
     }
 }
 
@@ -210,6 +215,8 @@ struct Pending {
     rust_meta: Vec<(u64, String)>,
     ts: Vec<(String, Vec<u8>)>,
     ts_meta: Vec<u64>,
+    bash: Vec<(String, Vec<u8>)>,
+    bash_meta: Vec<u64>,
     go: Vec<(String, String, Vec<u8>)>,
     go_meta: Vec<(u64, String)>,
 }

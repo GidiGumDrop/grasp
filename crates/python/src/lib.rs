@@ -79,6 +79,7 @@ fn extract(mut file: Numbered, source: &[u8], want: Want) -> Result<Numbered, St
     let newlines = memchr::memchr_iter(b'\n', source).count();
     let unfinished = !source.is_empty() && !source.ends_with(b"\n");
     file.ir.lines = (newlines + usize::from(unfinished)) as u32;
+    file.ir.shebang = grasp_ir::shebang(source);
     Ok(file)
 }
 

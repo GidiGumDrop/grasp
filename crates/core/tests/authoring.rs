@@ -202,6 +202,20 @@ fn templates_make_rules_for_rust() {
 }
 
 #[test]
+fn templates_make_rules_for_bash() {
+    let run = "#!/bin/sh\n. lib/log.sh\nstart() {\n  sudo pacman -R x\n  say hi\n}\n";
+    let t = project(&[("bin/run", run), ("lib/log.sh", "say() { :; }\n")]);
+    let on = "--template restricted-call --target";
+    new_rule(&t, "pacman", &format!("{on} pacman"), &["bin/run:4"]);
+    new_rule(&t, "say", &format!("{on} lib/log.sh.say"), &["bin/run:5"]);
+    let import = "--template restricted-import --target lib/log.sh --within bin";
+    new_rule(&t, "log", import, &["bin/run:2"]);
+    let names = "--template naming --kind function --ends-with service --within bin";
+    new_rule(&t, "names", names, &["bin/run:3"]);
+    holds(&t);
+}
+
+#[test]
 fn templates_make_rules_for_go() {
     let t = go();
     let call = "--template restricted-call --target os/exec.Command";

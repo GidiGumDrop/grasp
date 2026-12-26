@@ -56,7 +56,10 @@ look at a file that uses it: `grasp facts --path app/web.py target`. For example
 `builtins.eval`, `axios.get` with a default import is `axios.axios.get`, and `Command::new` in Rust is
 `std.process.Command.new`.
 
-Limits: the facts do not have decorators for TypeScript, nor what a Go type implements. Calls that grasp
+For shell scripts, `--target` is a command, such as `pacman`, or a function of a script,
+`lib/log.sh.say`. See [shell scripts](bash.md).
+
+Limits: the facts do not have decorators for TypeScript and Bash, nor what a Go type implements. Calls that grasp
 cannot resolve, such as a bare `fetch()` in TypeScript or a method on a value of unknown type, have no
 name to restrict. A function that is passed on instead of called is not a call.
 

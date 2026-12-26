@@ -6,10 +6,11 @@ use crate::check::{Finding, Outcome};
 use crate::cli::{Failure, find_rules, load, outcome};
 use crate::connect;
 use crate::facts::LANGUAGES;
+use crate::language::language;
 use crate::logic::made_of;
 use crate::options::Args;
 use crate::outcome::Meta;
-use crate::program::{Program, language};
+use crate::program::Program;
 use crate::rules::{self, RuleSet};
 use crate::source;
 use crate::style::{Style, count, listed};
@@ -315,18 +316,20 @@ fn facts_of(a: &Args, path: &str, out: &mut dyn Write) -> Result<i32, Failure> {
         None => vec![],
     };
     let path = path.strip_prefix("./").unwrap_or(path);
-    let lang = language(path);
     let files = source::from_dir(&a.root, &exclude);
-    if !files.contains_key(path) {
+    let Some(text) = files.get(path) else {
         let e = format!(
             "{path} is not a source file that grasp reads in {}",
             a.root.display()
         );
         return Err(Failure::Other(e));
-    }
+    };
+    let lang = language(path, text).unwrap_or_default();
     // What a name stands for depends on every file of the language.
-    let of_lang = |p: &str| crate::program::is_manifest(p) || language(p) == lang;
-    let files = files.into_iter().filter(|(p, _)| of_lang(p)).collect();
+    let files = files
+        .into_iter()
+        .filter(|(p, text)| crate::program::is_manifest(p) || language(p, text) == Some(lang));
+    let files = files.collect();
     let irs = Program::default().irs(files);
     let known = LANGUAGES
         .iter()

@@ -35,7 +35,8 @@ fn concerns(file: &Path, root: &Path, rules: &Path) -> bool {
     let real = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
     [file, &real].into_iter().any(|f| {
         let within = f.strip_prefix(root).unwrap_or(f);
-        let of_code = within.is_relative() && source::wanted(&within.to_string_lossy(), &[]);
+        let of_code = within.is_relative()
+            && source::wanted(&within.to_string_lossy(), &[], || source::head(f));
         of_code || f.starts_with(rules)
     })
 }

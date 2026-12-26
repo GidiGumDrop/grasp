@@ -1,6 +1,7 @@
 //! Snapshots of a source tree: `(path, bytes)` for each source file, from the working tree or
 //! from a git revision, and cheap stamps to tell which files changed.
 
+use crate::language::{HEAD, is_unnamed, language, named};
 use crate::pipeline::threads;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -78,20 +79,50 @@ fn set(p: &[char], c: char) -> Option<usize> {
     (hit != neg).then_some(k + 1)
 }
 
-/// The one test of what is source, so the working tree and a git revision always agree.
-pub fn wanted(path: &str, exclude: &[String]) -> bool {
-    let dirs: Vec<&str> = path.split('/').collect();
-    let dirs = &dirs[..dirs.len() - 1];
-    (path.ends_with(".py")
-        || path.ends_with(".rs")
-        || path.ends_with(".go")
-        || grasp_typescript::is_source(path)
-        || crate::program::is_manifest(path))
-        && !dirs.iter().any(|d| SKIP.contains(d) || d.starts_with('.'))
-        && !exclude.iter().any(|g| glob(g, path))
+/// What a file's name says of whether grasp reads it.
+#[derive(Clone, Copy, PartialEq)]
+enum Named {
+    No,
+    Yes,
+    /// Only if it begins like a script.
+    Maybe,
 }
 
-/// Every source file under `root`, as (relative path, full path), sorted as `os.walk` visits them.
+/// The one test of what is source, so the working tree and a git revision always agree.
+fn by_name(path: &str, exclude: &[String]) -> Named {
+    let is = match named(path).is_some() || crate::program::is_manifest(path) {
+        true => Named::Yes,
+        false if is_unnamed(path) => Named::Maybe,
+        false => return Named::No,
+    };
+    let dirs: Vec<&str> = path.split('/').collect();
+    let dirs = &dirs[..dirs.len() - 1];
+    let out = dirs.iter().any(|d| SKIP.contains(d) || d.starts_with('.'))
+        || exclude.iter().any(|g| glob(g, path));
+    if out { Named::No } else { is }
+}
+
+/// Whether grasp reads the file at `path`, which begins with what `head` gives.
+pub fn wanted(path: &str, exclude: &[String], head: impl FnOnce() -> Vec<u8>) -> bool {
+    match by_name(path, exclude) {
+        Named::No => false,
+        Named::Yes => true,
+        Named::Maybe => language(path, &head()).is_some(),
+    }
+}
+
+/// How a file begins. Nothing when it cannot be read.
+pub fn head(file: &Path) -> Vec<u8> {
+    let mut out = vec![];
+    if let Ok(f) = std::fs::File::open(file) {
+        // What was read before an error is as good as a shorter file.
+        let _ = f.take(HEAD as u64).read_to_end(&mut out);
+    }
+    out
+}
+
+/// Every file under `root` that may be source by its name, as (relative path, full path),
+/// sorted as `os.walk` visits them.
 fn walk(root: &Path, exclude: &[String]) -> Vec<(String, std::path::PathBuf)> {
     let mut out = vec![];
     let mut todo = vec![(root.to_path_buf(), String::new())];
@@ -118,7 +149,7 @@ fn walk(root: &Path, exclude: &[String]) -> Vec<(String, std::path::PathBuf)> {
         files.sort();
         for f in files {
             let rel = format!("{prefix}{f}");
-            if wanted(&rel, exclude) {
+            if by_name(&rel, exclude) != Named::No {
                 out.push((rel, dir.join(&f)));
             }
         }
@@ -130,9 +161,19 @@ fn walk(root: &Path, exclude: &[String]) -> Vec<(String, std::path::PathBuf)> {
     out
 }
 
+/// How a file begins that only that can make source. A link is not one: git has no content for it,
+/// and what it leads to is read by its own name.
+fn script_head(full: &Path) -> Vec<u8> {
+    match std::fs::symlink_metadata(full) {
+        Ok(m) if m.is_file() => head(full),
+        _ => vec![],
+    }
+}
+
 pub fn from_dir(root: &Path, exclude: &[String]) -> Files {
     walk(root, exclude)
         .into_iter()
+        .filter(|(p, full)| wanted(p, &[], || script_head(full)))
         .map(|(p, full)| (p, std::fs::read(full).unwrap_or_default()))
         .collect()
 }
@@ -176,21 +217,34 @@ pub fn rule_files(dir: &Path) -> Result<Vec<(String, String)>, String> {
         .collect()
 }
 
-/// Modification time, change time, size and inode: a file with the same stamp is taken to be
-/// unchanged.
-pub type Stamp = (i64, i64, u64, u64);
+/// What the file system says of a file: one with the same stamp is taken to be unchanged.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stamp {
+    /// When its content was last modified, and when anything about it was.
+    pub mtime: i64,
+    pub ctime: i64,
+    pub size: u64,
+    pub inode: u64,
+    /// None for a manifest.
+    pub lang: Option<&'static str>,
+}
 
 pub fn stamps(root: &Path, exclude: &[String]) -> BTreeMap<String, Stamp> {
     use std::os::unix::fs::MetadataExt;
-    let stamp = |full: &Path| {
+    let stamp = |path: &str, full: &Path| {
+        let lang = match named(path) {
+            None if !crate::program::is_manifest(path) => Some(language(path, &script_head(full))?),
+            lang => lang,
+        };
         let m = std::fs::metadata(full).ok()?;
         let ns = |s: i64, n: i64| s * 1_000_000_000 + n;
-        Some((
-            ns(m.mtime(), m.mtime_nsec()),
-            ns(m.ctime(), m.ctime_nsec()),
-            m.size(),
-            m.ino(),
-        ))
+        Some(Stamp {
+            mtime: ns(m.mtime(), m.mtime_nsec()),
+            ctime: ns(m.ctime(), m.ctime_nsec()),
+            size: m.size(),
+            inode: m.ino(),
+            lang,
+        })
     };
     let mut files = walk(root, exclude);
     let share = files.len().div_ceil(threads(files.len())).max(1);
@@ -198,9 +252,10 @@ pub fn stamps(root: &Path, exclude: &[String]) -> BTreeMap<String, Stamp> {
     std::thread::scope(|s| {
         let parts = files.chunks_mut(share).map(|part| {
             s.spawn(move || {
-                let each = part
-                    .iter_mut()
-                    .map(|(p, full)| Some((std::mem::take(p), stamp(full)?)));
+                let each = part.iter_mut().map(|(p, full)| {
+                    let stamp = stamp(p, full)?;
+                    Some((std::mem::take(p), stamp))
+                });
                 each.flatten().collect::<Vec<_>>()
             })
         });
@@ -234,19 +289,48 @@ pub fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     Ok(out.stdout)
 }
 
-/// The source files in the tree at `rev`, limited to `root` (which may be a subdirectory), and
-/// the names of their blobs.
-pub fn blobs(root: &Path, rev: &str, exclude: &[String]) -> Result<Vec<(String, Vec<u8>)>, String> {
+/// A source file in a git tree.
+pub struct Blob {
+    pub path: String,
+    /// What git calls its content.
+    pub name: Vec<u8>,
+    /// None for a manifest.
+    pub lang: Option<&'static str>,
+}
+
+/// The source files in the tree at `rev`, limited to `root` (which may be a subdirectory).
+pub fn blobs(root: &Path, rev: &str, exclude: &[String]) -> Result<Vec<Blob>, String> {
     let listing = git(root, &["ls-tree", "-r", "-z", rev, "."])?;
     let mut entries = vec![];
+    let mut maybe = vec![];
     for e in listing.split(|&b| b == 0).filter(|e| !e.is_empty()) {
         let Some(tab) = e.iter().position(|&b| b == b'\t') else {
             continue;
         };
         let meta: Vec<&[u8]> = e[..tab].split(|&b| b == b' ').collect();
         let path = String::from_utf8_lossy(&e[tab + 1..]).into_owned();
-        if meta.get(1) == Some(&&b"blob"[..]) && wanted(&path, exclude) {
-            entries.push((path, meta[2].to_vec()));
+        if meta.get(1) != Some(&&b"blob"[..]) {
+            continue;
+        }
+        let blob = Blob {
+            lang: named(&path),
+            name: meta[2].to_vec(),
+            path,
+        };
+        match by_name(&blob.path, exclude) {
+            Named::Yes => entries.push(blob),
+            Named::Maybe if meta[0] != b"120000" => maybe.push(blob),
+            _ => {}
+        }
+    }
+    if maybe.is_empty() {
+        return Ok(entries);
+    }
+    let mut heads = Blobs::ask(root, maybe.iter().map(|b| &b.name[..]))?;
+    for mut blob in maybe {
+        blob.lang = language(&blob.path, &heads.head()?);
+        if blob.lang.is_some() {
+            entries.push(blob);
         }
     }
     Ok(entries)
@@ -258,11 +342,9 @@ pub fn from_git(root: &Path, rev: &str, exclude: &[String]) -> Result<Files, Str
     if entries.is_empty() {
         return Ok(Files::new());
     }
-    let mut contents = Blobs::ask(root, entries.iter().map(|(_, name)| &name[..]))?;
-    let entries = entries.iter();
-    entries
-        .map(|(path, _)| Ok((path.clone(), contents.next()?)))
-        .collect()
+    let mut contents = Blobs::ask(root, entries.iter().map(|b| &b.name[..]))?;
+    let entries = entries.into_iter();
+    entries.map(|b| Ok((b.path, contents.next()?))).collect()
 }
 
 /// A running `git cat-file --batch`.
@@ -293,6 +375,16 @@ impl Blobs {
 
     /// The next one asked for.
     pub fn next(&mut self) -> Result<Vec<u8>, String> {
+        self.start(usize::MAX)
+    }
+
+    /// The start of the next one asked for.
+    fn head(&mut self) -> Result<Vec<u8>, String> {
+        self.start(HEAD)
+    }
+
+    /// As much as `most` of the next one asked for, passing over the rest.
+    fn start(&mut self, most: usize) -> Result<Vec<u8>, String> {
         let short = |_| "git cat-file: short output".to_string();
         let mut header = String::new();
         self.out.read_line(&mut header).map_err(short)?;
@@ -301,10 +393,15 @@ impl Blobs {
             .nth(2)
             .and_then(|s| s.parse().ok())
             .ok_or("git cat-file: bad header")?;
-        let mut bytes = vec![0; size];
+        let mut bytes = vec![0; size.min(most)];
         self.out.read_exact(&mut bytes).map_err(short)?;
-        self.out.read_exact(&mut [0]).map_err(short)?;
-        Ok(bytes)
+        // With the line break after it.
+        let rest = (size - bytes.len()) as u64 + 1;
+        let passed = std::io::copy(&mut self.out.by_ref().take(rest), &mut std::io::sink());
+        match passed.map_err(short)? == rest {
+            true => Ok(bytes),
+            false => Err("git cat-file: short output".into()),
+        }
     }
 }
 

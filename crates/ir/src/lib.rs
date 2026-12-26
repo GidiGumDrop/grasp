@@ -2,10 +2,12 @@
 //! scopes, bindings, calls, imports, references, and semantic facts. Expressions stay unresolved;
 //! the linker resolves them across files.
 
+mod file;
 mod kind;
 mod names;
 pub mod pack;
 mod pystr;
+pub use file::{interpreter, is_generated, shebang};
 pub use kind::{file_kind, is_component};
 pub use names::{NameSet, Named, Names, Numbered, Sym, name_hash};
 pub use pystr::PyStr;
@@ -89,10 +91,12 @@ impl Want {
                 "binding" => Self::BINDINGS,
                 "ref" | "param_ref" => Self::REFS | Self::LINK,
                 "call" => Self::CALLS,
+                "shebang" => Self::GENERATED,
+                "unquoted" => Self::CALLS | Self::ARGS,
                 "target" | "unresolved" | "on" | "receiver" | "chain" | "dispatch" => {
                     Self::CALLS | Self::LINK
                 }
-                "arg" => Self::CALLS | Self::ARGS | Self::LINK,
+                "arg" | "redirect" => Self::CALLS | Self::ARGS | Self::LINK,
                 "raises" => Self::RAISES | Self::LINK,
                 "compares" => Self::COMPARES | Self::LINK,
                 "access" => Self::ACCESS,
@@ -324,19 +328,6 @@ pub fn canonical_path(raw: &str) -> String {
     if out.is_empty() { "/".into() } else { out }
 }
 
-/// Whether the leading lines of a source file mark it as generated code.
-pub fn is_generated(src: &[u8]) -> bool {
-    let head = &src[..src.len().min(1024)];
-    let text = String::from_utf8_lossy(head);
-    text.lines().take(15).any(|l| {
-        let lower = l.to_ascii_lowercase();
-        lower.contains("@generated")
-            || (lower.contains("code generated") && lower.contains("do not edit"))
-            || lower.contains("auto-generated")
-            || lower.contains("do not edit manually")
-    })
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ir<N: Name = String> {
     pub path: String,
@@ -398,6 +389,14 @@ pub struct Ir<N: Name = String> {
     pub requests: Vec<(u32, u32, String, String)>,
     /// (from_sym, to_sym, kind): ffi, http, rpc.
     pub bindings: Vec<(N, N, &'static str)>,
+    /// What the first line says runs the file, without the `#!`.
+    pub shebang: Option<String>,
+    /// Shell: calls as (line, site), the first of which reads what the second writes.
+    pub chains: Vec<((u32, u32), (u32, u32))>,
+    /// Shell: (line, site, operator, file).
+    pub redirects: Vec<(u32, u32, N, Expr<N>)>,
+    /// Shell: (line, site, argument) with something in it that is split into words.
+    pub unquoted: Vec<(u32, u32, u32)>,
 }
 
 impl<N: Name<Set: Default>> Ir<N> {

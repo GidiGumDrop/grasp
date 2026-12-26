@@ -43,12 +43,14 @@ GRASP_MAX_MEMORY_MB = 256      # --max-memory-mb passed to grasp check
 
 ALLOWED_EXTENSIONS = frozenset({
     ".py", ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go",
+    ".sh", ".bash", ".bats",
 })
 DEFAULT_FILENAMES = {
     "python": "app.py",
     "rust": "src/lib.rs",
     "typescript": "app.ts",
     "go": "main.go",
+    "bash": "app.sh",
 }
 SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,79}$")
 SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
@@ -634,7 +636,7 @@ class PlaygroundRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {
                 "ok": True,
                 "binary_name": self.server.grasp_bin.name,
-                "languages": ["python", "rust", "typescript", "go"],
+                "languages": ["python", "rust", "typescript", "go", "bash"],
                 "limits": {
                     "max_body_bytes": MAX_BODY_BYTES,
                     "max_code_bytes": MAX_CODE_BYTES,
@@ -669,7 +671,7 @@ class PlaygroundRequestHandler(BaseHTTPRequestHandler):
         try:
             language = str(payload.get("language", "python")).lower()
             if language not in DEFAULT_FILENAMES:
-                raise ValueError("language must be python, rust, typescript, or go")
+                raise ValueError("language must be python, rust, typescript, go, or bash")
             filename = validate_filename(payload.get("filename"), language)
             code = validate_text_input(payload.get("code", ""), "code", MAX_CODE_BYTES)
             rule = validate_text_input(payload.get("rule", ""), "rule", MAX_RULE_BYTES)
@@ -694,7 +696,7 @@ class PlaygroundRequestHandler(BaseHTTPRequestHandler):
         try:
             language = str(payload.get("language", "python")).lower()
             if language not in DEFAULT_FILENAMES:
-                raise ValueError("language must be python, rust, typescript, or go")
+                raise ValueError("language must be python, rust, typescript, go, or bash")
             filename = validate_filename(payload.get("filename"), language)
             rule = validate_text_input(payload.get("rule", ""), "rule", MAX_RULE_BYTES)
             good_code = validate_text_input(payload.get("good_code", ""), "good_code", MAX_CODE_BYTES)

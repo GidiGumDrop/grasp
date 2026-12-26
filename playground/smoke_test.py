@@ -179,7 +179,7 @@ class PlaygroundSmokeTests(unittest.TestCase):
         self.assertEqual(status, 413)
 
         # Path traversal filename rejected with 400
-        for bad_name in ("../escape.py", "/etc/passwd.py", ".grasp/hack.py", "bad.sh"):
+        for bad_name in ("../escape.py", "/etc/passwd.py", ".grasp/hack.py", "bad.php"):
             status, _, _ = self._request(
                 "POST",
                 "/api/evaluate",
@@ -284,7 +284,7 @@ class PlaygroundSmokeTests(unittest.TestCase):
             self.assertTrue(tres["ok"])
             self.assertTrue(tres["passed"], f"grasp test failed for {ex['id']}: {tres}")
 
-        self.assertEqual(languages_seen, {"python", "rust", "typescript", "go"})
+        self.assertEqual(languages_seen, {"python", "rust", "typescript", "go", "bash"})
 
     def test_invalid_rule_returns_structured_diagnostic(self) -> None:
         status, _, data = self._request(

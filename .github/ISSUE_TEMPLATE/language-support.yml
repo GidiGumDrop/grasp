@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        grasp currently supports Python, Rust, TypeScript/JavaScript, and Go using pure-Rust extractors and per-language incremental linkers.
+        grasp currently supports Python, Rust, TypeScript/JavaScript, Go, and Bash using pure-Rust extractors and per-language incremental linkers.
         Help us scope support for a new language by sharing its module model and high-value semantics.
 
   - type: input

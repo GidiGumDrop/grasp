@@ -7,7 +7,8 @@ fix("no-eval", "Parse the text (json.loads, ast.literal_eval, JSON.parse), or ch
 applies("no-eval", "*").
 
 scope("no-eval", M) :- module(M, _, _).
-violation("no-eval", O, S) :- dynamic(S, eval), own_call(S, O).
+% In a shell `eval "$(ssh-agent)"` is how a program hands over its settings.
+violation("no-eval", O, at(P,L,N)) :- dynamic(at(P,L,N), eval), own_call(at(P,L,N), O), not module(_, P, bash).
 
 rule("no-shell-injection", error).
 title("no-shell-injection", "Shell commands are not put together from values").
@@ -36,12 +37,15 @@ violation("no-unsafe-deserialization", O, S) :- target(S, "yaml.load"), not arg(
 rule("no-disabled-tls", error).
 title("no-disabled-tls", "Certificate checks stay on").
 why("no-disabled-tls", "Without them anyone on the network can read and change the traffic.").
-fix("no-disabled-tls", "Remove `verify=False`. For a private authority, pass its certificate file.").
+fix("no-disabled-tls", "Remove `verify=False` or `-k`. For a private authority, pass its certificate file.").
 applies("no-disabled-tls", "*.py").
+applies("no-disabled-tls", "*.sh").
 
 scope("no-disabled-tls", M) :- module(M, _, _).
 violation("no-disabled-tls", O, S) :- arg(S, "verify", int(0)), call(S, _, _, ("get";"post";"put";"patch";"delete";"head";"request";"Client";"AsyncClient")), own_call(S, O).
 violation("no-disabled-tls", O, S) :- target(S, "ssl._create_unverified_context"), own_call(S, O).
+violation("no-disabled-tls", O, S) :- target(S, "curl"), arg(S, ("-k";"--insecure"), _), own_call(S, O).
+violation("no-disabled-tls", O, S) :- target(S, "wget"), arg(S, "--no-check-certificate", _), own_call(S, O).
 
 rule("no-guessable-secrets", error).
 title("no-guessable-secrets", "Tokens and passwords do not come from a predictable generator").

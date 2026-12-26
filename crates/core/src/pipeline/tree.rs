@@ -10,6 +10,8 @@ pub(crate) struct Entry {
     pub path: String,
     /// Differs when the content does. Empty when it cannot tell.
     pub stamp: Vec<u8>,
+    /// None for a manifest.
+    pub lang: Option<&'static str>,
     size: u64,
 }
 
@@ -24,13 +26,14 @@ impl Tree {
     pub fn disk(root: &Path, exclude: &[String]) -> Tree {
         let files = source::stamps(root, exclude)
             .into_iter()
-            .map(|(path, (mtime, ctime, size, inode))| Entry {
+            .map(|(path, s)| Entry {
                 path,
-                stamp: [mtime as u64, ctime as u64, size, inode]
+                stamp: [s.mtime as u64, s.ctime as u64, s.size, s.inode]
                     .iter()
                     .flat_map(|n| n.to_le_bytes())
                     .collect(),
-                size,
+                lang: s.lang,
+                size: s.size,
             })
             .collect();
         Tree {
@@ -45,9 +48,10 @@ impl Tree {
     pub fn git(root: &Path, rev: &str, exclude: &[String]) -> Result<Tree, String> {
         let mut files: Vec<Entry> = source::blobs(root, rev, exclude)?
             .into_iter()
-            .map(|(path, stamp)| Entry {
-                path,
-                stamp,
+            .map(|b| Entry {
+                path: b.path,
+                stamp: b.name,
+                lang: b.lang,
                 size: 0,
             })
             .collect();
@@ -150,6 +154,7 @@ mod tests {
                 .iter()
                 .flat_map(|n| n.to_le_bytes())
                 .collect(),
+            lang: None,
             size: 1,
         };
         let now = 1_000_000_000;
@@ -174,6 +179,7 @@ mod tests {
                 .map(|&size| Entry {
                     path: size.to_string(),
                     stamp: vec![],
+                    lang: None,
                     size,
                 })
                 .collect(),

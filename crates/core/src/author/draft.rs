@@ -80,6 +80,7 @@ pub fn kinds(lang: &str) -> &'static [&'static str] {
     match lang {
         "rust" => &["function", "method", "struct", "enum", "interface"],
         "go" => &["function", "method", "struct", "interface"],
+        "bash" => &["function"],
         _ => &["class", "function", "method"],
     }
 }
@@ -179,6 +180,7 @@ impl Draft {
                 "python" => one("*.py"),
                 "rust" => one("*.rs"),
                 "go" => one("*.go"),
+                "bash" => ["*.sh", "*.bash"].map(String::from).into(),
                 _ => ["*.ts", "*.tsx", "*.js", "*.jsx"].map(String::from).into(),
             },
             _ => vec![],

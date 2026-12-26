@@ -117,7 +117,7 @@ fn matches(tests: &Patterns, f: &Fact) -> bool {
 }
 
 /// The languages grasp reads, each linked on its own.
-pub const LANGUAGES: [&str; 4] = ["python", "rust", "typescript", "go"];
+pub const LANGUAGES: [&str; 5] = ["python", "rust", "typescript", "go", "bash"];
 
 /// Predicates about names.
 const NAME_PREDS: [&str; 5] = ["mentioned", "word", "last_word", "split", "private"];

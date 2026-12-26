@@ -7,7 +7,7 @@ conventions are rules that Claude reads before an edit and has to pass after it.
 2. Install the plugin: `/plugin install grasp --marketplace GidiGumDrop/grasp`
 3. In your project, type `/grasp:setup`.
 
-`/grasp:setup` shows the conventions grasp learned from your code, and creates the rules you want. It works on Python, TypeScript, JavaScript, Rust and Go, on Linux and macOS.
+`/grasp:setup` shows the conventions grasp learned from your code, and creates the rules you want. It works on Python, TypeScript, JavaScript, Rust, Go and Bash, on Linux and macOS.
 
 ## What you get
 
