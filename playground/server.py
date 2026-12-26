@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -54,6 +55,7 @@ DEFAULT_FILENAMES = {
 }
 SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,79}$")
 SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+SAFE_RULE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 FACT_HEAD_RE = re.compile(r"^([a-z_][a-z0-9_]*)\((.*)\)\.$")
 AT_LINE_RE = re.compile(r'at\("([^"]*)",(\d+),(\d+)\)')
 RULE_ID_RE = re.compile(r'^\s*rule\(\s*"([A-Za-z0-9_.-]+)"\s*,', re.MULTILINE)
@@ -170,10 +172,19 @@ def extract_rule_id(rule_text: str) -> str:
     """Extract the first declared rule ID from .lp source, falling back to 'custom-rule'."""
     match = RULE_ID_RE.search(rule_text)
     if match:
-        candidate = match.group(1).lower()
-        if SAFE_SLUG_RE.match(candidate):
+        candidate = match.group(1)
+        if SAFE_RULE_ID_RE.match(candidate):
             return candidate
     return "custom-rule"
+
+
+def validate_rule_id(raw: Any, default: str) -> str:
+    """Validate a rule ID, which names the directory of its fixtures."""
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return default
+    if not isinstance(raw, str) or not SAFE_RULE_ID_RE.match(raw.strip()):
+        raise ValueError("rule_id must match [A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+    return raw.strip()
 
 
 def parse_facts_output(stdout: str, limit: int = MAX_FACTS_RETURNED) -> tuple[list[dict[str, Any]], bool]:
@@ -439,13 +450,13 @@ def is_allowed_origin_url(url: str, expected_port: int) -> bool:
     """Return True if an Origin or Referer URL points strictly to this loopback server."""
     try:
         parts = urlsplit(url.strip())
+        port = parts.port if parts.port is not None else 80
     except ValueError:
         return False
     if parts.scheme != "http" or not parts.hostname:
         return False
     if not is_loopback_host(parts.hostname):
         return False
-    port = parts.port if parts.port is not None else 80
     return port == expected_port
 
 
@@ -458,6 +469,8 @@ class PlaygroundHTTPServer(ThreadingHTTPServer):
     def __init__(self, server_address: tuple[str, int], grasp_bin: Path) -> None:
         self.grasp_bin = grasp_bin
         self.semaphore = threading.BoundedSemaphore(MAX_CONCURRENCY)
+        if ":" in server_address[0]:
+            self.address_family = socket.AF_INET6
         super().__init__(server_address, PlaygroundRequestHandler)
 
 
@@ -702,7 +715,7 @@ class PlaygroundRequestHandler(BaseHTTPRequestHandler):
             good_code = validate_text_input(payload.get("good_code", ""), "good_code", MAX_CODE_BYTES)
             bad_code = validate_text_input(payload.get("bad_code", ""), "bad_code", MAX_CODE_BYTES)
             default_rule_id = extract_rule_id(rule)
-            rule_id = validate_slug(payload.get("rule_id"), default_rule_id)
+            rule_id = validate_rule_id(payload.get("rule_id"), default_rule_id)
             good_name = validate_slug(payload.get("good_name"), "compliant")
             bad_name = validate_slug(payload.get("bad_name"), "violation")
         except ValueError as exc:
@@ -777,7 +790,11 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"error: {exc}\n")
         return 2
 
-    server = PlaygroundHTTPServer((args.host, args.port), grasp_bin)
+    try:
+        server = PlaygroundHTTPServer((args.host.strip("[]"), args.port), grasp_bin)
+    except (OSError, OverflowError) as exc:
+        sys.stderr.write(f"error: cannot listen on {args.host} port {args.port}: {exc}\n")
+        return 2
     bound_host, bound_port = server.server_address[:2]
     url_host = f"[{bound_host}]" if ":" in bound_host else bound_host
     print(f"grasp playground listening on http://{url_host}:{bound_port}/", flush=True)

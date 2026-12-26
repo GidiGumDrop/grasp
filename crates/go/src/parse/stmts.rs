@@ -99,7 +99,8 @@ impl Parser<'_> {
                 // `k, v := range m`
                 if self.eat(T::Range) {
                     self.expr()?;
-                    self.close(Kind::Other, open);
+                    self.field(Field::Right);
+                    self.close(Kind::Range, open);
                     return Ok(false);
                 }
                 let right = self.open();

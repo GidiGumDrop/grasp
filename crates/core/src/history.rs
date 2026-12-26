@@ -40,6 +40,8 @@ pub struct Span<'a> {
     pub time: Option<Duration>,
     /// Keep replay state inside a disposable scan directory.
     pub temporary: bool,
+    /// Whether what an earlier run saved may be used.
+    pub cached: bool,
 }
 
 pub(crate) fn commits(root: &Path, n: usize) -> Result<Vec<Commit>, String> {
@@ -108,7 +110,8 @@ pub fn replay(
     let commits = commits(span.root, span.commits.saturating_add(1))?;
     // The first commit of all has nothing to be compared with.
     let total = commits.len().saturating_sub(1);
-    let cache = Cache::find(span.root, span.rules_dir).map(|c| Cache {
+    let cache = Cache::find(span.root, span.rules_dir).filter(|_| span.cached);
+    let cache = cache.map(|c| Cache {
         dir: if span.temporary {
             span.rules_dir.join(".cache")
         } else {

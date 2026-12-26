@@ -188,8 +188,8 @@ pub fn was(name: &str) -> String {
 }
 
 /// A rule with pools stands for one rule per choice of alternatives (matching clingo,
-/// pooling expands at rule level even inside negated atoms).
-pub(crate) fn expand(r: Rule, out: &mut Vec<Rule>) -> Res<()> {
+/// pooling expands at rule level even inside negated atoms). `out` may not grow past `most`.
+pub(crate) fn expand(r: Rule, out: &mut Vec<Rule>, most: usize) -> Res<()> {
     fn first(t: &Ast) -> Option<&Vec<Ast>> {
         match t {
             Ast::Pool(xs) => Some(xs),
@@ -238,6 +238,12 @@ pub(crate) fn expand(r: Rule, out: &mut Vec<Rule>) -> Res<()> {
         }
     }
     let Some(choices) = terms.into_iter().find_map(first).cloned() else {
+        if out.len() == most {
+            return Err(format!(
+                "line {}: the intervals and pools here stand for too many rules",
+                r.line
+            ));
+        }
         out.push(r);
         return Ok(());
     };
@@ -252,7 +258,7 @@ pub(crate) fn expand(r: Rule, out: &mut Vec<Rule>) -> Res<()> {
                     Lit::Agg { .. } => false,
                 };
         }
-        expand(n, out)?;
+        expand(n, out, most)?;
     }
     Ok(())
 }

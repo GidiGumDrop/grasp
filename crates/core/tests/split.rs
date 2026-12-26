@@ -106,7 +106,7 @@ fn both(
             whole.stage(&format!("was({f})"), true, &mut buf).expect(f);
         }
     }
-    whole.commit();
+    whole.commit().unwrap();
 
     let wanted: Vec<(String, usize)> = outputs.iter().map(|(n, a)| (n.to_string(), *a)).collect();
     let s = split(&read::parse(rules).expect(rules), &wanted, &source);
@@ -131,7 +131,7 @@ fn both(
                     batch.insert(rel, &buf);
                 }
             }
-            rows.push(batch.finish().0);
+            rows.push(batch.finish().unwrap().0);
         }
         (exports, Memory(rows))
     });

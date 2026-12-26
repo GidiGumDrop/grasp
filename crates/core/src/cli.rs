@@ -120,6 +120,7 @@ fn explain(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
     let dir = rules_dir(a)?;
     let rules = load(&dir)?;
     let mut s = Session::new(rules, &a.root, a.base.as_deref()).map_err(Failure::Other)?;
+    s.set_external(&a.facts, &a.scip).map_err(Failure::Other)?;
     s.check(false).map_err(Failure::Other)?;
     let text = s.explain();
     let mut rendered = String::new();
@@ -155,7 +156,7 @@ fn run_lock(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
 
 fn run_scip(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
     let occs = crate::scip::load(&a.root).map_err(Failure::Other)?;
-    let jsonl = crate::scip::to_jsonl(&occs, a.base.as_deref());
+    let jsonl = crate::scip::to_jsonl(&occs, &crate::scip::PREDICATES, a.base.as_deref());
     write_export(a, out, &jsonl, occs.len(), "occurrences")
 }
 
@@ -234,9 +235,9 @@ fn check(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Result
     if a.format.as_deref() == Some("gcc") {
         report::write_gcc(out, &res, &v, a.errors_only, profile.block_on_unknown())?;
     } else if a.format.as_deref() == Some("sarif") {
-        report::write_sarif(out, &res, &v)?;
-    } else if a.json || a.format.as_deref() == Some("json") {
-        report::write_json(out, &res, &v)?;
+        report::write_sarif(out, &res, &v, a.errors_only, profile.block_on_unknown())?;
+    } else if a.json {
+        report::write_json(out, &res, &v, a.errors_only)?;
     } else {
         text::write_text(out, a, &res, &v, profile.block_on_unknown())?;
     }
@@ -276,17 +277,9 @@ fn verdict(
     mode: BaselineMode,
     block_all: bool,
 ) -> Result<Verdict, Failure> {
-    let bpath = a
-        .baseline
-        .clone()
-        .unwrap_or_else(|| dir.join("baseline.lp"));
-    let (known, known_unknown) = if mode == BaselineMode::Ignore {
-        Default::default()
-    } else {
-        match std::fs::read_to_string(&bpath) {
-            Ok(t) => baseline::read_baseline(&t).map_err(Failure::Rules)?,
-            Err(_) => Default::default(),
-        }
+    let (known, known_unknown) = match mode {
+        BaselineMode::Ignore => Default::default(),
+        _ => baseline::load(&baseline_file(a, dir), a.baseline.is_some())?,
     };
     let (new, accepted, fixed) = match mode {
         BaselineMode::Error | BaselineMode::Ignore => (res.violations.clone(), 0, 0),
@@ -310,12 +303,11 @@ fn verdict(
         Some(_) => vec![],
         None => res.about_change.iter().cloned().collect(),
     };
-    let ratchet_failed = mode == BaselineMode::Ratchet && !report::errors(res, &new).is_empty();
     let code = if !vacuous.is_empty() || !res.parse_errors.is_empty() {
         2
     } else if !res.missing_externals.is_empty() {
         3
-    } else if !report::errors(res, &new).is_empty() || ratchet_failed {
+    } else if !report::errors(res, &new).is_empty() {
         1
     } else if !report::blocking(res, block_all).is_empty() {
         3
@@ -334,12 +326,27 @@ fn verdict(
     })
 }
 
+fn baseline_file(a: &Args, dir: &Path) -> PathBuf {
+    let own = || dir.join("baseline.lp");
+    a.baseline.clone().unwrap_or_else(own)
+}
+
 fn write_baseline(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
     let (res, dir) = outcome(a, None, false)?;
-    let path = a
-        .baseline
-        .clone()
-        .unwrap_or_else(|| dir.join("baseline.lp"));
+    // What those rules had found would be gone from the baseline, and new with the next check.
+    if !res.missing_externals.is_empty() {
+        let names = res.missing_externals.join(", ");
+        let e = format!("no current facts for {names}: pass them with --facts FILE");
+        return Err(Failure::Other(e));
+    }
+    for e in &res.parse_errors {
+        let label = Style::of(a).caution("warning");
+        writeln!(
+            out,
+            "{label}: cannot parse {e}, so nothing in it is accepted"
+        )?;
+    }
+    let path = baseline_file(a, &dir);
     std::fs::write(&path, baseline::to_baseline(&res.violations, &res.unknowns))?;
     writeln!(
         out,

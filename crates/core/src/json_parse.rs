@@ -1,22 +1,37 @@
-//! Minimal pure-Rust JSON value parser (RFC 8259) for `grasp osv` and `grasp mcp`.
-//! Keeps `grasp-core` dependency-free and small.
+//! A JSON reader (RFC 8259) for reports, external facts, settings and what MCP clients send.
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Null,
     Bool(bool),
-    Num(f64),
+    /// As it was written: settings that grasp rewrites keep every digit.
+    Num(String),
     Str(String),
     Arr(Vec<Value>),
     Obj(Vec<(String, Value)>),
 }
 
 impl Value {
+    /// The entry called `key`: the last one, as other readers have it.
     pub fn get(&self, key: &str) -> Option<&Value> {
-        match self {
-            Value::Obj(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
-            _ => None,
-        }
+        let named = |(k, v)| (k == key).then_some(v);
+        self.as_obj()?
+            .iter()
+            .rev()
+            .map(|(k, v)| (k, v))
+            .find_map(named)
+    }
+
+    /// A whole number, however it is written: `3`, `3.0` or `3e0`.
+    pub fn as_int(&self) -> Option<i64> {
+        let Value::Num(n) = self else {
+            return None;
+        };
+        n.parse().ok().or_else(|| {
+            let n: f64 = n.parse().ok()?;
+            // Past this, not every whole number is one of these.
+            (n.fract() == 0.0 && n.abs() <= 9e15).then_some(n as i64)
+        })
     }
 
     pub fn as_str(&self) -> Option<&str> {
@@ -72,7 +87,7 @@ impl Value {
             }),
             Value::Null => out.push_str("null"),
             Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-            Value::Num(n) => out.push_str(&n.to_string()),
+            Value::Num(n) => out.push_str(n),
             Value::Str(s) => text(out, s),
         }
     }
@@ -144,78 +159,113 @@ impl<'a> Parser<'a> {
             .ok_or("truncated unicode escape")?;
         self.i += 4;
         let s = std::str::from_utf8(slice).map_err(|_| "invalid unicode escape")?;
+        if !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("invalid unicode escape".into());
+        }
         u16::from_str_radix(s, 16).map_err(|_| "invalid unicode escape".into())
+    }
+
+    /// What `\u` begins: one character, which may take two escapes.
+    fn escaped(&mut self) -> Result<char, String> {
+        let first = self.hex4()?;
+        if (0xD800..=0xDBFF).contains(&first) && self.b[self.i..].starts_with(b"\\u") {
+            let back = self.i;
+            self.i += 2;
+            let second = self.hex4()?;
+            if let Some(Ok(c)) = char::decode_utf16([first, second]).next() {
+                return Ok(c);
+            }
+            // Half a pair, before something that stands for itself.
+            self.i = back;
+        }
+        Ok(char::from_u32(u32::from(first)).unwrap_or('\u{FFFD}'))
     }
 
     fn string(&mut self) -> Result<String, String> {
         if self.next()? != b'"' {
-            return Err(format!("expected string at byte {}", self.i));
+            return Err(format!("expected string at byte {}", self.i - 1));
         }
         let mut out = String::new();
-        while let Some(&ch) = self.b.get(self.i) {
-            if ch == b'"' {
-                self.i += 1;
+        loop {
+            let start = self.i;
+            let ends = |b: &u8| matches!(b, b'"' | b'\\');
+            let len = self.b[start..].iter().position(ends);
+            self.i += len.ok_or("unterminated JSON string")?;
+            let plain = std::str::from_utf8(&self.b[start..self.i]);
+            out.push_str(plain.map_err(|_| "invalid utf-8 in JSON string")?);
+            if self.next()? == b'"' {
                 return Ok(out);
             }
-            if ch == b'\\' {
-                self.i += 1;
-                match self.next()? {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\x08'),
-                    b'f' => out.push('\x0c'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        let hi = self.hex4()?;
-                        if (0xD800..=0xDBFF).contains(&hi)
-                            && self.b.get(self.i..self.i + 2) == Some(b"\\u")
-                        {
-                            self.i += 2;
-                            let lo = self.hex4()?;
-                            let cp = 0x10000
-                                + ((u32::from(hi - 0xD800)) << 10)
-                                + u32::from(lo.saturating_sub(0xDC00));
-                            out.push(char::from_u32(cp).unwrap_or('\u{FFFD}'));
-                        } else {
-                            out.push(char::from_u32(u32::from(hi)).unwrap_or('\u{FFFD}'));
-                        }
-                    }
-                    _ => return Err("invalid JSON escape".into()),
-                }
-            } else {
-                let start = self.i;
-                while self.i < self.b.len() && self.b[self.i] != b'"' && self.b[self.i] != b'\\' {
-                    self.i += 1;
-                }
-                let seg = std::str::from_utf8(&self.b[start..self.i])
-                    .map_err(|_| "invalid utf-8 in JSON string")?;
-                out.push_str(seg);
-            }
+            out.push(match self.next()? {
+                c @ (b'"' | b'\\' | b'/') => c.into(),
+                b'b' => '\x08',
+                b'f' => '\x0c',
+                b'n' => '\n',
+                b'r' => '\r',
+                b't' => '\t',
+                b'u' => self.escaped()?,
+                _ => return Err(format!("invalid JSON escape at byte {}", self.i - 1)),
+            });
         }
-        Err("unterminated JSON string".into())
+    }
+
+    /// Passes over digits, of which there must be one.
+    fn digits(&mut self) -> Result<(), String> {
+        let rest = &self.b[self.i..];
+        let n = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+        self.i += n;
+        match n {
+            0 => Err(format!("invalid number at byte {}", self.i)),
+            _ => Ok(()),
+        }
+    }
+
+    fn eat(&mut self, any: &[u8]) -> bool {
+        let is = self.b.get(self.i).is_some_and(|b| any.contains(b));
+        self.i += usize::from(is);
+        is
     }
 
     fn number(&mut self) -> Result<Value, String> {
         let start = self.i;
-        if self.b.get(self.i) == Some(&b'-') {
-            self.i += 1;
+        self.eat(b"-");
+        if !self.eat(b"0") {
+            self.digits()?;
         }
-        while self.i < self.b.len()
-            && matches!(
-                self.b[self.i],
-                b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-'
-            )
-        {
-            self.i += 1;
+        if self.eat(b".") {
+            self.digits()?;
         }
-        let s = std::str::from_utf8(&self.b[start..self.i]).map_err(|_| "invalid JSON number")?;
-        let n = s
-            .parse::<f64>()
-            .map_err(|_| format!("invalid number `{s}`"))?;
-        Ok(Value::Num(n))
+        if self.eat(b"eE") {
+            self.eat(b"+-");
+            self.digits()?;
+        }
+        let text = String::from_utf8_lossy(&self.b[start..self.i]);
+        Ok(Value::Num(text.into_owned()))
+    }
+
+    /// The items of a list up to `end`, each read by `item`.
+    fn list(
+        &mut self,
+        end: u8,
+        item: &mut dyn FnMut(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.i += 1;
+        if self.peek() == Some(end) {
+            self.i += 1;
+            return Ok(());
+        }
+        loop {
+            item(self)?;
+            let found = self.peek();
+            if found != Some(b',') && found != Some(end) {
+                let (end, at) = (end as char, self.i);
+                return Err(format!("expected ',' or '{end}' at byte {at}"));
+            }
+            self.i += 1;
+            if found == Some(end) {
+                return Ok(());
+            }
+        }
     }
 
     fn value(&mut self) -> Result<Value, String> {
@@ -226,57 +276,32 @@ impl<'a> Parser<'a> {
         let out = match self.peek().ok_or("unexpected end of JSON")? {
             b'"' => self.string().map(Value::Str),
             b'{' => {
-                self.i += 1;
                 let mut entries = vec![];
-                if self.peek() == Some(b'}') {
-                    self.i += 1;
-                    return Ok(Value::Obj(entries));
-                }
-                loop {
-                    self.ws();
-                    let k = self.string()?;
-                    if self.peek() != Some(b':') {
-                        return Err(format!("expected ':' at byte {}", self.i));
+                self.list(b'}', &mut |p| {
+                    p.ws();
+                    let k = p.string()?;
+                    if p.peek() != Some(b':') {
+                        return Err(format!("expected ':' at byte {}", p.i));
                     }
-                    self.i += 1;
-                    let v = self.value()?;
-                    entries.push((k, v));
-                    match self.peek() {
-                        Some(b',') => self.i += 1,
-                        Some(b'}') => {
-                            self.i += 1;
-                            break;
-                        }
-                        _ => return Err(format!("expected ',' or '}}' at byte {}", self.i)),
-                    }
-                }
+                    p.i += 1;
+                    entries.push((k, p.value()?));
+                    Ok(())
+                })?;
                 Ok(Value::Obj(entries))
             }
             b'[' => {
-                self.i += 1;
                 let mut items = vec![];
-                if self.peek() == Some(b']') {
-                    self.i += 1;
-                    return Ok(Value::Arr(items));
-                }
-                loop {
-                    items.push(self.value()?);
-                    match self.peek() {
-                        Some(b',') => self.i += 1,
-                        Some(b']') => {
-                            self.i += 1;
-                            break;
-                        }
-                        _ => return Err(format!("expected ',' or ']' at byte {}", self.i)),
-                    }
-                }
+                self.list(b']', &mut |p| {
+                    items.push(p.value()?);
+                    Ok(())
+                })?;
                 Ok(Value::Arr(items))
             }
             b't' => self.expect(b"true").map(|()| Value::Bool(true)),
             b'f' => self.expect(b"false").map(|()| Value::Bool(false)),
             b'n' => self.expect(b"null").map(|()| Value::Null),
             b'-' | b'0'..=b'9' => self.number(),
-            c => Err(format!("unexpected byte '{}' at {}", c as char, self.i)),
+            _ => Err(format!("expected a JSON value at byte {}", self.i)),
         };
         self.depth -= 1;
         out
@@ -284,6 +309,8 @@ impl<'a> Parser<'a> {
 }
 
 pub fn parse(input: &str) -> Result<Value, String> {
+    // Windows tools begin a file with this mark.
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
     let mut p = Parser {
         b: input.as_bytes(),
         i: 0,
@@ -309,6 +336,48 @@ mod tests {
         assert_eq!(arr[1].as_str(), Some("x\n\"y\""));
         assert_eq!(arr[2].as_bool(), Some(true));
         assert_eq!(arr[4].get("k").and_then(Value::as_str), Some("v"));
+    }
+
+    #[test]
+    fn empty_lists_are_not_nesting() {
+        let many = |item: &str| format!("[{}]", vec![item; 500].join(","));
+        assert!(parse(&many("[]")).is_ok());
+        assert!(parse(&many("{}")).is_ok());
+        let deep = |n: usize| "[".repeat(n) + &"]".repeat(n);
+        assert!(parse(&deep(MAX_DEPTH)).is_ok());
+        assert!(parse(&deep(MAX_DEPTH + 1)).is_err());
+        assert!(parse(&"[".repeat(1_000_000)).is_err());
+    }
+
+    #[test]
+    fn escapes_stand_for_one_character_each() {
+        let read = |text: &str| parse(text).map(|v| v.as_str().unwrap_or("").to_string());
+        assert_eq!(read(r#""\ud83d\ude00""#).unwrap(), "\u{1f600}");
+        assert_eq!(read(r#""\ud83d\u0041""#).unwrap(), "\u{fffd}A");
+        assert_eq!(read(r#""\ud83dx""#).unwrap(), "\u{fffd}x");
+        assert!(read(r#""\u+123""#).is_err());
+        assert!(read(r#""\x""#).is_err());
+        assert!(read("\"open").is_err());
+    }
+
+    #[test]
+    fn numbers_keep_their_digits() {
+        for n in ["9007199254740993", "-0", "1.0", "1e400", "0.1E-7"] {
+            assert_eq!(parse(n).unwrap().pretty(), n);
+        }
+        for bad in ["01", "1.", ".5", "-", "1e", "+1", "0x1", "1 2"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        let int = |n: &str| parse(n).unwrap().as_int();
+        assert_eq!(int("9007199254740993"), Some(9_007_199_254_740_993));
+        assert_eq!((int("3.0"), int("-2e2")), (Some(3), Some(-200)));
+        assert_eq!((int("0.5"), int("1e400")), (None, None));
+    }
+
+    #[test]
+    fn the_last_of_two_entries_counts() {
+        let v = parse("\u{feff}{\"a\": 1, \"a\": 2}").unwrap();
+        assert_eq!(v.get("a").and_then(Value::as_int), Some(2));
     }
 
     #[test]

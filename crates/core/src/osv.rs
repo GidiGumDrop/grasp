@@ -4,6 +4,7 @@
 //! Pairs with a short `.lp` rule referencing `external("vuln", 3).` to flag only *reachable*
 //! vulnerable packages actually imported by production code.
 
+use crate::cvss;
 use crate::json_parse::{self, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -25,164 +26,195 @@ fn norm_sev(raw: &str) -> String {
     }
 }
 
-fn norm_pkg(name: &str) -> String {
-    name.trim().replace('-', "_").to_ascii_lowercase()
+/// Python packages that are imported by another name than they are installed by.
+const IMPORTED_AS: [(&str, &str); 22] = [
+    ("attrs", "attr"),
+    ("beautifulsoup4", "bs4"),
+    ("django_rest_framework", "rest_framework"),
+    ("djangorestframework", "rest_framework"),
+    ("gitpython", "git"),
+    ("grpcio", "grpc"),
+    ("opencv_python", "cv2"),
+    ("paho_mqtt", "paho"),
+    ("pillow", "PIL"),
+    ("protobuf", "google"),
+    ("psycopg2_binary", "psycopg2"),
+    ("pycrypto", "Crypto"),
+    ("pycryptodome", "Crypto"),
+    ("pyjwt", "jwt"),
+    ("pyopenssl", "OpenSSL"),
+    ("python_dateutil", "dateutil"),
+    ("python_jose", "jose"),
+    ("python_multipart", "multipart"),
+    ("pyyaml", "yaml"),
+    ("pyzmq", "zmq"),
+    ("scikit_learn", "sklearn"),
+    ("setuptools", "pkg_resources"),
+];
+
+/// The names that code may import a package by, as `imports_package` has them. Each package
+/// manager writes names its own way.
+fn imported(name: &str, ecosystem: &str) -> Vec<String> {
+    let name = name.trim();
+    let kept = ecosystem.split(':').next().unwrap_or(ecosystem);
+    match kept.to_ascii_lowercase().as_str() {
+        "npm" => return vec![name.to_ascii_lowercase()],
+        "go" => return vec![name.to_string()],
+        "crates.io" => return vec![name.replace('-', "_")],
+        _ => {}
+    }
+    let name = name.replace('-', "_").to_ascii_lowercase();
+    let other = IMPORTED_AS.iter().find(|(installed, _)| *installed == name);
+    let other = other.map(|(_, by)| by.to_string());
+    [name].into_iter().chain(other).collect()
 }
 
-fn from_osv_scanner(root: &Value, out: &mut BTreeSet<Vuln>) {
-    let Some(results) = root.get("results").and_then(Value::as_arr) else {
-        return;
-    };
-    for res in results {
-        let Some(pkgs) = res.get("packages").and_then(Value::as_arr) else {
-            continue;
-        };
-        for p in pkgs {
-            let Some(name) = p
-                .get("package")
-                .and_then(|x| x.get("name"))
-                .and_then(Value::as_str)
-            else {
+/// The entry reached by following `keys`.
+fn at<'v>(v: &'v Value, keys: &[&str]) -> Option<&'v Value> {
+    keys.iter().try_fold(v, |v, key| v.get(key))
+}
+
+fn text<'v>(v: &'v Value, keys: &[&str]) -> Option<&'v str> {
+    at(v, keys).and_then(Value::as_str)
+}
+
+fn list<'v>(v: &'v Value, keys: &[&str]) -> &'v [Value] {
+    at(v, keys).and_then(Value::as_arr).unwrap_or_default()
+}
+
+/// How severe a score or a vector says something is.
+fn scored(said: &str) -> Option<String> {
+    let score = said.parse().ok().or_else(|| cvss::score(said))?;
+    Some(cvss::named(score).into())
+}
+
+type Found = BTreeSet<Vuln>;
+
+fn add(out: &mut Found, names: Vec<String>, id: &str, severity: String) {
+    out.extend(names.into_iter().map(|package| Vuln {
+        package,
+        id: id.into(),
+        severity: severity.clone(),
+    }));
+}
+
+fn from_osv_scanner(root: &Value) -> Option<Found> {
+    let mut out = Found::new();
+    for res in at(root, &["results"])?.as_arr()? {
+        for p in list(res, &["packages"]) {
+            let Some(name) = text(p, &["package", "name"]) else {
                 continue;
             };
-            let Some(vulns) = p.get("vulnerabilities").and_then(Value::as_arr) else {
-                continue;
-            };
-            for v in vulns {
-                let Some(id) = v.get("id").and_then(Value::as_str) else {
+            let ecosystem = text(p, &["package", "ecosystem"]).unwrap_or("");
+            for v in list(p, &["vulnerabilities"]) {
+                let Some(id) = text(v, &["id"]) else {
                     continue;
                 };
-                let sev = v
-                    .get("database_specific")
-                    .and_then(|d| d.get("severity"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
-                out.insert(Vuln {
-                    package: norm_pkg(name),
-                    id: id.into(),
-                    severity: norm_sev(sev),
-                });
-            }
-        }
-    }
-}
-
-fn from_cargo_audit(root: &Value, out: &mut BTreeSet<Vuln>) {
-    let Some(list) = root
-        .get("vulnerabilities")
-        .and_then(|v| v.get("list"))
-        .and_then(Value::as_arr)
-    else {
-        return;
-    };
-    for item in list {
-        let Some(pkg) = item
-            .get("package")
-            .and_then(|p| p.get("name"))
-            .and_then(Value::as_str)
-        else {
-            continue;
-        };
-        let Some(adv) = item.get("advisory") else {
-            continue;
-        };
-        let Some(id) = adv.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        let sev = adv
-            .get("severity")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
-        out.insert(Vuln {
-            package: norm_pkg(pkg),
-            id: id.into(),
-            severity: norm_sev(sev),
-        });
-    }
-}
-
-fn from_pip_audit(root: &Value, out: &mut BTreeSet<Vuln>) {
-    let Some(deps) = root.get("dependencies").and_then(Value::as_arr) else {
-        return;
-    };
-    for dep in deps {
-        let Some(name) = dep.get("name").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(vulns) = dep.get("vulns").and_then(Value::as_arr) else {
-            continue;
-        };
-        for v in vulns {
-            let Some(id) = v.get("id").and_then(Value::as_str) else {
-                continue;
-            };
-            out.insert(Vuln {
-                package: norm_pkg(name),
-                id: id.into(),
-                severity: "unknown".into(),
-            });
-        }
-    }
-}
-
-fn from_npm_audit(root: &Value, out: &mut BTreeSet<Vuln>) {
-    let Some(vulns) = root.get("vulnerabilities").and_then(Value::as_obj) else {
-        return;
-    };
-    // Skip cargo-audit shape which has `vulnerabilities.list`.
-    if vulns.iter().any(|(k, _)| k == "list")
-        && root
-            .get("vulnerabilities")
-            .and_then(|v| v.get("list"))
-            .and_then(Value::as_arr)
-            .is_some()
-    {
-        return;
-    }
-    for (pkg, info) in vulns {
-        let sev = info
-            .get("severity")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
-        let mut added = false;
-        if let Some(via) = info.get("via").and_then(Value::as_arr) {
-            for entry in via {
-                if let Value::Obj(_) = entry {
-                    let id = entry
-                        .get("url")
-                        .and_then(Value::as_str)
-                        .and_then(|u| u.rsplit('/').next())
-                        .or_else(|| entry.get("title").and_then(Value::as_str))
-                        .unwrap_or("npm-advisory");
-                    let esev = entry.get("severity").and_then(Value::as_str).unwrap_or(sev);
-                    out.insert(Vuln {
-                        package: pkg.trim().to_ascii_lowercase(),
-                        id: id.into(),
-                        severity: norm_sev(esev),
+                let grouped = |g: &&Value| {
+                    let ids = list(g, &["ids"]).iter();
+                    ids.filter_map(Value::as_str).any(|x| x == id)
+                };
+                let named = text(v, &["database_specific", "severity"]).map(norm_sev);
+                let mut vectors = list(v, &["severity"]).iter();
+                let severity = named
+                    .or_else(|| vectors.find_map(|s| scored(text(s, &["score"])?)))
+                    .or_else(|| {
+                        let mut groups = list(p, &["groups"]).iter();
+                        scored(text(groups.find(grouped)?, &["max_severity"])?)
                     });
-                    added = true;
-                }
+                let severity = severity.unwrap_or_else(|| norm_sev(""));
+                add(&mut out, imported(name, ecosystem), id, severity);
             }
         }
-        if !added {
-            out.insert(Vuln {
-                package: pkg.trim().to_ascii_lowercase(),
-                id: format!("npm:{pkg}"),
-                severity: norm_sev(sev),
-            });
-        }
     }
+    Some(out)
 }
 
-/// Auto-detect scanner format and parse vulnerabilities into a sorted, deduplicated list.
+fn from_cargo_audit(root: &Value) -> Option<Found> {
+    let mut out = Found::new();
+    for item in at(root, &["vulnerabilities", "list"])?.as_arr()? {
+        let (Some(name), Some(id)) = (
+            text(item, &["package", "name"]),
+            text(item, &["advisory", "id"]),
+        ) else {
+            continue;
+        };
+        let severity = text(item, &["advisory", "severity"]).map(norm_sev);
+        let severity = severity.or_else(|| scored(text(item, &["advisory", "cvss"])?));
+        let severity = severity.unwrap_or_else(|| norm_sev(""));
+        add(&mut out, imported(name, "crates.io"), id, severity);
+    }
+    Some(out)
+}
+
+/// What `pip-audit` prints: an object, or in its older versions a list.
+fn from_pip_audit(root: &Value) -> Option<Found> {
+    let deps = match root {
+        Value::Arr(deps) => deps,
+        _ => at(root, &["dependencies"])?.as_arr()?,
+    };
+    let mut out = Found::new();
+    for dep in deps {
+        for id in list(dep, &["vulns"])
+            .iter()
+            .filter_map(|v| text(v, &["id"]))
+        {
+            if let Some(name) = text(dep, &["name"]) {
+                add(&mut out, imported(name, "PyPI"), id, norm_sev(""));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The advisory that a link leads to, or what it is called.
+fn npm_id(v: &Value) -> &str {
+    let linked = text(v, &["url"]).and_then(|u| u.rsplit('/').next());
+    linked
+        .or_else(|| text(v, &["title"]))
+        .unwrap_or("npm-advisory")
+}
+
+fn from_npm_audit(root: &Value) -> Option<Found> {
+    let mut out = Found::new();
+    // What npm 6, pnpm and yarn print.
+    if let Some(advisories) = at(root, &["advisories"]).and_then(Value::as_obj) {
+        for (_, v) in advisories {
+            if let Some(name) = text(v, &["module_name"]) {
+                let severity = norm_sev(text(v, &["severity"]).unwrap_or(""));
+                add(&mut out, imported(name, "npm"), npm_id(v), severity);
+            }
+        }
+        return Some(out);
+    }
+    for (name, info) in at(root, &["vulnerabilities"])?.as_obj()? {
+        let severity = text(info, &["severity"]).unwrap_or("");
+        let via = list(info, &["via"]).iter();
+        // The others are names of packages that are the reason.
+        let own: Vec<&Value> = via.filter(|v| v.as_obj().is_some()).collect();
+        if own.is_empty() {
+            let id = format!("npm:{name}");
+            add(&mut out, imported(name, "npm"), &id, norm_sev(severity));
+        }
+        for v in own {
+            let severity = norm_sev(text(v, &["severity"]).unwrap_or(severity));
+            add(&mut out, imported(name, "npm"), npm_id(v), severity);
+        }
+    }
+    Some(out)
+}
+
+/// Find out which scanner's report this is and read it, sorted and each vulnerability once. A
+/// text that is no report is an error: a scan that failed must not look like one that found
+/// nothing.
 pub fn parse_report(json_text: &str) -> Result<Vec<Vuln>, String> {
     let root = json_parse::parse(json_text)?;
-    let mut out = BTreeSet::new();
-    from_osv_scanner(&root, &mut out);
-    from_cargo_audit(&root, &mut out);
-    from_pip_audit(&root, &mut out);
-    from_npm_audit(&root, &mut out);
-    Ok(out.into_iter().collect())
+    let found = from_osv_scanner(&root)
+        .or_else(|| from_cargo_audit(&root))
+        .or_else(|| from_pip_audit(&root))
+        .or_else(|| from_npm_audit(&root));
+    let e = "this is no report of OSV-Scanner, cargo audit, pip-audit or npm audit";
+    Ok(found.ok_or(e)?.into_iter().collect())
 }
 
 pub fn load(path: &Path) -> Result<Vec<Vuln>, String> {
@@ -240,5 +272,65 @@ mod tests {
         let jsonl = to_jsonl(&v, Some("deadbeef"));
         assert!(jsonl.contains("\"commit\": \"deadbeef\""));
         assert!(jsonl.contains("\"fact\": \"vuln\""));
+    }
+
+    fn found(report: &str) -> Vec<(String, String, String)> {
+        let all = parse_report(report).unwrap().into_iter();
+        all.map(|v| (v.package, v.id, v.severity)).collect()
+    }
+
+    fn row(package: &str, id: &str, severity: &str) -> (String, String, String) {
+        (package.into(), id.into(), severity.into())
+    }
+
+    #[test]
+    fn packages_are_named_as_code_imports_them() {
+        let osv = |ecosystem: &str, name: &str| {
+            let package = format!(r#"{{"name": "{name}", "ecosystem": "{ecosystem}"}}"#);
+            found(&format!(
+                r#"{{"results": [{{"packages": [{{"package": {package}, "vulnerabilities": [{{"id": "X"}}]}}]}}]}}"#
+            ))
+        };
+        assert_eq!(osv("npm", "lodash-es"), [row("lodash-es", "X", "unknown")]);
+        let go = "github.com/Azure/go-autorest";
+        assert_eq!(osv("Go", go), [row(go, "X", "unknown")]);
+        assert_eq!(
+            osv("crates.io", "time-macros"),
+            [row("time_macros", "X", "unknown")]
+        );
+        assert_eq!(
+            osv("PyPI", "PyYAML"),
+            [row("pyyaml", "X", "unknown"), row("yaml", "X", "unknown")]
+        );
+    }
+
+    #[test]
+    fn severity_comes_from_scores_too() {
+        let high = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H";
+        let cargo = format!(
+            r#"{{"vulnerabilities": {{"list": [{{"advisory": {{"id": "R", "cvss": "{high}"}}, "package": {{"name": "a"}}}}]}}}}"#
+        );
+        assert_eq!(found(&cargo), [row("a", "R", "high")]);
+        let osv = format!(
+            r#"{{"results": [{{"packages": [{{"package": {{"name": "a"}},
+                "vulnerabilities": [{{"id": "V", "severity": [{{"type": "CVSS_V3", "score": "{high}"}}]}}, {{"id": "G"}}],
+                "groups": [{{"ids": ["V"]}}, {{"ids": ["G"], "max_severity": "9.8"}}]}}]}}]}}"#
+        );
+        assert_eq!(
+            found(&osv),
+            [row("a", "G", "critical"), row("a", "V", "high")]
+        );
+    }
+
+    #[test]
+    fn older_reports_are_read_and_others_are_refused() {
+        let npm = r#"{"advisories": {"1": {"module_name": "minimist", "severity": "moderate", "url": "https://github.com/advisories/GHSA-1"}}}"#;
+        assert_eq!(found(npm), [row("minimist", "GHSA-1", "medium")]);
+        let pip = r#"[{"name": "flask", "vulns": [{"id": "P"}]}, {"name": "six", "vulns": []}]"#;
+        assert_eq!(found(pip), [row("flask", "P", "unknown")]);
+        assert_eq!(found(r#"{"vulnerabilities": {}}"#), []);
+        for other in ["{}", "3", r#"{"error": {"code": "ENOLOCK"}}"#] {
+            assert!(parse_report(other).is_err(), "{other}");
+        }
     }
 }

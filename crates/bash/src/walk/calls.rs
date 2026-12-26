@@ -220,7 +220,7 @@ impl<'s> Walk<'s> {
             if self.want.has(Want::FLOW) {
                 let to = format!("input({},{i})", self.at(site));
                 let from = self.sources(*w);
-                grasp_syntax::push_flows(&mut self.ir, &to, from);
+                grasp_syntax::flow::push_flows(&mut self.ir, &to, from);
             }
             let text = Self::written(*w);
             options &= text != "--";
@@ -347,7 +347,7 @@ impl<'s> Walk<'s> {
                 let to = format!("ret({})", quote(&self.names[self.owner]));
                 for w in &words[1..] {
                     let from = self.sources(*w);
-                    grasp_syntax::push_flows(&mut self.ir, &to, from);
+                    grasp_syntax::flow::push_flows(&mut self.ir, &to, from);
                 }
             }
             _ => {}

@@ -2,14 +2,17 @@
 
 use crate::parse::{Kind, Node};
 use grasp_ir::{
-    ArgKey, Binding, Body, Call, Catch, Def, Flow, Func, Import, Ir, Names, Numbered, Param, Raise,
-    ScopeKind, Sym, Test, Want, canonical_path, is_generated,
+    Access, ArgKey, Binding, Body, Call, Catch, Compare, Def, Flow, Func, Import, Ir, Names,
+    Numbered, Param, Raise, Ref, ScopeKind, Sym, Test, VarKind, Want, canonical_path, is_generated,
 };
 use grasp_syntax::tree::{Field, Sites};
-use grasp_syntax::{hex8, quote};
+use grasp_syntax::{Nested, hex8, quote, unescape};
 use sha2::{Digest, Sha256};
 
 mod calls;
+mod flows;
+mod mentions;
+mod types;
 
 type Expr = grasp_ir::Expr<Sym>;
 
@@ -36,6 +39,9 @@ fn parse_int(raw: &str) -> Option<i128> {
         i128::from_str_radix(b, 2).ok()
     } else if let Some(o) = s.strip_prefix("0o").or_else(|| s.strip_prefix("0O")) {
         i128::from_str_radix(o, 8).ok()
+    } else if s.len() > 1 && s.starts_with('0') {
+        // `0644` is octal too.
+        i128::from_str_radix(&s, 8).ok()
     } else {
         s.parse::<i128>().ok()
     }
@@ -64,8 +70,13 @@ pub(crate) struct Walk {
     /// The scope of the file, which has its imports: a package has several files.
     file: Sym,
     scope: Sym,
+    /// Where names are looked up: also a function without a name has a scope of its own.
+    look: Sym,
     owner: Sym,
     sites: Sites,
+    nested: Nested,
+    /// The names that have a `testing` type here.
+    testers: Vec<String>,
     asserts: (u32, u32),
     skipped: bool,
 }
@@ -83,8 +94,11 @@ impl Walk {
             module,
             file,
             scope: file,
+            look: file,
             owner: module,
             sites: Sites::default(),
+            nested: Default::default(),
+            testers: vec![],
             asserts: (0, 0),
             skipped: false,
         };
@@ -125,7 +139,19 @@ impl Walk {
         sym
     }
 
+    /// An expression's value, as the linker evaluates it. One made as `T{}`, `new(T)` or
+    /// `x.(T)` is as if a call of the type gave it.
     fn expr(&mut self, n: Node) -> Expr {
+        let x = Nested::down(self, |w| &w.nested, |w| w.value(n));
+        x.unwrap_or(Expr::Unknown)
+    }
+
+    fn made(&mut self, n: Node, ty: Node) -> Expr {
+        let ty = self.ty(ty);
+        Expr::Call(Box::new(ty), self.sites.of(n), n.line())
+    }
+
+    fn value(&mut self, n: Node) -> Expr {
         match n.kind() {
             Kind::Identifier | Kind::TypeIdentifier | Kind::FieldIdentifier => {
                 Expr::Name(self.names.get(n.text()))
@@ -134,8 +160,44 @@ impl Walk {
                 (Some(o), Some(f)) => Expr::Attr(Box::new(self.expr(o)), self.names.get(f.text())),
                 _ => Expr::Unknown,
             },
-            Kind::Str => Expr::Str(grasp_ir::PyStr::from_utf8(unquote(n.text()))),
+            Kind::Call => {
+                let Some(f) = n.get(Field::Function) else {
+                    return Expr::Unknown;
+                };
+                let first = n.get(Field::Arguments).and_then(Node::first);
+                if let (Some(ty), "new") = (first, f.text()) {
+                    return self.made(n, ty);
+                }
+                let f = self.expr(f);
+                Expr::Call(Box::new(f), self.sites.of(n), n.line())
+            }
+            Kind::Composite => match n.get(Field::Type) {
+                Some(ty) => self.made(n, ty),
+                None => Expr::Unknown,
+            },
+            Kind::TypeAssertion => match n.last() {
+                Some(ty) => self.made(n, ty),
+                None => Expr::Unknown,
+            },
+            Kind::Parenthesized => n.first().map_or(Expr::Unknown, |x| self.expr(x)),
+            Kind::Str => {
+                let text = unquote(n.text());
+                let raw = n.text().starts_with('`');
+                let text = if raw { text.into() } else { unescape(text) };
+                Expr::Str(grasp_ir::PyStr::from_utf8(&text))
+            }
             Kind::Int => parse_int(n.text()).map_or(Expr::Unknown, Expr::Int),
+            Kind::Other => match (n.text(), n.first()) {
+                ("true", _) => Expr::Int(1),
+                ("false", _) => Expr::Int(0),
+                ("nil", _) => Expr::None,
+                (t, Some(x)) if t.starts_with(['&', '*']) => self.expr(x),
+                (t, Some(x)) if t.starts_with('-') => match self.expr(x) {
+                    Expr::Int(i) => Expr::Int(-i),
+                    _ => Expr::Unknown,
+                },
+                _ => Expr::Unknown,
+            },
             _ => Expr::Unknown,
         }
     }
@@ -163,6 +225,11 @@ impl Walk {
             Kind::ExpressionStatement => self.expr_stmt(n),
             Kind::Call => self.call(n),
             Kind::Assign => self.assign(n),
+            Kind::Range => self.range(n),
+            Kind::Composite => self.composite(n),
+            Kind::FuncLiteral => self.literal(n),
+            Kind::NotEqual | Kind::Compare => self.comparison(n),
+            Kind::Identifier | Kind::Selector => self.mention(n),
             _ => self.children(n),
         }
     }
@@ -172,8 +239,8 @@ impl Walk {
             return;
         };
         let path = unquote(p.text());
-        let last = path.rsplit('/').next().unwrap_or(path);
-        let local = n.get(Field::Name).map_or(last, Node::text);
+        let own = types::package_name(path);
+        let local = n.get(Field::Name).map_or(own, Node::text);
         let (target, local) = (self.names.get(path), self.names.get(local));
         self.ir.mentioned.insert(local);
         self.ir.names.insert(local);
@@ -188,50 +255,6 @@ impl Walk {
         });
     }
 
-    fn type_spec(&mut self, n: Node) {
-        let Some(name) = n.get(Field::Name).map(Node::text) else {
-            return;
-        };
-        let ty = n.get(Field::Type);
-        let kind = match ty.map(|t| t.kind()) {
-            Some(Kind::Struct) => "struct",
-            Some(Kind::Interface) => "interface",
-            _ => "type",
-        };
-        let sym = self.declare(n, name, kind, self.module);
-        if kind == "struct"
-            && let Some(st) = ty
-        {
-            self.struct_fields(st, sym);
-        }
-    }
-
-    fn struct_fields(&mut self, st: Node, sym: Sym) {
-        self.ir.new_scope(sym, ScopeKind::Class, Some(self.file));
-        for x in st.children() {
-            let Some(ty) = x.get(Field::Type) else {
-                continue;
-            };
-            let ty = self.names.get(ty.text());
-            for name in x.children().filter(|c| c.is(Field::Name)) {
-                self.def(x, name.text(), "field", sym);
-                let field = (sym, self.names.get(name.text()), Expr::Name(ty), self.file);
-                self.ir.field_types.push(field);
-            }
-        }
-    }
-
-    fn val_spec(&mut self, n: Node, kind: &'static str) {
-        if self.scope == self.file {
-            for name in n.children().filter(|c| c.is(Field::Name)) {
-                self.declare(n, name.text(), kind, self.module);
-            }
-        }
-        if let Some(val) = n.get(Field::Value) {
-            self.visit(val);
-        }
-    }
-
     fn method_decl(&mut self, n: Node) {
         let recv = n
             .get(Field::Left)
@@ -241,16 +264,26 @@ impl Walk {
         self.func_decl(n, recv);
     }
 
-    fn params(&mut self, n: Node, sym: Sym) -> Vec<Param<Sym>> {
+    /// The parameters of `n`, bound where names are looked up; those of `of`, if it has a name.
+    fn params(&mut self, n: Node, of: Option<Sym>) -> Vec<Param<Sym>> {
         let mut params = vec![];
         for p in n
             .get(Field::Parameters)
             .into_iter()
             .flat_map(Node::children)
         {
-            let ann = p.get(Field::Type).map(|t| self.names.get(t.text()));
+            let ty = p.get(Field::Type);
+            let ann = ty.map(|t| self.ty(t));
+            let many = ty.is_some_and(|t| {
+                let before = p.text().get(..(t.start() - p.start()) as usize);
+                before.is_some_and(|b| b.ends_with("..."))
+            });
+            let tests = ty.is_some_and(|t| t.text().contains("testing."));
             for x in p.children().filter(|c| c.is(Field::Name)) {
-                if self.want.has(Want::FLOW) {
+                if tests {
+                    self.testers.push(x.text().to_string());
+                }
+                if let (Some(sym), true) = (of, self.want.has(Want::FLOW)) {
                     let (of, i) = (quote(&self.names[sym]), params.len());
                     self.ir.flows.push(Flow {
                         from: format!("param({of},{i})"),
@@ -258,10 +291,21 @@ impl Walk {
                         kind: "copy",
                     });
                 }
-                params.push(Param {
-                    name: self.names.get(x.text()),
-                    ann: ann.map(Expr::Name),
+                let to = Binding::Param {
+                    sym: self.names.join(of.unwrap_or(self.owner), '.', x.text()),
+                    ann: ann.clone().filter(|_| !many),
+                    outer: self.file,
                     role: None,
+                };
+                let name = self.names.get(x.text());
+                self.ir.bind(self.look, name, to);
+                if let (Some(of), Some(ann)) = (of, &ann) {
+                    self.refer_as(of, x, "param", Some(name), ann.clone());
+                }
+                params.push(Param {
+                    name,
+                    ann: ann.clone(),
+                    role: many.then_some("*"),
                     has_default: false,
                 });
             }
@@ -281,17 +325,60 @@ impl Walk {
         let kind = if cls.is_some() { "method" } else { "function" };
         let sym = self.declare(n, name, kind, cls.unwrap_or(self.module));
         self.ir.new_scope(sym, ScopeKind::Function, Some(self.file));
-        let params = self.params(n, sym);
-        let ret = n.get(Field::Result);
+        let look = std::mem::replace(&mut self.look, sym);
+        let me = n.get(Field::Left).and_then(Node::first);
+        if let Some(me) = me
+            && let (Some(name), Some(ty)) = (me.get(Field::Name), me.get(Field::Type))
+        {
+            let ty = self.ty(ty);
+            let own = self.names.join(sym, '.', name.text());
+            self.bind_var(sym, name.text(), own, Expr::Absent, Some(ty));
+        }
+        let params = self.params(n, Some(sym));
+        let result = n.get(Field::Result);
+        let ret = result.map(|t| self.result(t));
+        if let Some(ret) = &ret {
+            self.refer_as(sym, n, "header", None, ret.clone());
+        }
+        for p in result.into_iter().flat_map(Node::children) {
+            // `(n int, err error)`: what the body sets them to is given.
+            for x in p.children().filter(|c| c.is(Field::Name)) {
+                let ty = p.get(Field::Type).map(|t| self.ty(t));
+                let own = self.names.join(sym, '.', x.text());
+                self.bind_var(sym, x.text(), own, Expr::Absent, ty);
+                if self.want.has(Want::FLOW) {
+                    let of = quote(&self.names[sym]);
+                    self.ir.flows.push(Flow {
+                        from: format!("local({of},{})", quote(x.text())),
+                        to: format!("ret({of})"),
+                        kind: "copy",
+                    });
+                }
+            }
+        }
         let func = Func {
             params,
             scope: self.file,
             cls,
-            ret: ret.map(|t| Expr::Name(self.names.get(t.text()))),
+            ret,
             prop: false,
         };
         self.ir.funcs.insert(sym, func);
         self.func_body(n, sym, name, recv.is_none());
+        self.look = look;
+    }
+
+    /// A function that is a value: its names are its own, what it does its owner does.
+    fn literal(&mut self, n: Node) {
+        let look = self.names.join(self.look, ':', &n.start().to_string());
+        self.ir
+            .new_scope(look, ScopeKind::Function, Some(self.look));
+        let outer = std::mem::replace(&mut self.look, look);
+        self.params(n, None);
+        if let Some(body) = n.get(Field::Body) {
+            self.visit(body);
+        }
+        self.look = outer;
     }
 
     fn func_body(&mut self, n: Node, sym: Sym, nm: &str, no_recv: bool) {
@@ -327,7 +414,11 @@ impl Walk {
                 | Want::ROUTES
                 | Want::REQUESTS
                 | Want::TESTS
-                | Want::SKIPPED;
+                | Want::SKIPPED
+                | Want::REFS
+                | Want::ACCESS
+                | Want::COMPARES
+                | Want::LINK;
             if self.want.0 & body_want != 0 {
                 self.visit(body);
             }

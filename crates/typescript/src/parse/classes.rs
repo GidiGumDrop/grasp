@@ -80,7 +80,7 @@ impl Parser<'_> {
         let kind = if declares && named {
             Kind::Class
         } else {
-            Kind::Other
+            Kind::ClassExpression
         };
         self.close(kind, open);
         Ok(())

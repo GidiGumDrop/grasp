@@ -24,6 +24,18 @@ impl Engine {
         out
     }
 
+    /// What to call `rel` in a message: an aggregate has no name of its own, but the predicate that
+    /// it is read for does.
+    fn said(&self, mut rel: usize, edges: &[(usize, usize, bool, usize)]) -> &str {
+        while self.labels[rel].starts_with("agg ") {
+            match edges.iter().find(|(_, read, ..)| *read == rel) {
+                Some((head, ..)) => rel = *head,
+                None => break,
+            }
+        }
+        &self.labels[rel]
+    }
+
     pub(crate) fn stratify(&mut self) -> Result<(), String> {
         // Relax levels: a relation is at least as high as what it reads, strictly higher than
         // what it negates or aggregates.
@@ -38,7 +50,7 @@ impl Engine {
                     level[head] = want;
                     changed = true;
                     if want > n {
-                        let name = self.labels[head].trim_start_matches("any ");
+                        let name = self.said(head, &edges).trim_start_matches("any ");
                         return Err(format!(
                             "line {line}: `{name}` depends on its own negation or aggregate: rules must be stratified"
                         ));

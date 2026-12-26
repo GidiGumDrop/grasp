@@ -167,7 +167,7 @@ impl Walk<'_> {
             && let Some(v) = value
         {
             let (to, from) = (self.place_of(name), self.sources(v));
-            grasp_syntax::push_flows(&mut self.ir, &to, from);
+            grasp_syntax::flow::push_flows(&mut self.ir, &to, from);
         }
         self.bind_name(n, name, given);
         if !self.function.locals.contains(name) {

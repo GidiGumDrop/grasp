@@ -3,7 +3,8 @@
 //! hooks, filters or submodules take part.
 
 use super::pack::Intake;
-use crate::source::{Files, git};
+use crate::source::Files;
+use crate::source::git;
 use std::path::{Path, PathBuf};
 
 /// Fetched over these only. Others, such as ext::, can start programs.

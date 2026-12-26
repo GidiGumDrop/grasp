@@ -135,7 +135,7 @@ impl Emit<'_> {
                         send(Message::Graph(self.out.add(&lk.take_graph().to_bytes())?))?;
                     }
                 }
-                let (rows, facts) = sink.batch.finish();
+                let (rows, facts) = sink.batch.finish()?;
                 let (file, rows) = (unit[0].file, self.out.add(&rows)?);
                 send(Message::Rows(Rows { file, rows, facts }))?;
             }

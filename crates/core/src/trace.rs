@@ -5,10 +5,11 @@
 use crate::cli::{Failure, load, rules_dir};
 use crate::logic::{Values, atom, made_of, narrowed, text, visible};
 use crate::options::Args;
-use crate::outcome::show;
+use crate::outcome::{Finding, Texts, show, whereabouts};
 use crate::query::{evaluate, how_far, place, rendered, write_steps};
 use crate::rules::RuleSet;
 use crate::show::unknown_rule;
+use crate::source::Files;
 use crate::style::{Style, count};
 use crate::text::{cut, readable};
 use grasp_engine::Engine;
@@ -20,7 +21,7 @@ use std::io::Write;
 /// Findings traced unless `--limit` says otherwise.
 const SHOWN: usize = 3;
 /// Conclusions followed from a finding down to facts.
-const DEEPEST: usize = 40;
+const DEEPEST: usize = 1000;
 
 /// A statement of the rules, and the same with everything it matched as its head.
 struct Traced {
@@ -181,8 +182,11 @@ impl<'e> Ways<'e> {
     ) -> Result<(), Failure> {
         let text = self.written(fact);
         let Some((_, (i, row))) = self.good.get(&fact) else {
-            let given = self.rules.external.contains_key(fact.0);
-            let from = if given { "given" } else { "in the code" };
+            let from = match self.derived.contains(&(fact.0, fact.1.len())) {
+                true => "it takes too many steps to tell",
+                false if self.rules.external.contains_key(fact.0) => "given",
+                false => "in the code",
+            };
             return page.line(depth, &text, from);
         };
         let t = &self.traced[*i];
@@ -262,7 +266,6 @@ fn findings<'e>(a: &Args, id: &str, ways: &Ways<'e>) -> Vec<(String, u32, Fact<'
         }
     }
     if let Some(path) = &a.path {
-        let path = path.strip_prefix("./").unwrap_or(path);
         out.retain(|(p, ..)| p == path);
     }
     out.sort_by_cached_key(|(p, line, f)| (p.clone(), *line, ways.written(*f)));
@@ -318,7 +321,11 @@ pub fn run(a: &Args, id: &str, out: &mut dyn Write) -> Result<i32, Failure> {
     for ((path, line, fact), quoted) in found.iter().zip(quoted) {
         // The fewest steps there are explain best.
         let _ = (1..=DEEPEST).any(|steps| ways.follows(*fact, steps));
-        writeln!(out, "{}  {quoted}", s.place(&format!("{path}:{line}")))?;
+        writeln!(
+            out,
+            "{}  {quoted}",
+            s.place(&whereabouts(path, i64::from(*line)))
+        )?;
         let mut page = Page {
             out: &mut *out,
             style: s,
@@ -337,14 +344,27 @@ pub fn run(a: &Args, id: &str, out: &mut dyn Write) -> Result<i32, Failure> {
 
 /// The lines of code that findings are about, or what they are about where there is none.
 fn quotes(a: &Args, found: &[(String, u32, Fact)], ways: &Ways) -> Vec<String> {
-    let one = |(path, line, fact): &(String, u32, Fact)| {
-        let text = std::fs::read_to_string(a.root.join(path)).unwrap_or_default();
-        let old = matches!(ways.engine.terms.get(fact.1[2]), Term::Fun("was", _));
-        let code = text.lines().nth((*line as usize).saturating_sub(1));
-        match code.filter(|_| !old) {
-            Some(code) => cut(code),
-            None => readable(&show(&ways.engine.terms, fact.1[1])),
-        }
+    let terms = &ways.engine.terms;
+    let finding = |(path, line, fact): &(String, u32, Fact)| Finding {
+        rule: String::new(),
+        subject: show(terms, fact.1[1]),
+        path: path.clone(),
+        line: i64::from(*line),
+        snippet: String::new(),
+        old: matches!(terms.get(fact.1[2]), Term::Fun("was", _)),
     };
-    found.iter().map(one).collect()
+    let mut all: Vec<Finding> = found.iter().map(finding).collect();
+    let texts = Texts {
+        root: &a.root,
+        files: &Files::new(),
+        disk: true,
+        base: None,
+        revs: a.base.as_deref().into_iter().collect(),
+    };
+    texts.quote(all.iter_mut().collect());
+    let said = |f: &Finding| match f.snippet.is_empty() {
+        true => readable(&f.subject),
+        false => cut(&f.snippet),
+    };
+    all.iter().map(said).collect()
 }

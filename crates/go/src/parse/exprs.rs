@@ -43,6 +43,7 @@ impl Parser<'_> {
                 }
                 let kind = match self.kind() {
                     T::NotEqual => Kind::NotEqual,
+                    T::Compare => Kind::Compare,
                     _ => Kind::Binary,
                 };
                 self.field(Field::Left);
@@ -262,8 +263,10 @@ impl Parser<'_> {
 
     /// `{ .. }` after the type begun at `open`.
     fn composite(&mut self, open: Open) -> Parsed {
+        self.field(Field::Type);
         self.with_composites(true, Self::literal_value)?;
-        self.close(Kind::Other, open);
+        self.field(Field::Body);
+        self.close(Kind::Composite, open);
         Ok(())
     }
 
@@ -272,9 +275,14 @@ impl Parser<'_> {
         let open = self.open();
         self.expect(T::OpenBrace)?;
         self.list(T::CloseBrace, |p| {
+            let one = p.open();
             p.element()?;
-            if p.eat(T::Colon) {
+            if p.kind() == T::Colon {
+                p.field(Field::Left);
+                p.bump();
                 p.element()?;
+                p.field(Field::Right);
+                p.close(Kind::KeyValue, one);
             }
             Ok(())
         })?;

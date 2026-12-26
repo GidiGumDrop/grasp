@@ -5,11 +5,14 @@
 
 use crate::source::Source;
 use crate::tree::Node;
-use grasp_ir::{Catch, Expr, Flow, Ir, Names, Numbered, Sym, Want, canonical_path, is_generated};
+use grasp_ir::{Catch, Expr, Ir, Names, Numbered, Sym, Want, canonical_path, is_generated};
 use grasp_syntax::quote;
 use ruff_python_ast as ast;
 use ruff_python_ast::{ArgOrKeyword, Expr as E, ExprCall, Stmt};
 use ruff_text_size::Ranged;
+
+#[path = "semantics_flow.rs"]
+mod flow;
 
 fn unquote(s: &str) -> Option<&str> {
     let s = s.trim_start_matches(['b', 'B', 'r', 'R', 'u', 'U', 'f', 'F', 't', 'T']);
@@ -78,15 +81,6 @@ impl<'a> Semantics<'a> {
         format!("local({},{})", quote(&self.names[self.owner]), quote(name))
     }
 
-    fn flow(&mut self, from: &E, to: &str) {
-        if self.want.has(Want::FLOW) {
-            for (from, kind) in self.sources(from) {
-                let to = to.to_string();
-                self.ir.flows.push(Flow { from, to, kind });
-            }
-        }
-    }
-
     fn walk(&mut self, n: Node<'a>) {
         grasp_syntax::deep(|| self.visit(n));
     }
@@ -112,9 +106,6 @@ impl<'a> Semantics<'a> {
                     self.walk(Node::Expr(value));
                 }
             }
-            Node::Stmt(Stmt::ImportFrom(i)) if self.ir.path.ends_with("__init__.py") => {
-                self.reexport(i);
-            }
             Node::Handler(h) => self.except_clause(h),
             Node::Stmt(Stmt::Expr(e)) => {
                 if let E::Call(c) = &*e.value {
@@ -129,7 +120,10 @@ impl<'a> Semantics<'a> {
                 self.walk(Node::Expr(&a.value));
             }
             Node::Expr(E::Call(c)) => self.call(c),
-            n => n.children(&mut |c| self.walk(c)),
+            n => {
+                self.binds(n);
+                n.children(&mut |c| self.walk(c));
+            }
         }
     }
 
@@ -143,7 +137,7 @@ impl<'a> Semantics<'a> {
             if let Stmt::AnnAssign(a) = s
                 && let E::Name(field) = &*a.target
             {
-                let ty = Expr::Name(self.names.get(self.src.at(&*a.annotation)));
+                let ty = self.type_of(&a.annotation);
                 let (class, field) = (self.owner, self.names.get(&field.id));
                 self.ir.field_types.push((class, field, ty, class));
             }
@@ -173,19 +167,17 @@ impl<'a> Semantics<'a> {
             }
         }
         let owner = std::mem::replace(&mut self.owner, sym);
-        let named = n.parameters.iter().filter(|p| !p.is_variadic());
-        for (i, p) in named.enumerate() {
-            let name = p.name().as_str();
-            if self.want.has(Want::FLOW) && name != "self" && name != "cls" {
-                self.ir.flows.push(Flow {
-                    from: format!("param({},{i})", quote(&self.names[self.owner])),
-                    to: self.local(name),
-                    kind: "copy",
-                });
-            }
+        self.parameter_flows();
+        for default in n.parameters.iter().filter_map(|p| p.default()) {
+            self.walk(Node::Expr(default));
         }
         self.body(&n.body);
         self.owner = owner;
+    }
+
+    /// The types an annotation or an `except` names.
+    fn type_of(&mut self, n: &E) -> Expr<Sym> {
+        crate::extract::conv::conv(self.src, self.names, n, true)
     }
 
     /// The method and path of `x.get("/path", ..)`.
@@ -195,32 +187,11 @@ impl<'a> Semantics<'a> {
         Some((method.to_string(), canonical_path(path)))
     }
 
-    /// Where a value comes from, and whether as it is.
-    fn sources(&self, n: &E) -> Vec<(String, &'static str)> {
-        let derived = |parts: &mut dyn Iterator<Item = &E>| {
-            let from = parts.flat_map(|p| self.sources(p));
-            from.map(|(from, _)| (from, "derived")).collect()
-        };
-        match n {
-            E::Name(x) => vec![(self.local(&x.id), "copy")],
-            E::Call(c) => vec![(format!("result({})", self.at(c)), "copy")],
-            E::BinOp(b) => derived(&mut [&*b.left, &*b.right].into_iter()),
-            E::Subscript(s) => match &*s.slice {
-                E::Tuple(t) if !t.parenthesized => {
-                    derived(&mut [&*s.value].into_iter().chain(&t.elts))
-                }
-                slice => derived(&mut [&*s.value, slice].into_iter()),
-            },
-            E::Attribute(a) => vec![(format!("field(\"any\",{})", quote(&a.attr)), "copy")],
-            _ => vec![],
-        }
-    }
-
     fn assignment(&mut self, targets: &'a [E], value: &'a E) {
         for t in targets {
-            match t {
-                E::Name(x) => self.flow(value, &self.local(&x.id)),
-                t => self.walk(Node::Expr(t)),
+            self.assigned(t, value);
+            if !t.is_name_expr() {
+                self.walk(Node::Expr(t));
             }
         }
         self.walk(Node::Expr(value));
@@ -247,17 +218,20 @@ impl<'a> Semantics<'a> {
             "handles"
         };
         self.body(&n.body);
-        let caught = n
-            .type_
-            .as_ref()
-            .map_or("BaseException", |t| self.src.at(&**t));
-        self.ir.catches.push(Catch {
-            owner: self.owner,
-            line: self.src.line(n.start()),
-            expr: Expr::Name(self.names.get(caught)),
-            scope: self.owner,
-            how,
-        });
+        let caught = match n.type_.as_deref() {
+            Some(E::Tuple(t)) => t.elts.iter().map(|x| self.type_of(x)).collect(),
+            Some(x) => vec![self.type_of(x)],
+            None => vec![Expr::Name(self.names.get("BaseException"))],
+        };
+        for expr in caught {
+            self.ir.catches.push(Catch {
+                owner: self.owner,
+                line: self.src.line(n.start()),
+                expr,
+                scope: self.owner,
+                how,
+            });
+        }
     }
 
     fn call(&mut self, n: &'a ExprCall) {
@@ -277,33 +251,9 @@ impl<'a> Semantics<'a> {
             self.ir.requests.push((line, site, method, path));
         }
         self.walk(Node::Expr(&n.func));
-        for (i, a) in given(n).enumerate() {
-            let value = match a.value() {
-                E::Generator(g) if !g.parenthesized => &*g.elt,
-                v => v,
-            };
-            if !a.is_variadic() && self.want.has(Want::FLOW) {
-                self.flow(value, &format!("input({},{i})", self.at(n)));
-            }
+        self.argument_flows(n);
+        for a in given(n) {
             self.walk(Node::Expr(a.value()));
-        }
-    }
-
-    fn reexport(&mut self, n: &ast::StmtImportFrom) {
-        let from = n.module.as_ref().map_or("", |m| m.as_str());
-        if from == "__future__" {
-            return;
-        }
-        for a in n.names.iter().filter(|a| a.name.as_str() != "*") {
-            let target = match from {
-                "" => self.names.get(&a.name),
-                from => {
-                    let from = self.names.get(from);
-                    self.names.join(from, '.', &a.name)
-                }
-            };
-            let alias = self.names.get(a.asname.as_ref().unwrap_or(&a.name));
-            self.ir.reexports.push((self.ir.module, target, alias));
         }
     }
 }

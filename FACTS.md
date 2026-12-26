@@ -23,11 +23,11 @@ module is a function like any other, and Node's own modules have one name, with 
 | `segment(M, S)` | S is one component of M (`.` for Python/Rust, `/` for TypeScript/Go/Bash) |
 | `shebang(M, Text)` | the first line of a script without its `#!`: `/usr/bin/env bash` |
 | `parse_error(Path)` | file could not be read (also fails the run) |
-| `def(S, Kind, M, At)` | `class`, `function`, `method`, `variable`; Rust adds `struct`, `enum`, `union`, `interface` (a trait), `type`, `constant`, `field`, `variant`, `macro`. M is the module the definition is written in |
-| `implements(T, I)` | type T implements trait I (Rust `impl I for T`) |
-| `visibility(S, public\|package\|private)` | Rust: `pub`, `pub(crate)` and the like, or neither |
+| `def(S, Kind, M, At)` | `class`, `function`, `method`, `variable`; Rust adds `struct`, `enum`, `union`, `interface` (a trait), `type`, `constant`, `field`, `variant`, `macro`; TypeScript and Go have those of them that they know. What an interface asks for is a `method` of it. M is the module the definition is written in |
+| `implements(T, I)` | type T says it implements I (Rust `impl I for T`, TypeScript `class T implements I`). Go says so nowhere |
+| `visibility(S, public\|package\|private)` | Rust: `pub`, `pub(crate)` and the like, or neither. TypeScript: exported or not, and what a class says of its members. Go: `public` for a capital letter, else `package` |
 | `named(S, Short)` / `member(S, Parent)` | last component / enclosing symbol |
-| `base(C, B)` | C directly inherits B (Rust: a trait's supertraits) |
+| `base(C, B)` | C directly inherits B (Rust: a trait's supertraits; Go: the types a struct or interface embeds) |
 | `param(F, I, P)` | I-th parameter of F is called P |
 | `param_type(F, P, T)` / `var_type(V, T)` | resolved type |
 | `param_ref(F, P, S)` | P's annotation or default mentions S |
@@ -57,16 +57,16 @@ module is a function like any other, and Node's own modules have one name, with 
 | `test(T)` / `asserts(F, strong\|weak, N)` | collected tests / reachable assertions. TypeScript: checks of types count too (`Expect<..>`, `expectTypeOf`, `@ts-expect-error`, any test in a `.test-d.ts` file), and so does waiting for a `done` that the test is given. Go: a function that takes a `testing` type has them too. Rust: `#[test]` functions; `assert_eq!`, `assert_ne!`, `assert!(a == b)` and `#[should_panic]` are strong, other `assert!` weak |
 | `returns(F, T)` / `field_type(C, Name, T)` | declared return type / class or struct field type |
 | `generated(M)` | file header marks it as generated code (`@generated`, `Code generated ... DO NOT EDIT`) |
-| `reexports(M, Target, Name)` | M re-exports Target as Name (Rust `pub use`, TS `export {x} from`, Python `__init__.py`) |
+| `reexports(M, Target, Name)` | M re-exports Target as Name (Rust `pub use`, TS `export {x} from`, Python `__init__.py`). Name is `*` for all that is in Target |
 | `dispatch(At, static\|virtual)` | whether a resolved call has one fixed target or several |
 | `dynamic(At, Kind)` | unanalysable construct: `eval`, `getattr`, `dynamic_import`, `reflection`, `macro`, `unsafe`, `any` |
-| `discarded(At)` | a call's return value is ignored (standalone statement or `_ = f()`). Bash: nothing sees whether the command failed |
+| `discarded(At)` | a call's return value is ignored (standalone statement, `_ = f()` or Rust's `let _ = f()`). Bash: nothing sees whether the command failed |
 | `async(F)` / `awaited(At)` | F is `async`: calling it gives a coroutine, promise or future / the result of the call is awaited on the spot |
-| `catches(F, E, At, reraises\|swallows\|explained\|handles)` | error/exception handler (`except`, `catch`, `match Err`, `if err != nil`, `cmd \|\| ..`). An empty one `swallows` the error, or is `explained` if a comment in it says why |
+| `catches(F, E, At, reraises\|swallows\|explained\|handles)` | error/exception handler (`except`, `catch`, `match Err`, `if err != nil`, `cmd \|\| ..`). E is `any` where the handler names none that can be told. An empty one `swallows` the error, or is `explained` if a comment in it says why |
 | `propagates(F, At)` | error returned to the caller (Rust `?`, Go `return ..., err`, Bash `\|\| return`) |
-| `skipped(T, How)` | skipped test (`skip`, `skipif`, `xfail`, `ignore`), or in TypeScript `only` |
-| `flow(From, To, copy\|derived)` | intra- and inter-procedural value flow across `local/2`, `param/2`, `ret/1`, `result/1`, `input/2`, `field/2` |
-| `route(F, Method, PathKey)` / `request(At, Method, PathKey)` | HTTP route / client call with canonical path key (`/users/{}`) |
+| `skipped(T, How)` | skipped test (`skip`, `skipif`, `xfail`, `ignore`), or in TypeScript `only`. The group around a test counts, as in `describe.skip` |
+| `flow(From, To, copy\|derived)` | intra- and inter-procedural value flow across `local/2`, `param/2`, `ret/1`, `result/1`, `input/2`, `field/2`; an `input` has the index or the keyword that `arg` has |
+| `route(F, Method, PathKey)` / `request(At, Method, PathKey)` | HTTP route / client call with canonical path key (`/users/{}`). F is the handler in Python, elsewhere the function that registers the route, or its module |
 | `binding(From, To, ffi\|http\|rpc)` | cross-language binding (e.g. PyO3 `#[pyclass]` / `#[pymethods]` / `#[pyfunction]`) |
 | `was(Fact)` | the same fact in the `--base` revision. A rule that depends on it is about change, and finds nothing without `--base`. In `violation(Id, Subject, was(At))` the place is one in that revision, for what is gone since |
 
@@ -87,7 +87,9 @@ supported.
 
 Integer arithmetic (`+ - * / \ **`) works as in clingo: 32 bits, wrapping, `/` rounding towards
 zero, and a rule instance whose arithmetic is undefined (`a+1`, `1/0`) does not exist. Variables
-inside arithmetic must be bound elsewhere in the body; `Y = X+1` binds `Y`.
+inside arithmetic must be bound elsewhere in the body; `Y = X+1` binds `Y`. Rules that make new
+values from their own without end, as in `n(X+1) :- n(X).`, are an error, and so are an interval of more than
+1,000 numbers and a statement whose pools stand for more than 100,000 rules.
 
 Body aggregates `#count`, `#sum`, `#min` and `#max` need a comparison, on either side:
 `N = #count{ G : calls(F,G) }`, `#count{ F : def(F,function,M,_) } > 20`. Elements are

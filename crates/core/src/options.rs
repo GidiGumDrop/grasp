@@ -4,7 +4,7 @@ use crate::author::Draft;
 use crate::cli::Failure;
 use crate::connect;
 use crate::guard::{BaselineMode, Profile};
-use crate::help::{is_command, unknown_command, unknown_option};
+use crate::help::{is_command, is_option, takes, unknown_command, unknown_option};
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, Default)]
@@ -65,15 +65,43 @@ fn number(flag: &str, s: &str) -> Result<usize, Failure> {
         .map_err(|_| Failure::Usage(format!("{flag} takes a number, not `{s}`")))
 }
 
+/// Whether `cmd` takes this option.
+fn known(cmd: &str, flag: &str) -> Result<(), Failure> {
+    let e = match (is_option(flag), takes(cmd, flag)) {
+        (_, true) => return Ok(()),
+        (true, _) => format!("grasp {cmd} does not take {flag}: see grasp help {cmd}"),
+        _ => unknown_option(flag),
+    };
+    Err(Failure::Usage(e))
+}
+
+fn only_rust(engine: &str) -> Result<(), Failure> {
+    let e = format!("--engine {engine}: only rust is supported");
+    (engine == "rust").then_some(()).ok_or(Failure::Usage(e))
+}
+
+fn color(when: &str) -> Result<Option<bool>, Failure> {
+    match when {
+        "auto" => Ok(None),
+        "always" => Ok(Some(true)),
+        "never" => Ok(Some(false)),
+        s => {
+            let e = format!("--color takes auto, always or never, not `{s}`");
+            Err(Failure::Usage(e))
+        }
+    }
+}
+
 fn apply_flag<'a>(
     a: &mut Args,
     flag: &str,
     it: &mut impl Iterator<Item = &'a String>,
 ) -> Result<(), Failure> {
-    let mut value = || {
-        it.next()
-            .cloned()
-            .ok_or_else(|| Failure::Usage(format!("{flag} needs a value")))
+    known(&a.cmd, flag)?;
+    let mut value = || match it.next() {
+        // `--base --json`: the revision was left out.
+        Some(v) if !is_option(v) => Ok(v.clone()),
+        _ => Err(Failure::Usage(format!("{flag} needs a value"))),
     };
     match flag {
         "--rules" => a.rules = Some(value()?.into()),
@@ -88,7 +116,7 @@ fn apply_flag<'a>(
         "--rev" => a.rev = Some(value()?),
         "--dir" => a.dir = Some(value()?),
         "--catalog" => a.catalog = Some(value()?.into()),
-        "--sha256" => a.sha256 = Some(value()?),
+        "--sha256" => a.sha256 = Some(value()?.to_ascii_lowercase()),
         "--force" => a.force = true,
         "--list-packs" => a.list_packs = true,
         "--format" => set_format(a, &value()?)?,
@@ -104,36 +132,19 @@ fn apply_flag<'a>(
         _ if Draft::takes(flag) => a.draft.set(flag, &value()?).map_err(Failure::Usage)?,
         "--history" => a.history = true,
         "--accept" => a.accept.push(value()?),
-        "--engine" => {
-            let e = value()?;
-            if e != "rust" {
-                return Err(Failure::Usage(format!(
-                    "--engine {e}: only rust is supported"
-                )));
-            }
-        }
+        "--engine" => only_rust(&value()?)?,
         "--verify-rules" => a.verify_rules = true,
         "--json" => a.json = true,
         "-v" | "--verbose" => a.verbose = true,
         "--errors-only" => a.errors_only = true,
-        "--compact" if a.cmd == "spec" => a.compact = true,
-        "--budget" if a.cmd == "spec" => a.budget = Some(number(flag, &value()?)?),
-        "--rule" if a.cmd == "test" => a.test_rule = Some(value()?),
+        "--compact" => a.compact = true,
+        "--budget" => a.budget = Some(number(flag, &value()?)?),
+        "--rule" => a.test_rule = Some(value()?),
         "--no-examples" => a.no_examples = true,
         "--no-cache" => a.no_cache = true,
         "--no-baseline" => a.no_baseline = true,
         "--no-server" => a.no_server = true,
-        "--color" => {
-            a.color = match value()?.as_str() {
-                "auto" => None,
-                "always" => Some(true),
-                "never" => Some(false),
-                s => {
-                    let e = format!("--color takes auto, always or never, not `{s}`");
-                    return Err(Failure::Usage(e));
-                }
-            }
-        }
+        "--color" => a.color = color(&value()?)?,
         "-h" | "--help" => return Err(Failure::Help(Some(a.cmd.clone()))),
         s => return Err(Failure::Usage(unknown_option(s))),
     }
@@ -146,7 +157,7 @@ fn set_format(a: &mut Args, fmt: &str) -> Result<(), Failure> {
             "--format takes text, json, sarif or gcc, not `{fmt}`"
         )));
     }
-    a.json |= fmt == "json";
+    a.json = fmt == "json";
     a.format = Some(fmt.into());
     Ok(())
 }
@@ -180,7 +191,14 @@ pub fn parse(argv: &[String]) -> Result<Args, Failure> {
     };
     let mut has_root = false;
     while let Some(x) = it.next() {
-        if x.starts_with('-') {
+        if let Some((flag, value)) = x.split_once('=').filter(|(f, _)| f.starts_with("--")) {
+            let mut value = [value.to_string()];
+            let mut value = value.iter_mut().map(|v| &*v);
+            apply_flag(&mut a, flag, &mut value)?;
+            if value.next().is_some() {
+                return Err(Failure::Usage(format!("{flag} takes no value")));
+            }
+        } else if x.starts_with('-') {
             apply_flag(&mut a, x, &mut it)?;
         } else if is_name(cmd, x) {
             a.names.push(x.clone());

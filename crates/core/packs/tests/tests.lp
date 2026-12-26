@@ -41,7 +41,12 @@ applies("no-focused-tests", "*").
 
 scope("no-focused-tests", M) :- module(M, _, _).
 % Two tests can have one name, so what counts is where `only` is said.
-violation("no-focused-tests", T, at(P,L,K)) :- skipped(T, only), def(T, _, _, at(P,L,_)), call(at(P,L,K), _, _, ("only";"each")).
+violation("no-focused-tests", T, at(P,L,K)) :- skipped(T, only), def(T, _, _, at(P,L,_)), call(at(P,L,K), _, _, ("only";"each";"fit")).
+% `describe.only(..)` turns off all that is not in it.
+violation("no-focused-tests", M, at(P,L,K)) :- group_only(P), module(M, P, _), call(at(P,L,K), M, _, ("only";"fdescribe")), not test_on(P, L).
+group_only(P) :- skipped(T, only), def(T, _, _, at(P,L,_)), not only_on(P, L).
+only_on(P, L) :- call(at(P,L,_), _, _, ("only";"fit")).
+test_on(P, L) :- skipped(T, only), def(T, _, _, at(P,L,_)).
 
 rule("tests-assert", warn).
 title("tests-assert", "A test checks a result").

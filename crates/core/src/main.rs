@@ -3,24 +3,8 @@
 use grasp_core::cli::{self, Failure};
 use grasp_core::options::{self, Args};
 use grasp_core::style::Style;
-use grasp_core::{author, hook, query, serve};
+use grasp_core::{author, hook, project, query, serve};
 use std::io::{IsTerminal, Write};
-
-/// Whether a running server can answer this: it knows only the plain options.
-fn quick(a: &Args) -> bool {
-    matches!(a.cmd.as_str(), "check" | "spec")
-        && !a.no_server
-        && !a.no_cache
-        && !matches!(a.format.as_deref(), Some("sarif" | "gcc"))
-        && a.facts.is_empty()
-        && a.scip.is_empty()
-        && !a.verify_rules
-        && a.rules_hash.is_none()
-        && a.profile.is_none()
-        && a.baseline_mode.is_none()
-        && a.max_memory_mb.is_none()
-        && std::env::var_os("GRASP_NO_SERVER").is_none()
-}
 
 /// Whether what goes to `stream` is read on a terminal that shows colours.
 fn colours(stream: &impl IsTerminal) -> bool {
@@ -30,7 +14,7 @@ fn colours(stream: &impl IsTerminal) -> bool {
 }
 
 fn run(a: &Args) -> i32 {
-    if let Some((code, out, err)) = quick(a).then(|| serve::ask(a)).flatten() {
+    if let Some((code, out, err)) = serve::can_answer(a).then(|| serve::ask(a)).flatten() {
         let _ = std::io::stdout().write_all(&out);
         let _ = std::io::stderr().write_all(&err);
         return code;
@@ -51,12 +35,15 @@ fn run(a: &Args) -> i32 {
 }
 
 fn main() {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    let code = match options::parse(&argv) {
+    // Rules name files in Unicode, so a name that is not cannot be meant by any.
+    let argv = std::env::args_os().skip(1);
+    let argv: Vec<String> = argv.map(|x| x.to_string_lossy().into_owned()).collect();
+    let parsed = options::parse(&argv).and_then(|mut a| {
+        project::settle(&mut a)?;
+        Ok(a)
+    });
+    let code = match parsed {
         Ok(mut a) => {
-            if a.cmd == "check" && a.base.as_deref() == Some("auto") {
-                a.base = hook::base(&a.root);
-            }
             a.color.get_or_insert(colours(&std::io::stdout()));
             run(&a)
         }

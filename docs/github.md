@@ -86,7 +86,7 @@ Annotations are prioritized (errors before warnings and notices), capped by `max
 | `format` | `text` | Output format: `text`, `json`, `sarif`, or `gcc`. |
 | `sarif-file` | `""` | If set, write SARIF 2.1.0 output to this path. |
 | `facts` | `""` | Optional external JSONL facts file (for example from `grasp osv` or `grasp scip`). |
-| `cache` | `"false"` | Reuse cached per-file state via `actions/cache@v4` (`"true"` or `"false"`). |
+| `cache` | `"false"` | Reuse cached per-file state via `actions/cache@v6` (`"true"` or `"false"`). |
 | `root` | `.` | Repository subdirectory to scan (prepended to annotation and summary locations). |
 | `summary` | `"true"` | Append the Markdown check summary to `$GITHUB_STEP_SUMMARY` (`"true"` or `"false"`). |
 | `annotations` | `"true"` | Emit safe workflow command annotations (`"true"` or `"false"`). |
@@ -141,7 +141,7 @@ run before failing the job; otherwise omit it and let `action.yml` fail the step
 
 ## Caching and strict checks
 
-- Setting `cache: "true"` restores and saves `$RUNNER_TEMP/grasp-cache` with `actions/cache@v4`.
+- Setting `cache: "true"` restores and saves `$RUNNER_TEMP/grasp-cache` with `actions/cache@v6`.
   Because any job that can write to the cache could influence cached results, keep `cache: "false"`
   (or use `profile: strict`, which disables cache reuse and verifies `.grasp/rules.sha256`) for
   security-critical gates.

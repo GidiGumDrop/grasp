@@ -349,7 +349,11 @@ impl Parser<'_> {
         self.field(Field::Name);
         self.eat(T::Question);
         if matches!(self.kind(), T::OpenParen | T::Less) {
-            return self.signature().map(|_| ());
+            self.signature()?;
+            if named {
+                self.close(Kind::Signature, open);
+            }
+            return Ok(());
         }
         if !named && !computed {
             self.b.forget(mark);

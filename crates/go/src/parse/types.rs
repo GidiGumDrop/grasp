@@ -155,8 +155,10 @@ impl Parser<'_> {
         self.expect(T::OpenBrace)?;
         while !self.eat(T::CloseBrace) {
             if self.kind() == T::Ident && self.peek(1) == T::OpenParen {
+                let one = self.open();
                 self.name(Kind::FieldIdentifier)?;
                 self.signature()?;
+                self.close(Kind::Signature, one);
             } else {
                 self.constraint()?;
             }

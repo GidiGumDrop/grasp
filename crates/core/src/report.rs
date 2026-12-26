@@ -29,6 +29,7 @@ fn row(res: &Outcome, f: &Finding) -> Json {
         ("subject", Json::from(&f.subject)),
         ("path", Json::from(&f.path)),
         ("line", Json::Int(f.line)),
+        ("old", Json::Bool(f.old)),
         ("snippet", Json::from(&f.snippet)),
     ])
 }
@@ -57,13 +58,27 @@ fn timings(res: &Outcome) -> Json {
     Json::Obj(t)
 }
 
-pub fn write_json(out: &mut dyn Write, res: &Outcome, v: &Verdict) -> Result<(), Failure> {
+/// What is reported of `v`: without the warnings if only errors were asked for.
+fn reported<'a>(res: &Outcome, v: &'a Verdict, errors_only: bool) -> Vec<&'a Finding> {
+    match errors_only {
+        true => errors(res, &v.new),
+        false => v.new.iter().collect(),
+    }
+}
+
+pub fn write_json(
+    out: &mut dyn Write,
+    res: &Outcome,
+    v: &Verdict,
+    errors_only: bool,
+) -> Result<(), Failure> {
     let strs = |xs: &[String]| Json::Arr(xs.iter().map(Json::from).collect());
+    let new = reported(res, v, errors_only);
     let doc = Json::obj([
         ("exit", Json::Int(v.code as i64)),
         (
             "new",
-            Json::Arr(v.new.iter().map(|f| row(res, f)).collect()),
+            Json::Arr(new.into_iter().map(|f| row(res, f)).collect()),
         ),
         ("accepted", Json::Int(v.accepted as i64)),
         ("fixed", Json::Int(v.fixed)),
@@ -99,9 +114,16 @@ fn sarif_level(severity: &str) -> &'static str {
     }
 }
 
+/// A path as a URI, in which few characters stand for themselves.
 fn sarif_uri(path: &str) -> String {
-    let p = path.replace('\\', "/");
-    p.strip_prefix("./").unwrap_or(&p).to_string()
+    let mut out = String::new();
+    for b in path.strip_prefix("./").unwrap_or(path).bytes() {
+        match b {
+            b if b.is_ascii_alphanumeric() || b"/._-~".contains(&b) => out.push(b.into()),
+            b => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 fn sarif_result(f: &Finding, level: &str, msg: String) -> Json {
@@ -130,8 +152,44 @@ fn sarif_result(f: &Finding, level: &str, msg: String) -> Json {
     ])
 }
 
+/// What kept the check from being complete: without it, no results would look like a pass.
+fn sarif_run(res: &Outcome, v: &Verdict) -> Json {
+    let mut notes = vec![];
+    for (level, says, about) in [
+        ("error", "cannot parse", &res.parse_errors),
+        (
+            "error",
+            "nothing in this codebase is checked by",
+            &v.vacuous,
+        ),
+        ("error", "no current facts for", &v.missing_externals),
+        ("warning", "facts passed over:", &v.warnings),
+    ] {
+        notes.extend(about.iter().map(|x| {
+            let text = Json::Str(format!("{says} {x}"));
+            Json::obj([
+                ("level", Json::Str(level.into())),
+                ("message", Json::obj([("text", text)])),
+            ])
+        }));
+    }
+    let complete =
+        v.vacuous.is_empty() && res.parse_errors.is_empty() && v.missing_externals.is_empty();
+    Json::Arr(vec![Json::obj([
+        ("executionSuccessful", Json::Bool(complete)),
+        ("exitCode", Json::Int(v.code.into())),
+        ("toolExecutionNotifications", Json::Arr(notes)),
+    ])])
+}
+
 /// Emit SARIF 2.1.0 for GitHub Code Scanning and editor integrations.
-pub fn write_sarif(out: &mut dyn Write, res: &Outcome, v: &Verdict) -> Result<(), Failure> {
+pub fn write_sarif(
+    out: &mut dyn Write,
+    res: &Outcome,
+    v: &Verdict,
+    errors_only: bool,
+    block_all: bool,
+) -> Result<(), Failure> {
     let rules: Vec<Json> = res
         .meta
         .iter()
@@ -152,14 +210,19 @@ pub fn write_sarif(out: &mut dyn Write, res: &Outcome, v: &Verdict) -> Result<()
         })
         .collect();
     let mut results = Vec::with_capacity(v.new.len() + res.unknowns.len());
-    for f in &v.new {
+    for f in reported(res, v, errors_only) {
         let m = res.meta(&f.rule);
-        let msg = format!("{} ({})\nFix: {}", m.title, f.subject, m.fix);
+        let old = if f.old { ", in the base revision" } else { "" };
+        let msg = format!("{} ({}{old})\nFix: {}", m.title, f.subject, m.fix);
         results.push(sarif_result(f, sarif_level(&m.severity), msg));
     }
     for f in &res.unknowns {
         let msg = format!("Could not decide rule `{}` for {}", f.rule, f.subject);
-        results.push(sarif_result(f, "note", msg));
+        let blocks = block_all || res.meta(&f.rule).on_unknown == "block";
+        if blocks || !errors_only {
+            let level = if blocks { "error" } else { "note" };
+            results.push(sarif_result(f, level, msg));
+        }
     }
     let doc = Json::obj([
         ("version", Json::Str("2.1.0".into())),
@@ -185,6 +248,7 @@ pub fn write_sarif(out: &mut dyn Write, res: &Outcome, v: &Verdict) -> Result<()
                         ]),
                     )]),
                 ),
+                ("invocations", sarif_run(res, v)),
                 ("results", Json::Arr(results)),
             ])]),
         ),
@@ -243,4 +307,15 @@ pub fn write_gcc(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sarif_uri;
+
+    #[test]
+    fn a_path_is_escaped_in_a_uri() {
+        assert_eq!(sarif_uri("./a/b.py"), "a/b.py");
+        assert_eq!(sarif_uri("a b/%c#é?.py"), "a%20b/%25c%23%C3%A9%3F.py");
+    }
 }

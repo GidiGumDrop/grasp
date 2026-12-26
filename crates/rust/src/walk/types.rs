@@ -20,6 +20,7 @@ impl Walk {
         self.decorate(sym, attrs);
         self.ir.bases.insert(sym, (m, bases));
         self.ir.new_scope(sym, ScopeKind::Class, Some(m));
+        self.symbols.insert(n.start(), sym);
         Class { name, sym, vis }
     }
 
@@ -55,6 +56,8 @@ impl Walk {
     fn member(&mut self, class: Sym, name: Sym, t: Node) -> Sym {
         let sym = self.within(class, name);
         let ann = self.ty(t);
+        let of = (class, name, ann.clone(), self.module);
+        self.ir.field_types.push(of);
         self.bind_var(class, name, sym, Expr::Absent, Some(ann));
         sym
     }
@@ -148,6 +151,7 @@ impl Walk {
             self.ir.implements.push((target, m, x));
         }
         self.ir.new_scope(target, ScopeKind::Class, Some(m));
+        self.symbols.insert(n.start(), target);
         let me = self.ty(t);
         let vis = trait_.map_or("private", |_| "public");
         if let Some(body) = n.get(Field::Body) {
@@ -180,7 +184,11 @@ impl Walk {
                     };
                     self.function(item, spec);
                 }
-                Kind::Const => self.variable(item, "constant", cls),
+                Kind::Const => {
+                    let own = self.visibility(item);
+                    let vis = if own == "private" { vis } else { own };
+                    self.variable(item, "constant", cls, vis);
+                }
                 Kind::MacroCall => self.walk(item),
                 _ => {}
             }

@@ -45,6 +45,11 @@ pub fn exact(lang: &str, target: &str, what: Named) -> Result<String, String> {
         ("python", _) => Ok(format!("builtins.{target}")),
         ("rust", Named::Decorator) => Ok(target.into()),
         ("rust", Named::Function) => Ok(format!("std.{}", target.trim_end_matches('!'))),
+        (_, Named::Function) => Err(format!(
+            "`{target}` does not say where it is from: write it as module.name. What is there \
+             without an import has no such name; a rule of your own can look for \
+             call(At, _, _, \"{target}\")"
+        )),
         _ => Err(format!(
             "`{target}` does not say where it is from: write it as module.name"
         )),

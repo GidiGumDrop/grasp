@@ -12,7 +12,7 @@ fn eval(text: &str, facts: &[&str]) -> Engine {
     for f in facts {
         e.stage(f, true, &mut buf).unwrap();
     }
-    e.commit();
+    e.commit().unwrap();
     e
 }
 
@@ -34,12 +34,12 @@ fn a_bad_update_changes_nothing() {
     })();
     assert!(bad.is_err());
     e.rollback();
-    e.commit();
+    e.commit().unwrap();
     assert_eq!(e.model(), vec!["p(a)"]);
 
     e.stage("e(a)", false, &mut buf).unwrap();
     e.stage("e(c)", true, &mut buf).unwrap();
-    e.commit();
+    e.commit().unwrap();
     assert_eq!(e.model(), vec!["p(c)"]);
 }
 
@@ -230,7 +230,7 @@ fn zero_arity_relation_updates_do_not_panic() {
     let mut buf = vec![];
     e.stage("e(1)", false, &mut buf).unwrap();
     e.stage("e(2)", true, &mut buf).unwrap();
-    e.commit();
+    e.commit().unwrap();
     assert_eq!(sorted_model(&e), Vec::<String>::new());
 }
 
@@ -260,4 +260,28 @@ fn rule_errors_name_the_file_and_line() {
         Ok(_) => panic!("expected validation error"),
     };
     assert!(err.contains("b.lp:2:") && err.contains("bound"), "{err}");
+}
+
+#[test]
+fn rules_that_never_end_are_an_error() {
+    for text in [
+        "n(1). n(X+1) :- n(X).",
+        "n(X) :- e(X). n(f(X)) :- n(X).",
+        "n(X,0) :- e(X). n(X,N+1) :- m(X,N). m(X,N) :- n(X,N).",
+    ] {
+        let mut e = Engine::new(text).unwrap();
+        e.stage("e(a)", true, &mut vec![]).unwrap();
+        let said = e.commit().unwrap_err();
+        assert!(said.contains("never ends"), "{text}: {said}");
+    }
+    let e = eval("n(1). n(X+1) :- n(X), X < 500.", &[]);
+    assert_eq!(e.model().len(), 500);
+}
+
+#[test]
+fn a_statement_stands_for_a_limited_number_of_rules() {
+    assert!(Engine::new("p(1..1000).").is_ok());
+    for text in ["p(1..1001).", "p((1..1000),(1..1000),(1..1000))."] {
+        assert!(Engine::new(text).is_err(), "{text}");
+    }
 }

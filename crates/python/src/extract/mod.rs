@@ -1,6 +1,6 @@
 //! One Python file's syntax tree, lowered into the IR.
 
-mod conv;
+pub mod conv;
 mod defs;
 mod expr;
 pub mod roots;

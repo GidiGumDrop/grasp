@@ -9,12 +9,13 @@ use crate::history::{self, History, Span};
 use crate::learn;
 use crate::once::{self, Cache, Request};
 use crate::options::Args;
+use crate::outcome::whereabouts;
 use crate::packs::{self, Pack};
 use crate::style::{Style, count, language, listed};
 use crate::survey::{Survey, survey};
 use crate::text::{cut, short};
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,26 @@ const SETTINGS: &str = "\
 %   exclude(\"legacy/*\").        do not look at these files
 %   off(\"file-size\").           do not check this rule
 ";
+
+/// Output that may close, as that of `grasp init | head` does: the rules are made all the same.
+struct Heard<'a>(&'a mut dyn Write);
+
+fn unless_closed<T>(done: std::io::Result<T>, else_: T) -> std::io::Result<T> {
+    match done {
+        Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(else_),
+        done => done,
+    }
+}
+
+impl Write for Heard<'_> {
+    fn write(&mut self, text: &[u8]) -> std::io::Result<usize> {
+        unless_closed(self.0.write(text), text.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        unless_closed(self.0.flush(), ())
+    }
+}
 
 struct Setup<'a> {
     a: &'a Args,
@@ -60,10 +81,11 @@ pub fn run(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
         return list_packs(out, style);
     }
     let packs: Vec<&Pack> = a.packs.iter().map(|n| known(n)).collect::<Result<_, _>>()?;
+    let mut out = Heard(out);
     let mut setup = Setup {
         dir: a.rules.clone().unwrap_or_else(|| a.root.join(RULES_DIR)),
         a,
-        out,
+        out: &mut out,
         style,
     };
     let there = std::fs::read_dir(&setup.dir).is_ok_and(|mut d| d.next().is_some());
@@ -73,7 +95,16 @@ pub fn run(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
             "{} is there already. Add a pack with grasp init --pack NAME, or see grasp rules.",
             short(&setup.dir)
         ))),
-        _ => setup.start(&packs),
+        _ => {
+            let entries = std::fs::read_dir(&setup.dir);
+            let new = !setup.dir.exists() || entries.is_ok_and(|mut d| d.next().is_none());
+            let done = setup.start(&packs);
+            if done.is_err() && new {
+                // Half of the rules would keep the next grasp init from making them.
+                let _ = std::fs::remove_dir_all(&setup.dir);
+            }
+            done
+        }
     }
 }
 
@@ -129,9 +160,14 @@ impl Setup<'_> {
     /// Add packs to rules that are there.
     fn add(&mut self, packs: &[&Pack]) -> Result<i32, Failure> {
         for p in packs {
-            packs::install(&self.dir, p).map_err(Failure::Other)?;
+            let kept = packs::install(&self.dir, p).map_err(Failure::Other)?;
             let rules = count(rules_of(p), "rule");
             writeln!(self.out, "{} {}: {rules}", self.style.good("Added"), p.name)?;
+            for path in kept {
+                let file = short(&self.dir.join(path));
+                let says = "is there already, and differs from the pack's: it is left as it is";
+                writeln!(self.out, "  {} {says}", self.style.caution(&file))?;
+            }
         }
         let next = "Run grasp check to see what they find, and grasp baseline to accept it.";
         writeln!(self.out, "{next}")?;
@@ -145,7 +181,7 @@ impl Setup<'_> {
         let found = survey(&self.a.root, &needs);
         if found.langs.is_empty() {
             return Err(Failure::Other(
-                "there is no Python, TypeScript, JavaScript, Rust or Go here".into(),
+                "there is no Python, TypeScript, JavaScript, Rust, Go or Bash here".into(),
             ));
         }
         self.settings(&found)?;
@@ -225,7 +261,7 @@ impl Setup<'_> {
             facts: &[],
             scip: &[],
             examples: false,
-            cache: if self.a.cmd == "scan" {
+            cache: if self.a.cmd == "scan" || self.a.no_cache {
                 None
             } else {
                 Cache::find(&self.a.root, &self.dir)
@@ -281,7 +317,8 @@ impl Setup<'_> {
             );
             writeln!(self.out, "  {}", self.style.dim(&off))?;
         }
-        if !now.violations.is_empty() && !self.a.no_baseline {
+        let found = !now.violations.is_empty() || !now.unknowns.is_empty();
+        if found && !self.a.no_baseline {
             let text = baseline::to_baseline(&now.violations, &now.unknowns);
             std::fs::write(self.dir.join("baseline.lp"), text)?;
         }
@@ -303,7 +340,7 @@ impl Setup<'_> {
         for (rule, all) in rules {
             let severity = &now.meta(rule).severity;
             let gap = " ".repeat(if severity == "error" { 4 } else { 2 });
-            let place = format!("{}:{}", all[0].path, all[0].line);
+            let place = whereabouts(&all[0].path, all[0].line);
             let n = format!("{:>4}", all.len());
             writeln!(
                 self.out,
@@ -324,6 +361,7 @@ impl Setup<'_> {
             rules_dir: &self.dir,
             commits: self.a.commits.unwrap_or(COMMITS),
             temporary: self.a.cmd == "scan",
+            cached: !self.a.no_cache,
             time: Some(LOOK_BACK),
         };
         // Not every codebase is in git, and a history can be too odd to go through.
@@ -405,7 +443,7 @@ pub fn write_history(
         let (commit, title) = (s.place(&c.commit.short), cut(&c.commit.title));
         writeln!(out, "  {commit} {title} {}", s.dim(&c.commit.when))?;
         for f in c.found.iter().take(2) {
-            let place = s.place(&format!("{}:{}", f.path, f.line));
+            let place = s.place(&whereabouts(&f.path, f.line));
             writeln!(
                 out,
                 "    {} {place}  {}",
@@ -439,6 +477,7 @@ pub fn history(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
         commits: a.commits.unwrap_or(COMMITS),
         time: None,
         temporary: false,
+        cached: !a.no_cache,
     };
     let seen = history::replay(&rules, &span, &mut |_, _| ()).map_err(Failure::Other)?;
     writeln!(

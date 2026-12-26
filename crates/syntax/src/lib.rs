@@ -2,11 +2,10 @@
 //! and parsing many files on all cores.
 
 pub mod cursor;
+pub mod flow;
 pub mod mention;
 pub mod scan;
 pub mod tree;
-
-use grasp_ir::{Ir, Name};
 
 /// Quote a string for use inside pre-rendered ASP node terms (`local("f","x")`).
 pub fn quote(s: &str) -> String {
@@ -36,14 +35,92 @@ pub fn hex8(digest: &[u8]) -> String {
     String::from_utf8(buf.to_vec()).expect("hex is ASCII")
 }
 
-/// Append `Flow` edges from every extracted source expression into `dst`.
-pub fn push_flows<N: Name>(ir: &mut Ir<N>, dst: &str, sources: Vec<(String, &'static str)>) {
-    for (from, kind) in sources {
-        ir.flows.push(grasp_ir::Flow {
-            from,
-            to: dst.to_string(),
-            kind,
-        });
+/// What a string's text stands for: `\n` is a line's end, `\x41` an `A`. Escapes that say nothing
+/// valid are left as they are.
+pub fn unescape(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\\') {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('\\') {
+        out.push_str(before);
+        let (c, len) = escaped(after);
+        match c {
+            Some(c) => out.push(c),
+            None if len == 0 => out.push('\\'),
+            None => {}
+        }
+        rest = after.get(len..).unwrap_or("");
+    }
+    out.push_str(rest);
+    out.into()
+}
+
+/// The character that stands after a backslash, if any does, and how much of the text says so.
+fn escaped(text: &str) -> (Option<char>, usize) {
+    let digits = |from: usize, len: usize, radix: u32| {
+        let code = text.get(from..from + len);
+        let code = code.and_then(|t| u32::from_str_radix(t, radix).ok());
+        (code.and_then(char::from_u32), from + len)
+    };
+    let Some(c) = text.chars().next() else {
+        return (None, 0);
+    };
+    let plain = |to: char| (Some(to), 1);
+    let read = match c {
+        'n' => plain('\n'),
+        't' => plain('\t'),
+        'r' => plain('\r'),
+        'a' => plain('\x07'),
+        'b' => plain('\x08'),
+        'f' => plain('\x0c'),
+        'v' => plain('\x0b'),
+        '\n' => return (None, 1),
+        'x' => digits(1, 2, 16),
+        'u' if text[1..].starts_with('{') => {
+            let end = text.find('}').unwrap_or(2);
+            let (c, to) = digits(2, end - 2, 16);
+            (c, to + 1)
+        }
+        'u' => digits(1, 4, 16),
+        'U' => digits(1, 8, 16),
+        '0'..='7' => match digits(0, 3, 8) {
+            (Some(c), len) => (Some(c), len),
+            _ if c == '0' => plain('\0'),
+            _ => plain(c),
+        },
+        _ => (Some(c), c.len_utf8()),
+    };
+    match read {
+        (None, _) => (None, 0),
+        found => found,
+    }
+}
+
+/// How deep a walk is in one expression. Each call of a chain keeps the expression it is called
+/// on, so a long chain would keep the square of its length. Of what goes deeper than anyone
+/// writes, the innermost part is not known.
+#[derive(Default)]
+pub struct Nested(std::cell::Cell<u32>);
+
+impl Nested {
+    const MOST: u32 = 400;
+
+    /// `f` of the walk `w`, one level further down, unless that is too deep.
+    pub fn down<W, R>(
+        w: &mut W,
+        nested: impl Fn(&W) -> &Nested,
+        f: impl FnOnce(&mut W) -> R,
+    ) -> Option<R> {
+        let depth = nested(w).0.get();
+        if depth == Self::MOST {
+            return None;
+        }
+        nested(w).0.set(depth + 1);
+        let out = deep(|| f(w));
+        nested(w).0.set(depth);
+        Some(out)
     }
 }
 

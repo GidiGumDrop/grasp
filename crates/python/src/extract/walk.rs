@@ -98,11 +98,18 @@ impl Parser<'_> {
             base = parts.join(".");
         }
         let source = self.names.get(&base);
+        let gives = self.ir.path.ends_with("__init__.py")
+            && base != "__future__"
+            && self.at.scope == self.module;
         for a in names {
             let name = a.name.as_str();
             if name == "*" {
                 self.record_import(source, line, "*", source);
                 self.ir.stars.push(source);
+                if gives {
+                    let star = self.names.get("*");
+                    self.ir.reexports.push((self.module, source, star));
+                }
                 continue;
             }
             let target = match base.is_empty() {
@@ -112,6 +119,10 @@ impl Parser<'_> {
             let local = a.asname.as_ref().map_or(name, |n| n.as_str());
             self.record_import(target, line, local, source);
             self.bind(local, Binding::Import(target), self.at.scope);
+            if gives {
+                let local = self.names.get(local);
+                self.ir.reexports.push((self.module, target, local));
+            }
         }
     }
 

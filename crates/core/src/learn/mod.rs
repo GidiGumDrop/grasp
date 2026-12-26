@@ -166,20 +166,10 @@ fn areas<'t>(modules: &BTreeSet<&'t str>, sep: char) -> BTreeMap<&'t str, String
     }
 }
 
-/// The lower-case words of a name, as the `word` fact has them, numbers aside.
+/// The words of a name, as the `word` fact has them, numbers aside.
 fn words(name: &str) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
-    let mut before = ' ';
-    for c in name.chars() {
-        let starts = !before.is_alphabetic() || c.is_uppercase() && !before.is_uppercase();
-        if c.is_alphabetic() {
-            match out.last_mut() {
-                Some(word) if !starts => word.extend(c.to_lowercase()),
-                _ => out.push(c.to_lowercase().collect()),
-            }
-        }
-        before = c;
-    }
+    let mut out = grasp_link::words(name);
+    out.retain(|w| !w.starts_with(|c: char| c.is_ascii_digit()));
     out
 }
 
@@ -403,7 +393,7 @@ mod tests {
     fn words_are_split_as_facts_have_them() {
         assert_eq!(words("RedisStore_v2"), ["redis", "store", "v"]);
         assert_eq!(words("next-auth"), ["next", "auth"]);
-        assert_eq!(words("HTTPClient"), ["httpclient"]);
+        assert_eq!(words("HTTPClient"), ["http", "client"]);
     }
 
     #[test]

@@ -163,7 +163,7 @@ impl Parser<'_> {
                     T::Comma => Ok(()),
                     _ => p.item(),
                 })?;
-                self.close(Kind::Other, open);
+                self.close(Kind::Array, open);
             }
             T::OpenBrace => self.object()?,
             T::Function => self.function(open, false)?,
@@ -237,7 +237,7 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// `{a, b: c, [d]: e, f() {}, ...g}`. Names on their own are left out: nothing asks.
+    /// `{a, b: c, [d]: e, f() {}, ...g}`
     fn object(&mut self) -> Parsed {
         let open = self.open();
         self.bump();
@@ -248,23 +248,32 @@ impl Parser<'_> {
             }
             p.modifiers(&["async", "get", "set"]);
             p.eat(T::Star);
-            let computed = p.kind() == T::OpenBracket;
-            let mark = p.b.mark();
+            let next = p.look(1);
+            if p.kind() == T::Name && matches!(next, T::Comma | T::CloseBrace | T::Assign) {
+                p.leaf(Kind::Identifier);
+                // `{a = 1} = b`
+                if p.eat(T::Assign) {
+                    p.field(Field::Left);
+                    p.assign()?;
+                    p.field(Field::Right);
+                    p.close(Kind::Assign, one);
+                }
+                return Ok(());
+            }
             p.property()?;
             if matches!(p.kind(), T::OpenParen | T::Less) {
                 p.method(one)?;
                 return Ok(());
             }
-            if !computed {
-                p.b.forget(mark);
-            }
-            // `{a = 1} = b`
-            if p.eat(T::Colon) || p.eat(T::Assign) {
+            p.field(Field::Name);
+            if p.eat(T::Colon) {
                 p.assign()?;
+                p.field(Field::Value);
             }
+            p.close(Kind::Pair, one);
             Ok(())
         })?;
-        self.close(Kind::Other, open);
+        self.close(Kind::Object, open);
         Ok(())
     }
 }

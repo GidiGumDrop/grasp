@@ -88,8 +88,8 @@ pub(crate) fn run(side: &Side, mut tree: Tree) -> Result<(Rows, Done), String> {
     let t = Instant::now();
     let manifests: Vec<(String, Vec<u8>)> = (0..tree.files.len())
         .filter(|&i| is_manifest(&tree.files[i].path))
-        .map(|i| (tree.files[i].path.clone(), tree.read(i)))
-        .collect();
+        .map(|i| Ok((tree.files[i].path.clone(), tree.read(i)?)))
+        .collect::<Result<_, String>>()?;
     let names = Manifests::from_files(&manifests, tree.files.iter().map(|f| f.path.as_str()));
     tree.files.retain(|f| !is_manifest(&f.path));
 

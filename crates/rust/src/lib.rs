@@ -49,8 +49,8 @@ pub fn read(path: &str, module: &str, root: &str, source: &[u8], want: Want) -> 
         Err(line) => return fail(format!("SyntaxError: line {line}")),
     };
     let file = Numbered::empty(path, module, "rust", None);
-    let (mut file, sites) = grasp_syntax::deep(|| walk::Walk::run(file, root, want, tree.root()));
-    semantics::populate(&mut file, sites, tree.root(), source, want);
+    let (mut file, found) = grasp_syntax::deep(|| walk::Walk::run(file, root, want, tree.root()));
+    semantics::populate(&mut file, found, tree.root(), source, want);
     if want.has(Want::NAMES) {
         grasp_syntax::mention::note(&mut file, text, tree.comments(0, u32::MAX));
     }

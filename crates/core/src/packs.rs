@@ -118,7 +118,15 @@ pub fn put(rules_dir: &Path, path: &str, text: &str) -> Result<(), String> {
     std::fs::write(&target, text).map_err(failed)
 }
 
-pub fn install(rules_dir: &Path, pack: &Pack) -> Result<(), String> {
-    pack.files()
-        .try_for_each(|(path, text)| put(rules_dir, path, text))
+/// Write the files of `pack`. Those that were there with another text are left as they are: their
+/// paths are returned.
+pub fn install(rules_dir: &Path, pack: &Pack) -> Result<Vec<&'static str>, String> {
+    let mut kept = vec![];
+    for (path, text) in pack.files() {
+        put(rules_dir, path, text)?;
+        if !std::fs::read(rules_dir.join(path)).is_ok_and(|t| t == text.as_bytes()) {
+            kept.push(path);
+        }
+    }
+    Ok(kept)
 }

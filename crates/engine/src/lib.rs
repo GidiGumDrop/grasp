@@ -5,6 +5,7 @@ pub mod batch;
 pub mod demand;
 pub mod eval;
 mod ir;
+mod lex;
 pub mod live;
 mod locality;
 mod need;

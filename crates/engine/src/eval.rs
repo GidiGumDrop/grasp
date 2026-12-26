@@ -14,6 +14,9 @@ use crate::syntax;
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
 
+/// Rules that make this many values from their own results are taken to never end.
+const ENDLESS: usize = 1_000_000;
+
 #[derive(Default)]
 pub struct Engine {
     pub terms: Terms,
@@ -200,7 +203,8 @@ impl Engine {
         }
     }
 
-    pub(crate) fn spread(&mut self, s: usize, mut queue: Vec<(usize, u32)>) {
+    pub(crate) fn spread(&mut self, s: usize, mut queue: Vec<(usize, u32)>) -> Result<(), String> {
+        let most = self.terms.len() + ENDLESS;
         while let Some((rel, row)) = queue.pop() {
             let readers = self.readers(s, rel);
             if readers.is_empty() {
@@ -210,8 +214,21 @@ impl Engine {
             for (r, g) in readers {
                 let found = self.derive(r, Start::Goal(g), &t, NEW, false);
                 self.add(self.rules[r].head, found, &mut queue);
+                if self.terms.len() > most {
+                    return Err(self.endless(r));
+                }
             }
         }
+        Ok(())
+    }
+
+    fn endless(&self, rule: usize) -> String {
+        let r = &self.rules[rule];
+        format!(
+            "line {}: `{}` never ends: it makes new values from its own results over and over. \
+             Give them a limit, e.g. `N < 100`",
+            r.line, self.labels[r.head]
+        )
     }
 
     /// What was evaluated for the first time is what later changes start from.
@@ -222,7 +239,7 @@ impl Engine {
         self.rels.iter_mut().for_each(Rel::commit);
     }
 
-    fn maintain(&mut self, s: usize) {
+    fn maintain(&mut self, s: usize) -> Result<(), String> {
         for a in self.strata[s].aggs.clone() {
             self.refresh(a);
         }
@@ -265,7 +282,7 @@ impl Engine {
                 self.add(self.rules[r].head, found, &mut queue);
             }
         }
-        self.spread(s, queue);
+        self.spread(s, queue)
     }
 
     /// Queue one source fact for the next `commit`.
@@ -313,16 +330,18 @@ impl Engine {
         }
     }
 
-    pub fn commit(&mut self) {
+    /// Draw the conclusions of what was staged. The engine is of no use after an error.
+    pub fn commit(&mut self) -> Result<(), String> {
         if self.loaded {
             for s in 0..self.strata.len() {
-                self.maintain(s);
+                self.maintain(s)?;
             }
             self.rels.iter_mut().for_each(Rel::commit);
         } else {
-            self.first_strata();
+            self.first_strata()?;
             self.settle();
         }
+        Ok(())
     }
 
     pub fn rows(&self, name: &str, arity: usize) -> Vec<&[Id]> {

@@ -136,7 +136,7 @@ impl Parser<'_> {
         }
     }
 
-    /// `type A<T> = B`: nothing asks for more than its name.
+    /// `type A<T> = B`
     fn alias(&mut self) -> Parsed {
         let open = self.open();
         self.bump();
@@ -144,9 +144,9 @@ impl Parser<'_> {
         self.field(Field::Name);
         let mark = self.b.mark();
         self.type_parameters()?;
-        self.expect(T::Assign)?;
-        self.type_()?;
         self.b.forget(mark);
+        self.expect(T::Assign)?;
+        self.type_node()?;
         self.end_of_statement()?;
         self.close(Kind::TypeAlias, open);
         Ok(())
@@ -156,15 +156,26 @@ impl Parser<'_> {
     fn namespace(&mut self) -> Parsed {
         let open = self.open();
         self.bump();
+        // What a file that is no module declares of another keeps its names.
+        let kind = match self.kind() {
+            T::Name => Kind::Space,
+            _ => Kind::Other,
+        };
         while matches!(self.kind(), T::Name | T::Str | T::Dot) {
-            self.bump();
+            if self.kind() == T::Name {
+                self.leaf(Kind::Identifier);
+                self.field(Field::Name);
+            } else {
+                self.bump();
+            }
         }
         if self.kind() == T::OpenBrace {
             self.block()?;
+            self.field(Field::Body);
         } else {
             self.end_of_statement()?;
         }
-        self.close(Kind::Other, open);
+        self.close(kind, open);
         Ok(())
     }
 
@@ -211,11 +222,18 @@ impl Parser<'_> {
             ..Within::default()
         };
         self.inside(head, Self::for_first)?;
-        if self.eat(T::In) {
-            self.fresh(Self::expr)?;
-        } else if self.eat_word("of") {
-            self.fresh(Self::assign)?;
+        let mut kind = Kind::ForEach;
+        if self.kind() == T::In || self.word(0) == "of" {
+            self.field(Field::Left);
+            let of = self.kind() != T::In;
+            self.bump();
+            match of {
+                true => self.fresh(Self::assign)?,
+                false => self.fresh(Self::expr)?,
+            }
+            self.field(Field::Right);
         } else {
+            kind = Kind::Other;
             self.expect(T::Semi)?;
             if self.kind() != T::Semi {
                 self.fresh(Self::expr)?;
@@ -227,18 +245,23 @@ impl Parser<'_> {
         }
         self.expect(T::CloseParen)?;
         self.statement()?;
-        self.close(Kind::Other, open);
+        self.close(kind, open);
         Ok(())
     }
 
     /// What a `for` begins with: variables, a value, or nothing.
     fn for_first(&mut self) -> Parsed {
-        if self.word(0) == "await" && self.look(1) == T::Name && self.word(1) == "using" {
+        let awaits = self.word(0) == "await" && self.look(1) == T::Name && self.word(1) == "using";
+        if awaits {
             self.bump();
         }
         let declares = match self.word(0) {
             "let" => matches!(self.look(1), T::Name | T::OpenBrace | T::OpenBracket),
-            "using" => self.look(1) == T::Name && self.word(1) != "of",
+            // `for (using of x)` goes through `x`; `for (using of = x;;)` has a variable `of`.
+            "using" => {
+                self.look(1) == T::Name
+                    && (awaits || self.word(1) != "of" || self.look(2) == T::Assign)
+            }
             _ => matches!(self.kind(), T::Var | T::Const),
         };
         if !declares {

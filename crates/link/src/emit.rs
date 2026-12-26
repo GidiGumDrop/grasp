@@ -6,6 +6,7 @@ use crate::emit_calls::{body_facts, call_facts, test_facts};
 use crate::memo::Kind;
 use crate::names::q;
 use crate::package::package;
+use crate::relations::type_fact;
 use crate::schema::CALL_FACTS;
 use crate::values::values;
 use crate::{A, Binding, Expr, FileIr, Id, Linker};
@@ -203,6 +204,8 @@ fn def_facts(lk: &mut Linker, o: &mut Out, ir: &FileIr) {
     let need_var_type = o.w("var_type");
     let need_value = o.w("value");
     if need_def || need_named || need_member || need_var_type || need_value {
+        // A variable is one, however often it is set.
+        let mut variables: FxHashSet<Id> = FxHashSet::default();
         for d in &ir.defs {
             if need_def {
                 let m = module_of(ir, d.scope);
@@ -218,7 +221,7 @@ fn def_facts(lk: &mut Linker, o: &mut Out, ir: &FileIr) {
             if need_member {
                 o.push("member", &[lk.arg(d.sym), lk.arg(d.scope)]);
             }
-            let variable = matches!(d.kind, "variable" | "constant");
+            let variable = matches!(d.kind, "variable" | "constant") && variables.insert(d.sym);
             if variable && need_var_type {
                 emit_var_type(lk, o, d.sym);
             }
@@ -237,11 +240,19 @@ fn def_facts(lk: &mut Linker, o: &mut Out, ir: &FileIr) {
     if o.w("base") {
         for (cls, (scope, bases)) in &ir.bases {
             for b in bases {
-                if let Some(s) = lk.ev(b, *scope).named() {
+                if let Some(s) = lk.ev(b, *scope).named().or(global(ir.lang, b)) {
                     o.push("base", &[lk.arg(*cls), lk.arg(s)]);
                 }
             }
         }
+    }
+}
+
+/// A name that nothing in the project defines, where that is the language's own, such as `Error`.
+fn global(lang: &str, x: &Expr) -> Option<Id> {
+    match x {
+        Expr::Name(n) if matches!(lang, "go" | "typescript") => Some(*n),
+        _ => None,
     }
 }
 
@@ -297,10 +308,9 @@ fn function_facts(lk: &mut Linker, o: &mut Out, ir: &FileIr) {
                 if need_param {
                     o.push("param", &[lk.arg(*f), A::N(i as u32), lk.arg(p.name)]);
                 }
-                if p.ann.is_some() && p.role.is_none_or(|r| r.is_empty()) && need_ptype {
-                    for &(_, t) in lk.ann(p.ann.as_ref(), d.scope, 0).iter() {
-                        o.push("param_type", &[lk.arg(*f), lk.arg(p.name), lk.arg(t)]);
-                    }
+                if p.ann.is_some() && !p.is_receiver() && need_ptype {
+                    let ann = p.ann.as_ref().unwrap_or(&Expr::Unknown);
+                    type_fact(lk, o, "param_type", &[*f, p.name], ann, d.scope);
                 }
             }
         }
@@ -345,10 +355,7 @@ pub(crate) fn body_facts_rest(lk: &mut Linker, o: &mut Out, ir: &FileIr) {
     if o.w("raises") {
         for r in &ir.raises {
             let raised = lk.ev(&r.expr, r.scope).named();
-            if let Some(s) = raised.or(match (ir.lang, &r.expr) {
-                ("go", Expr::Name(n)) => Some(*n),
-                _ => None,
-            }) {
+            if let Some(s) = raised.or(global(ir.lang, &r.expr)) {
                 let how = if r.in_handler { "handler" } else { "plain" };
                 let at = A::At(&p, r.line, 0);
                 o.push("raises", &[lk.arg(r.owner), lk.arg(s), at, A::R(how)]);

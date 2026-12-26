@@ -2,6 +2,7 @@
 
 use crate::strings;
 use grasp_ir::PyStr;
+use grasp_syntax::Nested;
 use ruff_python_ast::{Expr, ExprNumberLiteral, ExprStringLiteral, Number, Stmt, StringLiteral};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use sha2::{Digest, Sha256};
@@ -16,6 +17,8 @@ pub struct Source<'s> {
     near: Cell<usize>,
     /// Calls by start and end; none in a string annotation, which is not part of the file.
     calls: Vec<TextRange>,
+    /// How deep `conv` is in an expression.
+    pub nested: Nested,
 }
 
 impl<'s> Source<'s> {
@@ -27,6 +30,7 @@ impl<'s> Source<'s> {
             lines,
             near: Cell::new(0),
             calls,
+            nested: Nested::default(),
         }
     }
 

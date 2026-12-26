@@ -7,6 +7,8 @@ import http.client
 import json
 import os
 import pathlib
+import re
+import socket
 import sys
 import tempfile
 import threading
@@ -79,9 +81,13 @@ class PlaygroundSmokeTests(unittest.TestCase):
         self.assertFalse(server.is_loopback_host("example.com"))
 
         resolved = server.resolve_grasp_binary(str(self.grasp_bin))
-        self.assertEqual(resolved, self.grasp_bin)
+        self.assertEqual(resolved, self.grasp_bin.resolve())
         with self.assertRaises(FileNotFoundError):
             server.resolve_grasp_binary("/nonexistent/path/to/grasp")
+
+        # A URL that is none is refused, not a crash
+        self.assertFalse(server.is_allowed_origin_url("http://127.0.0.1:x", 80))
+        self.assertTrue(server.is_allowed_origin_url("http://127.0.0.1", 80))
 
         # CLI main refuses non-loopback host
         self.assertEqual(server.main(["--host", "0.0.0.0"]), 2)
@@ -285,6 +291,42 @@ class PlaygroundSmokeTests(unittest.TestCase):
             self.assertTrue(tres["passed"], f"grasp test failed for {ex['id']}: {tres}")
 
         self.assertEqual(languages_seen, {"python", "rust", "typescript", "go", "bash"})
+
+    def test_ipv6_loopback(self) -> None:
+        if not socket.has_ipv6:
+            self.skipTest("no IPv6")
+        try:
+            httpd = server.PlaygroundHTTPServer(("::1", 0), self.grasp_bin)
+        except OSError:
+            self.skipTest("no IPv6 loopback address")
+        httpd.server_close()
+
+    def test_fixtures_are_named_for_the_rule_as_it_is_written(self) -> None:
+        rule = """
+rule("No_Eval.v2", error).
+title("No_Eval.v2", "No eval"). why("No_Eval.v2", "w"). fix("No_Eval.v2", "f").
+applies("No_Eval.v2", "*.py").
+scope("No_Eval.v2", M) :- module(M, _, _).
+violation("No_Eval.v2", O, At) :- dynamic(At, eval), call(At, O, _, _).
+"""
+        status, _, body = self._request("POST", "/api/test-fixtures", body={
+            "language": "python",
+            "rule": rule,
+            "good_code": "x = 1\n",
+            "bad_code": "eval('1')\n",
+        })
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertTrue(data["passed"], data)
+        self.assertEqual(data["rule_id"], "No_Eval.v2")
+
+    def test_every_language_can_be_exported(self) -> None:
+        page = (PLAYGROUND_DIR / "static" / "app.js").read_text(encoding="utf-8")
+        found = re.search(r"/\\\.\(([^)]*)\)\$/i\.test\(name\)", page)
+        self.assertIsNotNone(found)
+        extension = re.compile(rf"\.({found.group(1)})$")
+        for suffix in server.ALLOWED_EXTENSIONS:
+            self.assertRegex(f"a{suffix}", extension)
 
     def test_invalid_rule_returns_structured_diagnostic(self) -> None:
         status, _, data = self._request(

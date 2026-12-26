@@ -185,8 +185,8 @@ fn invalid_python_is_rejected() {
 
 #[test]
 fn nesting_past_the_bound_fails() {
-    let ok = format!("x = {}\n", vec!["a"; 190].join(" | "));
-    let bad = format!("x = {}\n", vec!["a"; 210].join(" | "));
+    let ok = format!("x = {}\n", vec!["a"; 2900].join(" | "));
+    let bad = format!("x = {}\n", vec!["a"; 3100].join(" | "));
     assert!(parse("pkg/mod.py", ok.as_bytes()).error.is_none());
     let err = parse("pkg/mod.py", bad.as_bytes())
         .error

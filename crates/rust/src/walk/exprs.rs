@@ -1,9 +1,10 @@
 //! Expressions: paths, calls, macros and their arguments, references and comparisons.
 
 use super::*;
+use grasp_syntax::{Nested, unescape};
 
-/// What stands between a string's quotes, escapes left out.
-pub(super) fn string_content(n: Node<'_>) -> Cow<'_, str> {
+/// What a string says.
+pub(crate) fn string_content(n: Node<'_>) -> Cow<'_, str> {
     let t = n.text();
     let inner = |q: char| {
         let (from, to) = (t.find(q)? + 1, t.rfind(q)?);
@@ -13,23 +14,27 @@ pub(super) fn string_content(n: Node<'_>) -> Cow<'_, str> {
     if n.kind() == Kind::RawStr || !s.contains('\\') {
         return s.into();
     }
-    let mut out = String::with_capacity(s.len());
-    let mut parts = s.split('\\');
-    out.push_str(parts.next().unwrap_or(""));
-    while let Some(p) = parts.next() {
-        let escape = match p.as_bytes().first() {
-            // `\\`: what follows it is not escaped.
-            None => {
-                out.push_str(parts.next().unwrap_or(""));
-                continue;
-            }
-            Some(b'x') => 3,
-            Some(b'u') => p.find('}').map_or(1, |i| i + 1),
-            _ => p.chars().next().map_or(0, char::len_utf8),
-        };
-        out.push_str(p.get(escape..).unwrap_or(""));
+    match s.contains("\\\n") {
+        true => Cow::Owned(unescape(&joined(s)).into_owned()),
+        false => unescape(s),
     }
-    out.into()
+}
+
+/// A string whose lines end in `\`: the next begins at its first word.
+fn joined(s: &str) -> String {
+    let mut parts = s.split("\\\n");
+    let mut out = parts.next().unwrap_or("").to_string();
+    for p in parts {
+        // `\\` before the line's end is a backslash of its own.
+        let slashes = out.bytes().rev().take_while(|b| *b == b'\\').count();
+        if slashes % 2 == 1 {
+            out.push_str("\\\n");
+            out.push_str(p);
+        } else {
+            out.push_str(p.trim_start());
+        }
+    }
+    out
 }
 
 impl Walk {
@@ -83,6 +88,11 @@ impl Walk {
 
     /// An expression's value, as the linker evaluates it.
     pub(super) fn conv(&mut self, n: Node) -> Expr {
+        let x = Nested::down(self, |w| &w.nested, |w| w.value(n));
+        x.unwrap_or(Expr::Unknown)
+    }
+
+    fn value(&mut self, n: Node) -> Expr {
         match n.kind() {
             Kind::Identifier
             | Kind::ScopedIdentifier
@@ -267,6 +277,9 @@ impl Walk {
         };
         for x in elems {
             self.walk(x);
+            if matches!(x.kind(), Kind::Str | Kind::RawStr) {
+                self.inline(x);
+            }
         }
         self.record(n, func, args);
         match strength {
@@ -276,6 +289,24 @@ impl Walk {
         }
         if matches!(name, "panic" | "todo" | "unimplemented" | "unreachable") {
             self.raise(n);
+        }
+    }
+
+    /// `"{a}"` reads `a`, in a macro.
+    fn inline(&mut self, n: Node) {
+        for name in inline_names(n.text()) {
+            let name = self.names.get(name);
+            self.mention(name);
+            self.uses(name, false);
+            let line = n.line();
+            self.ref_of(
+                self.owner,
+                line,
+                self.ctx,
+                None,
+                Expr::Name(name),
+                self.scope,
+            );
         }
     }
 

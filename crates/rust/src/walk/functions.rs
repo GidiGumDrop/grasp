@@ -37,6 +37,7 @@ impl Walk {
             prop: false,
         };
         self.ir.funcs.insert(sym, func);
+        self.symbols.insert(n.start(), sym);
         if let Some(body) = n.get(Field::Body) {
             self.function_body(body, sym, spec.attrs);
         }
@@ -51,36 +52,40 @@ impl Walk {
             .into_iter()
             .flat_map(Node::children)
         {
-            let (names, ann, role) = match p.kind() {
-                Kind::SelfParameter => (vec!["self"], None, Some("self")),
+            let (pattern, ann, role) = match p.kind() {
+                Kind::SelfParameter => (None, None, Some("self")),
                 Kind::Parameter => {
                     let ann = p.get(Field::Type).map(|t| self.ty(t));
-                    let names = p.get(Field::Pattern).map(pattern_names);
-                    (names.unwrap_or_default(), ann, None)
+                    (p.get(Field::Pattern), ann, None)
                 }
                 _ => continue,
             };
-            let single = names.len() == 1;
-            for name in names {
-                let name = self.names.get(name);
-                let ann = if single { ann.clone() } else { None };
-                if let Some(x) = ann.as_ref().filter(|_| role.is_none()) {
-                    self.ref_of(sym, line, "param", Some(name), x.clone(), m);
-                }
+            let names = pattern.map_or(vec!["self"], pattern_names);
+            let whole = pattern.is_none_or(is_name);
+            // One parameter for callers, whatever the names it is taken apart into.
+            let name = match names[..] {
+                [one] if whole => self.names.get(one),
+                _ => self.names.get(pattern.map_or("", Node::text)),
+            };
+            if let Some(x) = ann.as_ref().filter(|_| role.is_none()) {
+                self.ref_of(sym, line, "param", Some(name), x.clone(), m);
+            }
+            for one in names {
+                let one = self.names.get(one);
                 let to = Binding::Param {
-                    sym: self.within(sym, name),
-                    ann: ann.clone(),
+                    sym: self.within(sym, one),
+                    ann: ann.clone().filter(|_| whole),
                     outer: m,
                     role,
                 };
-                self.bind(sym, name, to);
-                params.push(Param {
-                    name,
-                    ann,
-                    role,
-                    has_default: false,
-                });
+                self.bind(sym, one, to);
             }
+            params.push(Param {
+                name,
+                ann,
+                role,
+                has_default: false,
+            });
         }
         params
     }
@@ -143,10 +148,7 @@ impl Walk {
 
     pub(super) fn bind_pattern(&mut self, p: Node, value: Expr, ann: Option<Expr>) {
         let names = pattern_names(p);
-        let simple = matches!(
-            p.kind(),
-            Kind::Identifier | Kind::MutPattern | Kind::RefPattern | Kind::CapturedPattern
-        );
+        let simple = is_name(p);
         let scope = self.scope;
         let mut given = (simple && names.len() == 1).then_some((value, ann));
         for name in names {
@@ -164,8 +166,17 @@ impl Walk {
     }
 }
 
+/// Whether a pattern gives a name to the whole value.
+pub(crate) fn is_name(p: Node) -> bool {
+    match p.kind() {
+        Kind::Identifier | Kind::CapturedPattern => true,
+        Kind::MutPattern | Kind::RefPattern => p.first().is_some_and(is_name),
+        _ => false,
+    }
+}
+
 /// The names a pattern binds.
-fn pattern_names(p: Node<'_>) -> Vec<&str> {
+pub(crate) fn pattern_names(p: Node<'_>) -> Vec<&str> {
     let mut out = vec![];
     let mut todo = vec![p];
     while let Some(n) = todo.pop() {

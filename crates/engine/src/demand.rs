@@ -127,7 +127,7 @@ impl Engine {
                 }
             }
             for s in (0..strata.len()).filter(|&s| strata[s] == round) {
-                self.first_stratum(s);
+                self.first_stratum(s)?;
             }
         }
         self.settle();

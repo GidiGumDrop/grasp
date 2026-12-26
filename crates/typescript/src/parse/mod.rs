@@ -36,19 +36,27 @@ pub enum Kind {
     Namespace,
     Export,
     ExportSpecifier,
+    /// `import a = b.c`
+    ImportEquals,
     // Declarations.
     Function,
     Method,
+    /// A function or method without a body: an overload, or what an interface asks for.
+    Signature,
     Parameters,
     Parameter,
     /// `a?`
     OptionalParameter,
     Class,
+    /// A class that is a value, or has no name.
+    ClassExpression,
     Interface,
     TypeAlias,
     Enum,
     /// The name of one.
     EnumMember,
+    /// `namespace a.b { .. }`
+    Space,
     /// A field of a class or a property of an interface.
     Member,
     /// One name and its value in `const a = 1, b = 2`.
@@ -63,10 +71,16 @@ pub enum Kind {
     Return,
     Throw,
     Catch,
+    /// `for (a of b)`, `for (a in b)`
+    ForEach,
     // Expressions.
     Str,
     Number,
     Template,
+    Object,
+    /// `a: b` in an object.
+    Pair,
+    Array,
     FunctionExpression,
     Arrow,
     /// The word in `import(a)`.
@@ -83,9 +97,13 @@ pub enum Kind {
     As,
     /// `a = b`
     Assign,
+    /// `a += b`
+    Update,
     /// `a === b`, `a < b` and the like.
     Compare,
     Binary,
+    /// `a ? b : c`
+    Choice,
 }
 
 /// What may stand here depends on what it stands in; brackets start over.

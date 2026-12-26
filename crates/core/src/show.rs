@@ -9,7 +9,7 @@ use crate::facts::LANGUAGES;
 use crate::language::language;
 use crate::logic::made_of;
 use crate::options::Args;
-use crate::outcome::Meta;
+use crate::outcome::{Meta, whereabouts};
 use crate::program::Program;
 use crate::rules::{self, RuleSet};
 use crate::source;
@@ -69,8 +69,7 @@ pub fn status(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
     };
     let rules = load(&dir)?;
     let ids = rules.parsed.iter().filter_map(rules::rule_id).count();
-    let known = std::fs::read_to_string(dir.join("baseline.lp")).unwrap_or_default();
-    let known = baseline::read_baseline(&known).map_err(Failure::Rules)?.0;
+    let known = baseline::load(&dir.join("baseline.lp"), false)?.0;
     let known = known.values().sum::<i64>().unsigned_abs() as usize;
     let (ids, known) = (count(ids, "rule"), count(known, "accepted finding"));
     writeln!(out, "{} in {}, {known}", s.bold(&ids), short(&dir))?;
@@ -93,8 +92,7 @@ pub fn status(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
 
 /// How often each rule is broken: all, and by what is not in the baseline.
 fn tally(res: &Outcome, dir: &Path) -> Result<BTreeMap<String, (usize, usize)>, Failure> {
-    let known = std::fs::read_to_string(dir.join("baseline.lp")).unwrap_or_default();
-    let known = baseline::read_baseline(&known).map_err(Failure::Rules)?.0;
+    let known = baseline::load(&dir.join("baseline.lp"), false)?.0;
     let mut out: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for f in &res.violations {
         out.entry(f.rule.clone()).or_default().0 += 1;
@@ -252,7 +250,7 @@ pub fn rule(a: &Args, id: &str, out: &mut dyn Write) -> Result<i32, Failure> {
         s.bold(&format!("Finds {}", count(all, "place")))
     )?;
     for f in found.iter().take(SHOWN) {
-        let place = s.place(&format!("{}:{}", f.path, f.line));
+        let place = s.place(&whereabouts(&f.path, f.line));
         let code = match f.snippet.is_empty() {
             true => readable(&f.subject),
             false => cut(&f.snippet),
@@ -311,11 +309,10 @@ fn all_facts(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
 
 /// The facts of one file, as rules see them.
 fn facts_of(a: &Args, path: &str, out: &mut dyn Write) -> Result<i32, Failure> {
-    let exclude = match find_rules(&a.root) {
+    let exclude = match a.rules.clone().or_else(|| find_rules(&a.root)) {
         Some(dir) => load(&dir)?.exclude,
         None => vec![],
     };
-    let path = path.strip_prefix("./").unwrap_or(path);
     let files = source::from_dir(&a.root, &exclude);
     let Some(text) = files.get(path) else {
         let e = format!(

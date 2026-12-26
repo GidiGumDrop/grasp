@@ -1,11 +1,17 @@
 //! Expressions to IR expressions.
 
 use super::*;
+use grasp_syntax::Nested;
 use ruff_python_ast::{InterpolatedStringElement, Operator};
 
 /// An expression of `src` in the IR. In an annotation, strings are the expressions they quote.
-pub(super) fn conv(src: &Source, names: &mut Names, n: &Expr, ann: bool) -> Ex {
-    grasp_syntax::deep(|| conv_at(src, names, n, ann))
+pub(crate) fn conv(src: &Source, names: &mut Names, n: &Expr, ann: bool) -> Ex {
+    let x = Nested::down(
+        &mut (src, names),
+        |w| &w.0.nested,
+        |w| conv_at(w.0, w.1, n, ann),
+    );
+    x.unwrap_or(Ex::Unknown)
 }
 
 fn conv_at(src: &Source, names: &mut Names, n: &Expr, ann: bool) -> Ex {

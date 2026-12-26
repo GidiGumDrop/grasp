@@ -103,8 +103,16 @@ impl Writer<'_> {
                 }
             }
             _ => {
-                let path = symbol.replace('.', "::");
+                let path = self.path(symbol);
                 let macro_name = symbol.strip_prefix("std.").filter(|n| !n.contains('.'));
+                if path.starts_with("crate::") && self.way == 0 {
+                    let (module, name) = split(self.lang, symbol)?;
+                    return Some(Reach {
+                        import: String::new(),
+                        name: path,
+                        from: Some((module.into(), format!("pub fn {name}() {{}}"))),
+                    });
+                }
                 match (self.way, macro_name) {
                     (0, Some(name)) => reach(String::new(), format!("{name}!")),
                     (0, None) | (1, _) => reach(String::new(), path),
@@ -112,6 +120,16 @@ impl Writer<'_> {
                 }
             }
         }
+    }
+
+    /// How Rust code here names `symbol`: from `crate` on if that is where it is.
+    fn path(&self, symbol: &str) -> String {
+        let own = self.here.split('.').next().unwrap_or_default();
+        let path = match symbol.split_once('.') {
+            Some((of, rest)) if of == own => format!("crate.{rest}"),
+            _ => symbol.into(),
+        };
+        path.replace('.', "::")
     }
 
     fn reach_typescript(&self, symbol: &str) -> Option<Reach> {
@@ -179,8 +197,8 @@ impl Writer<'_> {
             ("go", 0) => format!("import _ \"{name}\""),
             ("bash", 0) => format!("source \"{name}\""),
             ("go", 1) => format!("import \"{name}\""),
-            ("rust", 0) => format!("use {}::it;", name.replace('.', "::").replace('-', "_")),
-            ("rust", 1) => format!("use {};", name.replace('.', "::")),
+            ("rust", 0) => format!("use {}::it;", self.path(name).replace('-', "_")),
+            ("rust", 1) => format!("use {};", self.path(name)),
             _ => return None,
         };
         let stub = || (name.to_string(), "export const it = 1;".to_string());

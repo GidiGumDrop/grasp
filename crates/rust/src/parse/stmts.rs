@@ -30,10 +30,12 @@ impl Parser<'_> {
             _ => {
                 let ended = self.statement_expr()?;
                 // The block's value stands bare, and so does `name! { .. }`.
-                let bare = ended == Some(Kind::MacroCall) || self.kind() == T::CloseBrace;
+                if self.kind() == T::CloseBrace {
+                    return Ok(());
+                }
                 if ended == Some(Kind::Block) || self.eat(T::Semi) {
                     self.close(Kind::ExpressionStatement, open);
-                } else if !bare {
+                } else if ended != Some(Kind::MacroCall) {
                     return Err(Stuck);
                 }
             }
@@ -135,12 +137,12 @@ impl Parser<'_> {
                 self.bump();
                 self.condition()?;
                 self.block()?;
-                self.close(Kind::Other, open);
+                self.close(Kind::Loop, open);
             }
             T::Loop => {
                 self.bump();
                 self.block()?;
-                self.close(Kind::Other, open);
+                self.close(Kind::Loop, open);
             }
             T::For => {
                 self.bump();
@@ -199,6 +201,7 @@ impl Parser<'_> {
         let open = self.open();
         self.bump();
         self.condition()?;
+        self.field(Field::Value);
         self.expect(T::OpenBrace)?;
         self.with_structs(true, |p| {
             while !p.eat(T::CloseBrace) {
@@ -206,7 +209,7 @@ impl Parser<'_> {
             }
             Ok(())
         })?;
-        self.close(Kind::Other, open);
+        self.close(Kind::Match, open);
         Ok(())
     }
 

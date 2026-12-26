@@ -81,6 +81,44 @@ fn runner<'a>(func: Node<'a>) -> &'a str {
     each.unwrap_or(func.text())
 }
 
+/// How a call marks the tests in it, or the one it is: `test.only`, `xdescribe`.
+fn mark(ft: &str) -> Option<&'static str> {
+    let says = |word: &str| ft.split('.').skip(1).any(|part| part == word);
+    if says("only") || matches!(ft, "fit" | "fdescribe") {
+        Some("only")
+    } else if says("skip") || says("todo") || matches!(ft, "xit" | "xtest" | "xdescribe") {
+        Some("skip")
+    } else {
+        None
+    }
+}
+
+/// The name by which a call calls `func`: `?` if it has none.
+fn called<'t>(func: Node<'t>) -> &'t str {
+    let name = match func.kind() {
+        Kind::Access => return func.get(Field::Field).map_or("?", Node::text),
+        Kind::Parenthesized | Kind::As => return func.first().map_or("?", called),
+        // `a!`
+        _ => func.text().trim_end_matches('!'),
+    };
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '#');
+    match name.chars().all(word) {
+        true => name,
+        false => "?",
+    }
+}
+
+/// The `a` of `f(x, { key: "a" })`.
+fn option<'t>(args: Node<'t>, key: &str) -> Option<&'t str> {
+    let options = args.children().nth(1)?;
+    let pair = options.children().find(|p| {
+        let name = p.get(Field::Name).or(p.first());
+        p.kind() == Kind::Pair && name.is_some_and(|n| unquote(n.text()) == key)
+    })?;
+    let value = pair.last().filter(|v| v.kind() == Kind::Str)?;
+    Some(unquote(value.text()))
+}
+
 pub(super) fn catch_how(body: Node) -> &'static str {
     if body.first().is_none() {
         match body.is_explained() {
@@ -113,34 +151,52 @@ pub(super) fn body_of(sym: Sym, text: &str) -> Body<Sym> {
 
 impl Walk {
     pub(super) fn new_expr(&mut self, n: Node) {
+        let Some(ctor) = n.get(Field::Function) else {
+            return self.children(n);
+        };
         if self.want.has(Want::DYNAMIC)
-            && let Some(ctor) = n.get(Field::Function)
             && matches!(
                 ctor.text(),
                 "Function" | "globalThis.Function" | "window.Function"
             )
         {
-            let site = self.sites.of(n);
-            let line = n.line();
-            self.ir.dynamic.push((line, site, "eval"));
+            let place = (n.line(), self.sites.of(n), "eval");
+            self.ir.dynamic.push(place);
         }
-        self.children(n);
+        self.visit(ctor);
+        self.made(n, ctor, false);
+        for k in n.children() {
+            if !k.is(Field::Function) && !k.is(Field::Arguments) {
+                self.visit(k);
+            }
+        }
     }
 
+    /// `a.b.c`: a mention of it, and each three names of it in a row.
     pub(super) fn member_expr(&mut self, n: Node) {
-        if self.want.has(Want::ACCESS)
-            && let (Some(obj), Some(prop)) = (n.get(Field::Value), n.get(Field::Field))
-            && obj.kind() == Kind::Access
-            && let (Some(root), Some(mid)) = (obj.get(Field::Value), obj.get(Field::Field))
-            && (root.kind() == Kind::Identifier || root.text() == "import.meta")
-        {
-            self.ir.access.push(Access {
-                owner: self.owner,
-                line: n.line(),
-                names: [prop, mid, root].map(|n| self.names.get(n.text())),
-            });
+        let whole = self.expr(n);
+        self.refer(n, whole);
+        let mut at = n;
+        while at.kind() == Kind::Access {
+            let (Some(obj), Some(prop)) = (at.get(Field::Value), at.get(Field::Field)) else {
+                return;
+            };
+            if self.want.has(Want::ACCESS)
+                && obj.kind() == Kind::Access
+                && let (Some(root), Some(mid)) = (obj.get(Field::Value), obj.get(Field::Field))
+                && (root.kind() == Kind::Identifier || root.text() == "import.meta")
+            {
+                self.ir.access.push(Access {
+                    owner: self.at.owner,
+                    line: at.line(),
+                    names: [prop, mid, root].map(|n| self.names.get(n.text())),
+                });
+            }
+            at = obj;
         }
-        self.children(n);
+        if at.kind() != Kind::Identifier {
+            self.visit(at);
+        }
     }
 
     pub(super) fn call(&mut self, n: Node) {
@@ -148,7 +204,6 @@ impl Walk {
             return;
         };
         let ft = func.text();
-        let name = ft.rsplit('.').next().unwrap_or(ft);
         let site = self.sites.of(n);
         let line = n.line();
         if self.want.has(Want::DYNAMIC) {
@@ -176,98 +231,78 @@ impl Walk {
         if self.want.0 & (Want::ROUTES | Want::REQUESTS) != 0 {
             self.record_http(n, ft, line, site);
         }
+        // Everything in `describe.only(..)` is marked.
+        let ft = runner(func);
+        let group = matches!(
+            ft.split('.').next(),
+            Some("describe" | "suite" | "context" | "fdescribe" | "xdescribe")
+        );
+        let before = self.marked;
+        if group {
+            self.marked = mark(ft).or(before);
+        }
+        self.made(n, func, owned_test);
+        self.marked = before;
+    }
+
+    /// The call or `new` that `n` is, of `func`, with its arguments, which a test has `read`.
+    fn made(&mut self, n: Node, func: Node, read: bool) {
+        let name = called(func);
+        let (line, site) = (n.line(), self.sites.of(n));
         if self.want.has(Want::NAMES) {
             let called = self.names.get(name);
             self.ir.mentioned.insert(called);
             self.ir.names.insert(called);
         }
-        let need_call = self.want.has(Want::CALLS);
-        let need_args = self.want.has(Want::ARGS);
-        let need_flow = self.want.has(Want::FLOW);
-        let mut cargs = vec![];
-        if let Some(args) = n.get(Field::Arguments) {
+        let mut args = vec![];
+        if let Some(list) = n.get(Field::Arguments) {
             // Before the values in a tagged template comes its text.
-            let before = usize::from(args.kind() == Kind::Template);
-            for (i, a) in args.children().enumerate().map(|(i, a)| (i + before, a)) {
-                if need_args {
-                    cargs.push((ArgKey::Pos(i), self.expr(a)));
+            let before = usize::from(list.kind() == Kind::Template);
+            for (i, a) in list.children().enumerate().map(|(i, a)| (i + before, a)) {
+                if self.want.has(Want::ARGS) {
+                    args.push((ArgKey::Pos(i), self.expr(a)));
                 }
-                if !owned_test {
-                    if need_flow {
-                        let dst = format!("input({},{i})", self.at(line, site));
-                        let srcs = self.flow_sources(a);
-                        grasp_syntax::push_flows(&mut self.ir, &dst, srcs);
-                    }
+                if !read {
+                    self.flow_to(format!("input({},{i})", self.place(line, site)), a);
                     self.visit(a);
                 }
             }
         }
-        if need_call {
+        if self.want.has(Want::CALLS) {
             let func = self.expr(func);
             self.ir.calls.push(Call {
                 site,
                 line,
-                owner: self.owner,
-                ctx: "body",
-                param: None,
+                owner: self.at.owner,
+                ctx: self.at.ctx,
+                param: self.at.param,
                 name: self.names.get(name),
                 func,
-                args: cargs,
-                scope: self.scope,
+                args,
+                scope: self.at.look,
             });
         }
     }
 
-    pub(super) fn flow_sources(&mut self, n: Node) -> Vec<(String, &'static str)> {
-        match n.kind() {
-            Kind::Identifier => vec![(self.local(n.text()), "copy")],
-            Kind::Call => {
-                let s = self.sites.of(n);
-                vec![(format!("result({})", self.at(n.line(), s)), "copy")]
-            }
-            Kind::Access => {
-                let mut out = vec![];
-                if let Some(prop) = n.get(Field::Field) {
-                    out.push((format!("field(\"any\",{})", quote(prop.text())), "copy"));
-                }
-                if let Some(obj) = n.get(Field::Value) {
-                    for (src, _) in self.flow_sources(obj) {
-                        out.push((src, "derived"));
-                    }
-                }
-                out
-            }
-            Kind::Parenthesized | Kind::Await | Kind::As => {
-                n.first().map_or_else(Vec::new, |k| self.flow_sources(k))
-            }
-            Kind::Compare | Kind::Binary | Kind::Template | Kind::Subscript => {
-                let mut out = vec![];
-                for k in n.children() {
-                    for (src, _) in self.flow_sources(k) {
-                        out.push((src, "derived"));
-                    }
-                }
-                out
-            }
-            _ => vec![],
-        }
-    }
-
     pub(super) fn assign_expr(&mut self, n: Node) {
-        if self.want.has(Want::FLOW)
-            && let (Some(l), Some(r)) = (n.get(Field::Left), n.get(Field::Right))
-            && l.kind() == Kind::Identifier
-        {
-            let dst = self.local(l.text());
-            let srcs = self.flow_sources(r);
-            grasp_syntax::push_flows(&mut self.ir, &dst, srcs);
+        if let (Some(l), Some(r)) = (n.get(Field::Left), n.get(Field::Right)) {
+            self.flow_from(l, r);
+            if n.kind() == Kind::Assign {
+                self.common_export(l, r);
+            }
         }
         // `test.only = (name, f) => it.only(name, wrapped(f))` focuses nothing by itself.
         let field = n.get(Field::Left).and_then(|l| l.get(Field::Field));
         let only = field.is_some_and(|f| f.text() == "only");
         let before = self.defines_only;
         self.defines_only |= only;
-        self.children(n);
+        for k in n.children() {
+            match k.kind() {
+                // `{a: b} = c` gives nothing to a field.
+                Kind::Object if k.is(Field::Left) => self.children(k),
+                _ => self.visit(k),
+            }
+        }
         self.defines_only = before;
     }
 
@@ -276,22 +311,32 @@ impl Walk {
             && let (Some(left), Some(right)) = (n.get(Field::Left), n.get(Field::Right))
         {
             let (left, right) = (vec![self.expr(left)], vec![self.expr(right)]);
-            self.ir.compares.push(Compare {
-                owner: self.owner,
-                line: n.line(),
-                left,
-                right,
-                scope: self.scope,
-            });
+            for (left, right) in [(left.clone(), right.clone()), (right, left)] {
+                self.ir.compares.push(Compare {
+                    owner: self.at.owner,
+                    line: n.line(),
+                    left,
+                    right,
+                    scope: self.at.look,
+                });
+            }
         }
         self.children(n);
     }
 
     fn record_test(&mut self, n: Node, ft: &str) -> bool {
-        if !matches!(
-            ft,
-            "test" | "it" | "test.skip" | "it.skip" | "xit" | "test.only" | "it.only" | "test.todo"
-        ) {
+        let runs = matches!(
+            ft.split('.').next(),
+            Some("test" | "it" | "xit" | "xtest" | "fit")
+        );
+        let mut marks = ft.split('.').skip(1);
+        let own = |m: &str| {
+            matches!(
+                m,
+                "skip" | "only" | "todo" | "concurrent" | "sequential" | "fails" | "failing"
+            )
+        };
+        if !runs || !marks.all(own) {
             return false;
         }
         let Some(args) = n.get(Field::Arguments) else {
@@ -327,17 +372,17 @@ impl Walk {
             self.ir.bodies.push(body_of(tsym, cb_text));
         }
         if self.want.has(Want::SKIPPED) {
-            if ft.contains("only") && !self.defines_only {
-                self.ir.skipped.push((tsym, "only"));
-            } else if ft.contains("skip") || ft == "xit" || ft == "test.todo" {
-                self.ir.skipped.push((tsym, "skip"));
+            match mark(ft).or(self.marked) {
+                Some("only") if self.defines_only => {}
+                Some(how) => self.ir.skipped.push((tsym, how)),
+                None => {}
             }
         }
-        let prev = std::mem::replace(&mut self.owner, tsym);
+        let prev = std::mem::replace(&mut self.at.owner, tsym);
         for a in args.children() {
             self.visit(a);
         }
-        self.owner = prev;
+        self.at.owner = prev;
         true
     }
 
@@ -357,7 +402,7 @@ impl Walk {
         {
             if ft.starts_with("app.") || ft.starts_with("router.") {
                 self.ir.routes.push((
-                    self.names[self.owner].to_string(),
+                    self.names[self.at.owner].to_string(),
                     method.into(),
                     canonical_path(raw),
                 ));
@@ -367,9 +412,14 @@ impl Walk {
                     .push((line, site, method.into(), canonical_path(raw)));
             }
         } else if ft == "fetch" && (raw.starts_with('/') || raw.starts_with("http")) {
-            self.ir
-                .requests
-                .push((line, site, "get".into(), canonical_path(raw)));
+            let method = option(args, "method").and_then(http_method);
+            let request = (
+                line,
+                site,
+                method.unwrap_or("get").into(),
+                canonical_path(raw),
+            );
+            self.ir.requests.push(request);
         }
     }
 }

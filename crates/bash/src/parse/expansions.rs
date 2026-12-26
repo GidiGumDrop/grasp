@@ -131,6 +131,9 @@ impl Parser<'_> {
         if self.at(0) == b'}' {
             return Ok(());
         }
+        if self.done() {
+            return Err(Stuck);
+        }
         let start = self.pos;
         while self.pos < start + 2 && b":-=?+#%/^,@*".contains(&self.at(0)) {
             self.pos += 1;
@@ -156,7 +159,7 @@ impl Parser<'_> {
             // One of these at a time, with the text before it.
             while !matches!(self.at(0), b'}' | b'"' | b'`')
                 && !(self.at(0) == b'\'' && quotes)
-                && !(self.at(0) == b'$' && self.expands(quoted))
+                && !(self.at(0) == b'$' && self.expands(!quotes))
             {
                 if self.at(0) == b'\\' {
                     self.pos += 1;

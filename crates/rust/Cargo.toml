@@ -9,4 +9,5 @@ publish.workspace = true
 grasp-ir.workspace = true
 grasp-syntax.workspace = true
 memchr.workspace = true
+rustc-hash.workspace = true
 sha2.workspace = true

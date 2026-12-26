@@ -1,5 +1,6 @@
 //! Load and statically validate .lp rule files before anything is solved.
 
+use crate::declared::Declared;
 use crate::reads::{Uses, constant, reads};
 use crate::source::rule_files;
 use grasp_engine::read;
@@ -54,6 +55,19 @@ impl RuleSet {
     /// Line `line` of the joined text as `file:line`.
     pub fn place(&self, line: usize) -> String {
         place(&self.files, &self.sizes, line)
+    }
+
+    /// What the engine says, with the file its line is in.
+    pub(crate) fn told(&self, e: String) -> String {
+        told(&self.files, &self.sizes, e)
+    }
+}
+
+fn told(files: &[String], sizes: &[usize], e: String) -> String {
+    let said = e.strip_prefix("line ").and_then(|r| r.split_once(": "));
+    match said.map(|(n, rest)| (n.parse(), rest)) {
+        Some((Ok(n), rest)) => format!("{}: {rest}", place(files, sizes, n)),
+        _ => e,
     }
 }
 
@@ -250,11 +264,21 @@ struct Program {
 pub fn validate(sources: Vec<(String, String)>) -> Result<RuleSet, String> {
     let mut prog = Program::default();
     let (mut parsed, mut sizes) = (vec![], vec![]);
+    // Editors on Windows can begin a file with a mark that is no part of it.
+    let own = |(name, text): (String, String)| match text.strip_prefix('\u{feff}') {
+        Some(text) => (name, text.to_string()),
+        None => (name, text),
+    };
+    let sources: Vec<(String, String)> = sources.into_iter().map(own).collect();
     for (name, text) in &sources {
         let before: usize = sizes.iter().sum();
         sizes.push(text.matches('\n').count() + 1);
         match read::parse(text) {
-            Err(e) => prog.errors.push(format!("{name}: {e}")),
+            Err(e) => prog.errors.push(told(
+                std::slice::from_ref(name),
+                &sizes[sizes.len() - 1..],
+                e,
+            )),
             Ok(rules) => {
                 for r in &rules {
                     statement(&mut prog, &format!("{name}:{}", r.line), r);
@@ -267,10 +291,17 @@ pub fn validate(sources: Vec<(String, String)>) -> Result<RuleSet, String> {
         }
     }
     known_uses(&mut prog);
+    let files: Vec<String> = sources.iter().map(|(n, _)| n.clone()).collect();
+    let mut declared = Declared::default();
+    for r in &parsed {
+        declared.note(r, &place(&files, &sizes, r.line), &mut prog.errors);
+    }
+    for r in &parsed {
+        declared.check(r, &place(&files, &sizes, r.line), &mut prog.errors);
+    }
     parsed.retain(|r| !turned_off(&prog.off, r));
     let [used, used_base] = reads(&parsed, &prog.external);
     check_meta(&mut prog);
-    let files: Vec<String> = sources.iter().map(|(n, _)| n.clone()).collect();
     let text = sources
         .iter()
         .map(|(_, t)| t.as_str())
@@ -280,14 +311,7 @@ pub fn validate(sources: Vec<(String, String)>) -> Result<RuleSet, String> {
         && let Err(e) = grasp_engine::Engine::from_rules(parsed.clone())
     {
         // unsafe variables and unstratified negation, across files
-        let msg = match e.strip_prefix("line ").and_then(|r| r.split_once(": ")) {
-            Some((n, rest)) if n.parse::<usize>().is_ok() => {
-                let idx = n.parse::<usize>().expect("checked ok above");
-                format!("{}: {rest}", place(&files, &sizes, idx))
-            }
-            _ => e,
-        };
-        prog.errors.push(msg);
+        prog.errors.push(told(&files, &sizes, e));
     }
     if !prog.errors.is_empty() {
         return Err(prog.errors.join("\n"));

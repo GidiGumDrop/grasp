@@ -178,11 +178,19 @@ pub fn decode(buf: &[u8]) -> Result<Vec<Occurrence>, String> {
 
 pub fn load(path: &Path) -> Result<Vec<Occurrence>, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    decode(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+    match decode(&bytes) {
+        Ok(occs) if occs.is_empty() => {
+            Err(format!("{}: there are no symbols in it", path.display()))
+        }
+        done => done.map_err(|e| format!("{}: {e}", path.display())),
+    }
 }
 
-/// Convert SCIP occurrences into grasp external JSONL lines (`scip_def/3` and `scip_ref/3`).
-pub fn to_jsonl(occs: &[Occurrence], commit: Option<&str>) -> String {
+/// What an index gives facts for.
+pub const PREDICATES: [&str; 2] = ["scip_def", "scip_ref"];
+
+/// Convert SCIP occurrences into grasp external JSONL lines for `preds`, some of `PREDICATES`.
+pub fn to_jsonl(occs: &[Occurrence], preds: &[&str], commit: Option<&str>) -> String {
     let mut out = String::new();
     if let Some(c) = commit {
         out.push_str(&format!(
@@ -190,11 +198,18 @@ pub fn to_jsonl(occs: &[Occurrence], commit: Option<&str>) -> String {
             crate::json::escape_str(c)
         ));
     }
+    // An index speaks for them also when it has none of one kind.
+    for p in preds {
+        out.push_str(&format!("{{\"provides\": \"{p}\"}}\n"));
+    }
     for o in occs {
         if o.is_import() {
             continue;
         }
-        let pred = if o.is_def() { "scip_def" } else { "scip_ref" };
+        let pred = PREDICATES[usize::from(!o.is_def())];
+        if !preds.contains(&pred) {
+            continue;
+        }
         out.push_str(&format!(
             "{{\"fact\": \"{pred}\", \"args\": [\"{}\", {}, \"{}\"]}}\n",
             crate::json::escape_str(&o.path),
@@ -249,8 +264,11 @@ mod tests {
         assert_eq!(occs[0].path, "src/foo/bar.py");
         assert_eq!(occs[0].line, 5);
         assert!(occs[0].is_def());
-        let jsonl = to_jsonl(&occs, Some("abc123"));
+        let jsonl = to_jsonl(&occs, &PREDICATES, Some("abc123"));
         assert!(jsonl.contains("\"commit\": \"abc123\""));
         assert!(jsonl.contains("\"fact\": \"scip_def\""));
+        assert!(jsonl.contains("\"provides\": \"scip_ref\""));
+        let jsonl = to_jsonl(&occs, &["scip_ref"], None);
+        assert_eq!(jsonl, "{\"provides\": \"scip_ref\"}\n");
     }
 }

@@ -6,6 +6,7 @@ use crate::cli::{Failure, find_rules};
 use crate::json::Json;
 use crate::logic::{Values, made_of, narrowed, ordered, text, visible};
 use crate::options::Args;
+use crate::reads::literals;
 use crate::rules::{self, RuleSet};
 use crate::serve;
 use crate::show;
@@ -57,6 +58,11 @@ fn body(question: &str) -> Result<Vec<Lit>, String> {
     Ok(first.map(|r| r.body).unwrap_or_default())
 }
 
+/// Whether `line` concludes something, not only asks. In a text, `:-` says nothing.
+fn is_statement(line: &str) -> bool {
+    line.contains(":-") && body(line.trim_end_matches('.')).is_err()
+}
+
 impl Asking<'_> {
     /// The rules, with `more` as another file of them.
     fn load(&self, more: &str) -> Result<RuleSet, Failure> {
@@ -84,7 +90,13 @@ impl Asking<'_> {
             false => format!("{ANSWER}({})", variables.join(",")),
         };
         let rules = self.load(&format!("{head} :- {asked}\n."))?;
-        if self.a.base.is_none() && asked.contains("was(") {
+        let earlier = |r: &Rule| literals(&r.body).iter().any(|(p, _)| p.starts_with("was "));
+        if self.a.base.is_none()
+            && rules
+                .parsed
+                .iter()
+                .any(|r| r.head.name == ANSWER && earlier(r))
+        {
             let e = "was(..) is about an earlier revision: say which with --base REV";
             return Err(Failure::Usage(e.into()));
         }
@@ -154,7 +166,6 @@ pub(crate) fn place(e: &Engine, id: Id) -> Option<(&str, u32)> {
 fn held<'e>(a: &Args, e: &'e Engine, name: &str, arity: usize) -> Vec<&'e [Id]> {
     let mut rows = e.rows(name, arity);
     if let Some(path) = &a.path {
-        let path = path.strip_prefix("./").unwrap_or(path);
         let here = |id: &Id| place(e, *id).is_some_and(|(p, _)| p == path);
         rows.retain(|row| row.iter().any(here));
     }
@@ -329,7 +340,7 @@ impl Asking<'_> {
                 };
                 show::facts(&about, out).map(drop)
             }
-            _ if line.contains(":-") => self.keep(line),
+            _ if is_statement(line) => self.keep(line),
             _ => self.answer(line, out),
         }
     }

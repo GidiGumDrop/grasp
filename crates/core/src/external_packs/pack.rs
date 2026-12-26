@@ -17,10 +17,6 @@ const FILES: usize = 1000;
 const FILE_BYTES: u64 = 256 * 1024;
 const ALL_BYTES: u64 = 4 * 1024 * 1024;
 const PATH: usize = 200;
-/// The deepest brackets and the most arithmetic of one statement. Reading a rule takes stack for
-/// each, and running out of it would end grasp without a word.
-const NESTED: usize = 50;
-const OPERATORS: usize = 200;
 
 /// The files of a pack, as they are read.
 #[derive(Default)]
@@ -79,42 +75,6 @@ pub fn check_path(path: &str) -> Result<(), String> {
             "`{}` is no path for a pack's file",
             path.escape_debug()
         ));
-    }
-    Ok(())
-}
-
-/// Whether a rule file can be read at all: no statement goes too deep.
-fn check_depth(text: &str) -> Result<(), String> {
-    let (mut depth, mut operators) = (0usize, 0);
-    let mut rest = text;
-    while let Some(c) = rest.chars().next() {
-        let skipped = if let Some(comment) = rest.strip_prefix("%*") {
-            comment.find("*%").map_or(rest.len(), |n| n + 4)
-        } else if c == '%' {
-            rest.find('\n').unwrap_or(rest.len())
-        } else if c == '"' {
-            let mut escaped = false;
-            let end = rest[1..].find(|c| {
-                let ends = c == '"' && !escaped;
-                escaped = c == '\\' && !escaped;
-                ends
-            });
-            end.map_or(rest.len(), |n| n + 2)
-        } else {
-            match c {
-                '(' | '{' => depth += 1,
-                ')' | '}' => depth = depth.saturating_sub(1),
-                '+' | '-' | '*' | '/' | '\\' => operators += 1,
-                '.' => (depth, operators) = (0, 0),
-                _ => {}
-            }
-            c.len_utf8()
-        };
-        if depth > NESTED || operators > OPERATORS {
-            let line = text[..text.len() - rest.len()].matches('\n').count() + 1;
-            return Err(format!("line {line}: this statement goes too deep"));
-        }
-        rest = &rest[skipped..];
     }
     Ok(())
 }
@@ -225,7 +185,6 @@ impl Pack {
                 if text.chars().any(is_hidden) {
                     return Err(format!("{path} has hidden characters"));
                 }
-                check_depth(&text).map_err(|e| format!("{path}: {e}"))?;
                 sources.push((path.clone(), text));
             }
         }
@@ -387,12 +346,15 @@ p_bad(S) :- dynamic(S, eval).
             ("exclude(\"src/*\").", "`exclude` is for the project"),
             ("off(\"p-a\").", "`off` is for the project"),
             ("own(S) :- dynamic(S, eval).", "has to start with `p_`"),
-            ("violation(\"no-eval\", S, S) :- p_bad(S).", "own rules"),
             (
-                "p_id(\"no-eval\"). violation(R, S, S) :- p_bad(S), p_id(R).",
-                "",
+                "violation(\"no-eval\", S, S) :- p_bad(S).",
+                "no rule(..) declares",
             ),
-            ("title(\"no-eval\", \"T\").", "own rules"),
+            (
+                "p_id(S, \"no-eval\") :- p_bad(S). violation(R, S, S) :- p_id(S, R).",
+                "own rules",
+            ),
+            ("title(\"no-eval\", \"T\").", "no rule(..) declares"),
             ("target(S, S) :- p_bad(S).", "rules may not derive `target`"),
             ("p_x(S) :- own(S).", "nothing defines own/1"),
             ("% \u{202e}", "hidden characters"),
@@ -439,21 +401,6 @@ p_bad(S) :- dynamic(S, eval).
         assert!(all.admit("A.lp", true, 1).is_err());
         assert!(all.admit("b.lp", false, 1).is_err());
         assert!(all.admit("c.lp", true, FILE_BYTES + 1).is_err());
-    }
-
-    #[test]
-    fn a_statement_cannot_use_up_the_stack() {
-        for (open, one, close) in [("(", "1", ")"), ("-", "1", ""), ("1+", "1", "")] {
-            let deep = |n| format!("p_x({}{one}{}).", open.repeat(n), close.repeat(n));
-            assert!(check_depth(&deep(20).repeat(100)).is_ok(), "{open}");
-            let text = format!("% (\n\n{}", deep(100_000));
-            let e = check_depth(&text).expect_err(open);
-            assert!(e.starts_with("line 3: "), "{e}");
-        }
-        let quoted = "(-\\\"".repeat(1000);
-        for text in [format!("p_x(\"{quoted}\")."), format!("%* {quoted}\n *%")] {
-            assert!(check_depth(&text).is_ok());
-        }
     }
 
     #[test]

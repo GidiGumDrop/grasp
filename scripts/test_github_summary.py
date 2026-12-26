@@ -204,6 +204,34 @@ class SanitizationAndPathTests(unittest.TestCase):
 
 
 class SummaryAndAnnotationRenderTests(unittest.TestCase):
+    def test_long_subjects_are_cut_after_they_are_read(self) -> None:
+        name = "a" * 300
+        shown = gs.readable_subject(f"('','{name}','eval')")
+        self.assertTrue(shown.startswith("aaa"), shown)
+        self.assertLessEqual(len(shown), gs.MAX_SNIPPET_CHARS)
+
+    def test_what_a_change_took_out_is_not_annotated_where_other_code_is_now(self) -> None:
+        gone = {
+            "rule": "no-removal", "severity": "error", "title": "Kept", "why": "", "fix": "",
+            "subject": "f", "path": "src/a.py", "line": 7, "snippet": "def f():", "old": True,
+        }
+        report = _sample_report(exit=1, new=[gone])
+        [line] = gs.render_annotations(report, 1, gs.RunContext()).lines
+        self.assertNotIn("file=", line)
+        self.assertIn("src/a.py:7 (before this change)", line)
+        self.assertIn("before this change", gs.render_markdown_summary(report, 1, gs.RunContext()))
+        self.assertIn("before this change", gs.render_text_report(report, 1, gs.RunContext()))
+
+    def test_parse_errors_are_annotated_at_their_line(self) -> None:
+        report = _sample_report(exit=2, parse_errors=["src/a.py: SyntaxError: line 12"])
+        [line] = gs.render_annotations(report, 2, gs.RunContext()).lines
+        self.assertIn("file=src/a.py,line=12", line)
+
+    def test_a_file_that_cannot_be_read_is_no_violation(self) -> None:
+        with redirect_stderr(io.StringIO()):
+            code = gs.main(["render", "--input", "/nonexistent/report.json"])
+        self.assertEqual(code, 2)
+
     def test_rich_summary_includes_all_required_sections(self) -> None:
         report = _sample_report(
             exit=1,

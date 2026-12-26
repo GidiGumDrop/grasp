@@ -72,7 +72,7 @@ impl Parser<'_> {
                 self.inside(choice, Self::assign)?;
                 self.expect(T::Colon)?;
                 self.assign()?;
-                self.close(Kind::Other, open);
+                self.close(Kind::Choice, open);
             }
             T::Assign => {
                 self.field(Field::Left);
@@ -82,9 +82,11 @@ impl Parser<'_> {
                 self.close(Kind::Assign, open);
             }
             T::Update => {
+                self.field(Field::Left);
                 self.bump();
                 self.assign()?;
-                self.close(Kind::Other, open);
+                self.field(Field::Right);
+                self.close(Kind::Update, open);
             }
             _ => {}
         }
@@ -150,7 +152,7 @@ impl Parser<'_> {
                 };
                 self.bump();
                 if !self.eat(T::Const) {
-                    self.type_()?;
+                    self.type_node()?;
                 }
                 self.close(kind, open);
                 continue;
@@ -173,7 +175,7 @@ impl Parser<'_> {
             T::Less if !self.jsx => {
                 self.bump();
                 if !self.eat(T::Const) {
-                    self.type_()?;
+                    self.type_node()?;
                 }
                 self.close_angle()?;
                 grasp_syntax::deep(|| self.unary())?;
