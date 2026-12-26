@@ -7,7 +7,7 @@
 
 grasp learns conventions from existing code and saves them as readable, tested rules.
 The same rule tells an agent what to do before an edit and tells CI whether the edit passed.
-It runs locally on Python, Rust, TypeScript, JavaScript and Go.
+It runs locally on Python, Rust, TypeScript, JavaScript, Go and Bash.
 
 [![CI](https://github.com/GidiGumDrop/grasp/actions/workflows/ci.yml/badge.svg)](https://github.com/GidiGumDrop/grasp/actions/workflows/ci.yml)
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-gidigumdrop-grasp-5aea3a9e/badge.svg)](https://www.tensorblock.co/mcp/servers/github-gidigumdrop-grasp-5aea3a9e)
@@ -86,7 +86,7 @@ The last two commands apply to the [demo project](docs/demo/). Substitute any ID
 
 - [Authoring guide](docs/authoring.md) and [20 recipes](docs/cookbook.md)
 - [Community packs](docs/packs.md) and [learning from Git history](docs/learning.md)
-- [Fact reference](FACTS.md) and [language model](docs/schema.md)
+- [Fact reference](FACTS.md), [language model](docs/schema.md) and [shell scripts](docs/bash.md)
 - [Configuration, baselines, caching and external facts](docs/guide.md)
 
 ## What can it miss?

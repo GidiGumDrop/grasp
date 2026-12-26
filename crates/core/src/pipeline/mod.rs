@@ -16,7 +16,7 @@ mod unit;
 
 use crate::args::ArgReads;
 use crate::facts::{LANGUAGES, Patterns};
-use crate::program::{Manifests, is_manifest, language};
+use crate::program::{Manifests, is_manifest};
 use data::{Data, Span};
 use grasp_engine::batch::Batch;
 use grasp_engine::demand::Units;
@@ -127,7 +127,7 @@ pub(crate) fn run(side: &Side, mut tree: Tree) -> Result<(Rows, Done), String> {
     rows.spans = all.iter().map(|r| r.rows).filter(|r| r.1 > 0).collect();
     rows.data = Some(data);
     done.facts = all.iter().map(|r| r.facts as usize).sum();
-    all.sort_by_key(|r| lang(&r.path)); // files are reported language by language
+    all.sort_by_key(|r| r.lang); // files are reported language by language
     done.broken = all
         .iter()
         .filter_map(|r| Some(format!("{}: {}", r.path, r.error.as_ref()?)))
@@ -135,9 +135,9 @@ pub(crate) fn run(side: &Side, mut tree: Tree) -> Result<(Rows, Done), String> {
     Ok((rows, done))
 }
 
-fn lang(path: &str) -> u8 {
-    let l = language(path);
-    LANGUAGES.iter().position(|x| *x == l).unwrap_or(0) as u8
+/// A language by its number in `LANGUAGES`.
+fn number(lang: &str) -> u8 {
+    LANGUAGES.iter().position(|x| *x == lang).unwrap_or(0) as u8
 }
 
 /// A record per file, from the saved state where that knows the file, and the files whose
@@ -154,15 +154,18 @@ fn records(
         .collect();
     let (mut records, mut stale) = (vec![], vec![]);
     for (i, f) in tree.files.iter().enumerate() {
-        let module = names.module(&f.path);
+        let lang = f.lang.unwrap_or_default();
+        let module = names.module(&f.path, lang);
+        let lang = number(lang);
         let mut r = Record {
             path: f.path.clone(),
+            lang,
             ..Record::default()
         };
         if let (Some(s), Some(&o)) = (saved.as_mut(), by_path.get(&f.path)) {
             s.now[o] = Some(i);
             // A manifest can rename a module whose file did not change.
-            if s.state.files[o].module == module {
+            if s.state.files[o].module == module && s.state.files[o].lang == lang {
                 r = s.state.files[o].clone();
             }
         }

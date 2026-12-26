@@ -3,6 +3,7 @@
 
 use crate::check::{Meta, Outcome, Session};
 use crate::cli::{Failure, load, outcome, rules_dir};
+use crate::language::{known_as, language};
 use crate::options::Args;
 use crate::rules::RuleSet;
 use crate::source::{self, Files, glob};
@@ -13,8 +14,8 @@ use std::path::{Path, PathBuf};
 
 const EXCERPT_LINES: usize = 14;
 
-/// Source of the definition at `line`, decorators included.
-fn excerpt(root: &Path, files: &Files, path: &str, line: i64) -> Vec<String> {
+/// Source of the definition at `line`, decorators included, and the language it is in.
+fn excerpt(root: &Path, files: &Files, path: &str, line: i64) -> (Vec<String>, &'static str) {
     let owned;
     let src: &[u8] = if let Some(s) = files.get(path) {
         s
@@ -22,27 +23,21 @@ fn excerpt(root: &Path, files: &Files, path: &str, line: i64) -> Vec<String> {
         owned = b;
         &owned
     } else {
-        return vec![];
+        return Default::default();
     };
-    let Some((start, end)) = usize::try_from(line).ok().and_then(|l| {
-        if path.ends_with(".rs") {
-            grasp_rust::definition(src, l)
-        } else if path.ends_with(".go") {
-            grasp_go::definition(src, l)
-        } else if grasp_typescript::is_source(path) {
-            grasp_typescript::definition(src, path, l)
-        } else {
-            grasp_python::definition(src, l)
-        }
+    let lang = language(path, src).unwrap_or_default();
+    let Some((start, end)) = usize::try_from(line).ok().and_then(|l| match lang {
+        "rust" => grasp_rust::definition(src, l),
+        "go" => grasp_go::definition(src, l),
+        "typescript" => grasp_typescript::definition(src, path, l),
+        "bash" => grasp_bash::definition(src, l),
+        _ => grasp_python::definition(src, l),
     }) else {
-        return vec![];
+        return (vec![], lang);
     };
     let text = String::from_utf8_lossy(src);
-    text.lines()
-        .skip(start - 1)
-        .take(end + 1 - start)
-        .map(str::to_string)
-        .collect()
+    let lines = text.lines().skip(start - 1).take(end + 1 - start);
+    (lines.map(str::to_string).collect(), lang)
 }
 
 /// How many leading directories two paths share.
@@ -67,7 +62,7 @@ fn example(
     near.truncate(40);
     let rank = |s: &String| {
         let (p, line) = &locations[s];
-        let n = excerpt(root, files, p, *line).len();
+        let n = excerpt(root, files, p, *line).0.len();
         (
             n > EXCERPT_LINES,
             std::cmp::Reverse(shared(p, here)),
@@ -97,9 +92,21 @@ fn entry(out: &mut dyn Write, s: Style, id: &str, m: &Meta, kind: &str) -> Resul
     Ok(())
 }
 
+/// The names of the file that is asked about, when one is.
+fn asked(a: &Args) -> Option<Vec<String>> {
+    let path = a.path.as_ref()?;
+    Some(known_as(path, &source::head(&a.root.join(path))))
+}
+
+/// Whether a rule's `applies` means a file of one of these names.
+fn means(pattern: &str, names: &Option<Vec<String>>) -> bool {
+    names.iter().flatten().any(|n| glob(pattern, n))
+}
+
 /// Keep the most local information first. A budget drops whole entries only.
 fn compact(a: &Args, res: &Outcome, out: &mut dyn Write) -> Result<(), Failure> {
     let path = a.path.as_deref();
+    let names = asked(a);
     let here = |id: &str| {
         res.violations
             .iter()
@@ -110,7 +117,7 @@ fn compact(a: &Args, res: &Outcome, out: &mut dyn Write) -> Result<(), Failure> 
     let mut rows = vec![];
     for (entries, advice) in [(&res.meta, false), (&res.advice, true)] {
         for (id, m) in entries {
-            let applies = |g: &&String| path.is_none_or(|p| glob(g, p));
+            let applies = |g: &&String| names.is_none() || means(g, &names);
             let Some(specific) = m.applies.iter().filter(applies).map(|g| g != "*").max() else {
                 if path.is_some() {
                     continue;
@@ -185,12 +192,12 @@ pub fn spec(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Res
         return compact(a, &res, out).map(|_| 0);
     }
     let style = Style::of(a);
+    let names = asked(a);
+    let applies = |m: &Meta| names.is_none() || m.applies.iter().any(|g| means(g, &names));
     let here = a.path.as_deref().unwrap_or("");
     let here = here.rsplit_once('/').map_or(here, |(d, _)| d);
     for (rid, m) in &res.meta {
-        if let Some(p) = &a.path
-            && !m.applies.iter().any(|g| glob(g, p))
-        {
+        if !applies(m) {
             continue;
         }
         entry(out, style, rid, m, &m.severity)?;
@@ -206,16 +213,7 @@ pub fn spec(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Res
             .unwrap_or_default();
         if !found.is_empty() && !a.no_examples {
             let (p, line) = example(&a.root, &files, &res.locations, &found, here);
-            let code = excerpt(&a.root, &files, &p, line);
-            let lang = if p.ends_with(".rs") {
-                "rust"
-            } else if p.ends_with(".go") {
-                "go"
-            } else if grasp_typescript::is_source(&p) {
-                "typescript"
-            } else {
-                "python"
-            };
+            let (code, lang) = excerpt(&a.root, &files, &p, line);
             let place = style.place(&format!("{p}:{line}"));
             writeln!(out, "{} {place}:\n```{lang}", style.dim("Like"))?;
             for l in code.iter().take(EXCERPT_LINES) {
@@ -228,14 +226,7 @@ pub fn spec(a: &Args, out: &mut dyn Write, session: Option<&mut Session>) -> Res
         }
         writeln!(out)?;
     }
-    let advice: Vec<&(String, Meta)> = res
-        .advice
-        .iter()
-        .filter(|(_, m)| match &a.path {
-            Some(p) => m.applies.iter().any(|g| glob(g, p)),
-            None => true,
-        })
-        .collect();
+    let advice: Vec<&(String, Meta)> = res.advice.iter().filter(|(_, m)| applies(m)).collect();
     if !advice.is_empty() {
         writeln!(out, "### {}\n", style.bold("Not checked by grasp"))?;
         for (id, m) in advice {

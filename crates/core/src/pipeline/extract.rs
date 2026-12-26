@@ -3,8 +3,7 @@
 use crate::facts::{Patterns, may_match};
 use crate::pipeline::data::{Data, Span, seal};
 use crate::pipeline::store::Links;
-use crate::pipeline::tree::{Contents, Tree};
-use crate::program::language;
+use crate::pipeline::tree::{Contents, Entry, Tree};
 use grasp_ir::pack::pack_named;
 use grasp_ir::{Numbered, Want};
 use grasp_link::links::{FileLinks, file_links};
@@ -142,16 +141,17 @@ impl Extract<'_> {
     }
 
     fn parse(&self, file: usize, bytes: &[u8]) -> Numbered {
-        let path = &self.tree.files[file].path;
+        let Entry { path, lang, .. } = &self.tree.files[file];
         let (module, root) = &self.modules[file];
         let link = |more: u32| match self.link {
             true => Want(self.want.0 | Want::LINK | more),
             false => Want(self.want.0 & !Want::LINK),
         };
-        match language(path) {
+        match lang.unwrap_or_default() {
             "rust" => grasp_rust::read(path, module, root, bytes, link(Want::DEFS)),
             "go" => grasp_go::read(path, module, bytes, link(0)),
             "typescript" => grasp_typescript::read(path, bytes, link(0)),
+            "bash" => grasp_bash::read(path, bytes, link(0)),
             _ => grasp_python::read(path, module, bytes, link(0)),
         }
     }

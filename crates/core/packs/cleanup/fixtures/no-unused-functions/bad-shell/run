@@ -1,0 +1,5 @@
+#!/bin/bash
+old_way() { echo old; }
+new_way() { echo new; }
+
+new_way

@@ -107,7 +107,7 @@ const OPTIONS: [(&str, &str); 54] = [
         "--ends-with WORD",
         "the last word of the names; can be repeated",
     ),
-    ("--lang LANGUAGE", "python, rust, typescript or go"),
+    ("--lang LANGUAGE", "python, rust, typescript, go or bash"),
     ("--id ID", "the rule's id"),
     ("--title TEXT", "the rule in one sentence"),
     ("--fix TEXT", "what to do about a finding"),

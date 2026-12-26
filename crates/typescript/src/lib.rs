@@ -31,11 +31,13 @@ pub fn module_name(path: &str) -> String {
 }
 
 /// The tree of a file, or the line of its first syntax error. In a `.ts` file `<T>x` is a cast;
-/// in the others, those with plain JavaScript among them, `<` begins an element.
+/// in the others, those with plain JavaScript among them, `<` begins an element. A script without
+/// an extension may be either, and has no elements.
 fn tree<'s>(path: &str, text: &'s str) -> Result<Tree<'s, Kind>, u32> {
-    let jsx = ![".ts", ".mts", ".cts"]
-        .iter()
-        .any(|ext| path.ends_with(ext));
+    let jsx = is_source(path)
+        && ![".ts", ".mts", ".cts"]
+            .iter()
+            .any(|ext| path.ends_with(ext));
     parse::parse(text, jsx)
 }
 
@@ -64,6 +66,7 @@ pub fn read(path: &str, source: &[u8], want: Want) -> Numbered {
         grasp_syntax::mention::note(&mut file, text, t.comments(0, u32::MAX));
     }
     file.ir.lines = t.line_count();
+    file.ir.shebang = grasp_ir::shebang(source);
     file
 }
 

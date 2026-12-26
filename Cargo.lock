@@ -247,6 +247,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "grasp-bash"
+version = "0.6.0"
+dependencies = [
+ "grasp-ir",
+ "grasp-syntax",
+ "sha2",
+]
+
+[[package]]
 name = "grasp-bytes"
 version = "0.6.0"
 
@@ -254,6 +263,7 @@ version = "0.6.0"
 name = "grasp-core"
 version = "0.6.0"
 dependencies = [
+ "grasp-bash",
  "grasp-bytes",
  "grasp-engine",
  "grasp-go",

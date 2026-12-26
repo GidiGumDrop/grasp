@@ -95,6 +95,7 @@ fn globs(lang: &str) -> &'static [&'static str] {
         "python" => &["*.py"],
         "rust" => &["*.rs"],
         "go" => &["*.go"],
+        "bash" => &["*.sh", "*.bash", "*.bats"],
         "typescript" => &[
             "*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs",
         ],

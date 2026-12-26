@@ -1,7 +1,7 @@
 # Schema and language model
 
 Facts are the contract between extractors and every rule. A rule does not need to know which
-language it is reading: Python, Rust, TypeScript/JavaScript, and Go all map onto the same
+language it is reading: Python, Rust, TypeScript/JavaScript, Go, and Bash all map onto the same
 predicates. See [FACTS.md](../FACTS.md) for the full predicate table.
 
 ## Design principles
@@ -10,7 +10,7 @@ predicates. See [FACTS.md](../FACTS.md) for the full predicate table.
 |---|---|
 | Speed | Per-file extraction depends only on that file, so unchanged files are skipped. Cross-file linking tracks read dependencies and re-links only affected dependents. Only facts that a rule matches are emitted; optional semantic extraction runs only when requested by a rule. |
 | Determinism | Identities use dotted names and source-position call-site ranks rather than addresses or visit order. Identical trees produce identical facts byte for byte. |
-| Multi-language | One predicate vocabulary spans Python, Rust, TypeScript/JavaScript, and Go. Each language has its own linker so similarly named modules never resolve into each other. |
+| Multi-language | One predicate vocabulary spans Python, Rust, TypeScript/JavaScript, Go, and Bash. Each language has its own linker so similarly named modules never resolve into each other. |
 | Extensible | Rules can define derived predicates, declare `external(Pred, Arity)` facts loaded from commit-checked JSONL files, and include spec-only `advice(Id)` items. |
 | Fail-closed | Anything unresolvable or dynamic is emitted explicitly (`unresolved`, `dynamic`), and missing/stale external facts exit `3`. |
 
@@ -36,6 +36,7 @@ Symbols join the module name and item path with `.`. Where the module ends comes
 | Rust | `grasp_engine.eval` (crate, then module path) | `grasp_engine.eval.Engine.update` |
 | Go | `github.com/acme/api/auth` (`go.mod` import path) | `github.com/acme/api/auth.Server.Close` |
 | TypeScript | `src/api/client` (path without extension) | `src/api/client.Client.get` |
+| Bash | `lib/log.sh` (path with extension) | `lib/log.sh.say`; a command is just `rm` |
 
 For Rust, crate names come from `Cargo.toml` (`[lib] name`, else `[package] name` with `-` as `_`).
 Inline `mod t {}` blocks are modules of their own. Methods from `impl` blocks attach to their type

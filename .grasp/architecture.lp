@@ -3,15 +3,16 @@
 rule("ir-is-pure", error).
 title("ir-is-pure", "The parsers depend on nothing but the file they parse").
 why("ir-is-pure", "IR depends only on file content. If parsing reads the clock, the environment, other files or hash seeds, results become non-deterministic and uncacheable.").
-fix("ir-is-pure", "Keep the extractor crates (grasp_ir, grasp_syntax, grasp_python, grasp_rust, grasp_typescript, grasp_go) off std::fs, std::env, std::time, std::process and std::net. Anything that needs other files belongs in the linker.").
+fix("ir-is-pure", "Keep the extractor crates (grasp_ir, grasp_syntax, grasp_python, grasp_rust, grasp_typescript, grasp_go, grasp_bash) off std::fs, std::env, std::time, std::process and std::net. Anything that needs other files belongs in the linker.").
 applies("ir-is-pure", "crates/ir/*.rs").
 applies("ir-is-pure", "crates/syntax/*.rs").
 applies("ir-is-pure", "crates/python/*.rs").
 applies("ir-is-pure", "crates/rust/*.rs").
 applies("ir-is-pure", "crates/typescript/*.rs").
 applies("ir-is-pure", "crates/go/*.rs").
+applies("ir-is-pure", "crates/bash/*.rs").
 
-parser(M) :- rs_lib(M), within(M,("grasp_ir";"grasp_syntax";"grasp_python";"grasp_rust";"grasp_typescript";"grasp_go")).
+parser(M) :- rs_lib(M), within(M,("grasp_ir";"grasp_syntax";"grasp_python";"grasp_rust";"grasp_typescript";"grasp_go";"grasp_bash")).
 impure_use("std.fs"). impure_use("std.env"). impure_use("std.time"). impure_use("std.process").
 impure_use("std.net"). impure_use("std.os").
 impure_call("std.fs.read"). impure_call("std.fs.read_to_string"). impure_call("std.fs.read_dir").
@@ -53,7 +54,7 @@ imported_crate(M,U,At) :- import_source(M,U,At).
 
 core_stage(M) :- rs_lib(M), within(M,("grasp_engine";"grasp_link")).
 upper_crate("grasp_core"). upper_crate("grasp_python"). upper_crate("grasp_rust").
-upper_crate("grasp_typescript"). upper_crate("grasp_go").
+upper_crate("grasp_typescript"). upper_crate("grasp_go"). upper_crate("grasp_bash").
 scope("no-layer-inversion-engine", M) :- core_stage(M).
 violation("no-layer-inversion-engine", M, At) :- core_stage(M), imported_crate(M,U,At), upper_crate(U).
 
@@ -65,9 +66,10 @@ applies("no-cross-extractor-imports", "crates/python/*.rs").
 applies("no-cross-extractor-imports", "crates/rust/*.rs").
 applies("no-cross-extractor-imports", "crates/typescript/*.rs").
 applies("no-cross-extractor-imports", "crates/go/*.rs").
+applies("no-cross-extractor-imports", "crates/bash/*.rs").
 
 extractor_crate("grasp_python"). extractor_crate("grasp_rust").
-extractor_crate("grasp_typescript"). extractor_crate("grasp_go").
+extractor_crate("grasp_typescript"). extractor_crate("grasp_go"). extractor_crate("grasp_bash").
 extractor_mod(M,K) :- rs_lib(M), extractor_crate(K), within(M,K).
 scope("no-cross-extractor-imports", M) :- extractor_mod(M,_).
 violation("no-cross-extractor-imports", M, At) :- extractor_mod(M,K), imported_crate(M,O,At), extractor_crate(O), O != K.

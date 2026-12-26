@@ -64,6 +64,8 @@ impl Tree {
                     format!("package {name}\n\n{code}\n"),
                 );
             }
+            "bash" if module.ends_with(".sh") => self.put(module, format!("{code}\n")),
+            "bash" => self.put(module, format!("#!/bin/bash\n{code}\n")),
             "rust" => {
                 let (krate, rest) = module.split_once('.').unwrap_or((module, "lib"));
                 let manifest = format!("[package]\nname = \"{krate}\"\n");
@@ -88,6 +90,7 @@ impl Tree {
                 format!("import {{ it }} from \"{up}{to}\";")
             }
             "go" => format!("import \"{to}\""),
+            "bash" => format!("source \"{to}\""),
             "rust" => format!("use {}::it;", to.replace('.', "::")),
             _ => format!("import {to}"),
         }

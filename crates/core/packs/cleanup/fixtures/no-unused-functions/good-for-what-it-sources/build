@@ -1,0 +1,7 @@
+#!/bin/bash
+# What a recipe can call.
+require_gcc() { command -v gcc; }
+
+build() { source "$1"; }
+
+build "$1"

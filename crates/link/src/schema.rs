@@ -7,7 +7,7 @@ use grasp_ir::{Ir, NameSet, Numbered, Sym};
 use std::borrow::Cow;
 
 /// Name and arity of every fact predicate grasp emits.
-pub const SCHEMA: [(&str, usize); 58] = [
+pub const SCHEMA: [(&str, usize); 61] = [
     ("module", 3),
     ("within", 2),
     ("segment", 2),
@@ -66,6 +66,9 @@ pub const SCHEMA: [(&str, usize); 58] = [
     ("route", 3),
     ("request", 3),
     ("binding", 3),
+    ("shebang", 2),
+    ("redirect", 3),
+    ("unquoted", 2),
 ];
 
 /// Predicates produced from call sites.
@@ -84,7 +87,7 @@ pub const CALL_FACTS: [&str; 9] = [
 /// What each argument of a fact says about the file it came from, for facts that say anything.
 /// Every `at(..)` is a position in the file whose fact it is. A file's facts call their subject
 /// by the name `owners` gives for it, be it a definition, its container or a module.
-const LOCATED: [(&str, &[Kind]); 56] = {
+const LOCATED: [(&str, &[Kind]); 59] = {
     use Kind::{At, Free, Name, Owner, Path, Value};
     [
         ("module", &[Owner, Path, Free]),
@@ -143,6 +146,9 @@ const LOCATED: [(&str, &[Kind]); 56] = {
         ("route", &[Owner, Free, Free]),
         ("request", &[At, Free, Free]),
         ("mentioned", &[Free]),
+        ("shebang", &[Owner, Free]),
+        ("redirect", &[At, Free, Value]),
+        ("unquoted", &[At, Free]),
     ]
 };
 

@@ -10,6 +10,7 @@ name = "grasp"
 path = "src/main.rs"
 
 [dependencies]
+grasp-bash.workspace = true
 grasp-bytes.workspace = true
 grasp-engine.workspace = true
 grasp-go.workspace = true

@@ -124,6 +124,7 @@ pub(crate) fn file_facts_filtered(
         test_facts(lk, &mut o, ir);
     }
     crate::relations::emit(lk, &mut o, ir);
+    crate::shell::emit(lk, &mut o, ir);
     if o.any(&CALL_FACTS) {
         call_facts(lk, &mut o, ir);
     }
@@ -149,7 +150,7 @@ fn module_facts(lk: &Linker, o: &mut Out, ir: &FileIr) {
         if !need_within && !need_segment {
             continue;
         }
-        let sep = if matches!(ir.lang, "typescript" | "go") {
+        let sep = if matches!(ir.lang, "typescript" | "go" | "bash") {
             '/'
         } else {
             '.'
@@ -222,7 +223,7 @@ fn def_facts(lk: &mut Linker, o: &mut Out, ir: &FileIr) {
                 emit_var_type(lk, o, d.sym);
             }
             if variable && need_value {
-                emit_var_value(lk, o, d.sym, d.scope);
+                emit_var_value(lk, o, ir.lang, d.sym, d.scope);
             }
         }
     }
@@ -254,8 +255,12 @@ fn emit_var_type(lk: &mut Linker, o: &mut Out, sym: Id) {
     }
 }
 
-fn emit_var_value(lk: &mut Linker, o: &mut Out, sym: Id, scope: Id) {
-    let (_, name) = lk.cut(sym);
+fn emit_var_value(lk: &mut Linker, o: &mut Out, lang: &str, sym: Id, scope: Id) {
+    let (_, mut name) = lk.cut(sym);
+    // There a function can have the same name, so variables are kept with their `$`.
+    if lang == "bash" {
+        name = lk.sym(&format!("${}", lk.name(name)));
+    }
     let Some(bs) = lk.bound(scope, name) else {
         return;
     };
@@ -312,6 +317,9 @@ fn function_facts(lk: &mut Linker, o: &mut Out, ir: &FileIr) {
 fn import_facts(lk: &mut Linker, o: &mut Out, ir: &FileIr) {
     let p = o.path.clone();
     for i in &ir.imports {
+        if ir.lang == "bash" && crate::shell::is_other_place(lk, ir, i) {
+            continue;
+        }
         let m = i.module.unwrap_or(ir.module);
         let at = A::At(&p, i.line, 0);
         let where_ = if i.nested { "nested" } else { "top" };

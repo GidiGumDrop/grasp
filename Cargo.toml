@@ -9,6 +9,7 @@ license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+grasp-bash = { path = "crates/bash" }
 grasp-bytes = { path = "crates/bytes" }
 grasp-core = { path = "crates/core" }
 grasp-engine = { path = "crates/engine" }

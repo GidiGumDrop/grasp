@@ -6,6 +6,7 @@
     rust: "src/lib.rs",
     typescript: "app.ts",
     go: "main.go",
+    bash: "app.sh",
   };
 
   const LEXICAL_PREDICATES = new Set(["mentioned", "word", "last_word", "split"]);
@@ -85,11 +86,11 @@
   }
 
   /* =========================================================================
-   * Lightweight Syntax Highlighters (.lp, Python, Rust, TypeScript, Go)
+   * Lightweight Syntax Highlighters (.lp, Python, Rust, TypeScript, Go, Bash)
    * ========================================================================= */
 
   function highlightLp(src) {
-    const tokenRe = /(%[^\n]*)|("(?:\\.|[^"\\])*")|(\b(?:rule|title|why|fix|applies|scope|violation|advice|external|unknown|on_unknown|exemplar|exclude|off)\b)|(\b(?:not|error|warn|python|rust|typescript|go|code|test|public|private|package|swallows|handles|reraises|explained)\b)|(#[a-z]+)|(:-|\|\||&&|!=|<=|>=)|(\b[A-Z_][A-Za-z0-9_]*\b)|(\b\d+\b)|(\b[a-z][a-z0-9_]*(?=\())/g;
+    const tokenRe = /(%[^\n]*)|("(?:\\.|[^"\\])*")|(\b(?:rule|title|why|fix|applies|scope|violation|advice|external|unknown|on_unknown|exemplar|exclude|off)\b)|(\b(?:not|error|warn|python|rust|typescript|go|bash|code|test|public|private|package|swallows|handles|reraises|explained)\b)|(#[a-z]+)|(:-|\|\||&&|!=|<=|>=)|(\b[A-Z_][A-Za-z0-9_]*\b)|(\b\d+\b)|(\b[a-z][a-z0-9_]*(?=\())/g;
     let out = "";
     let last = 0;
     let m;
@@ -116,11 +117,13 @@
     rust: /\b(?:pub|fn|let|mut|struct|enum|impl|trait|use|mod|match|if|else|for|while|loop|return|async|await|unsafe|where|type|const|static|ref|move|in|as|true|false)\b/,
     typescript: /\b(?:export|import|from|async|await|function|const|let|var|return|if|else|for|while|try|catch|finally|throw|class|interface|type|extends|implements|new|typeof|in|of|true|false|null|undefined|void)\b/,
     go: /\b(?:package|import|func|type|struct|interface|return|if|else|for|range|switch|case|default|defer|go|chan|select|var|const|map|nil|true|false|err)\b/,
+    bash: /\b(?:if|then|elif|else|fi|for|while|until|do|done|case|esac|in|function|local|return|exit|export|readonly|set|shift|source|trap)\b/,
   };
 
   function highlightCode(src, lang) {
     const isPy = lang === "python";
-    const commentPart = isPy ? "(#[^\\n]*)" : "(\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/)";
+    // In a script `$#` and `x#y` begin no comment.
+    const commentPart = lang === "bash" ? "((?<![^\\s;])#[^\\n]*)" : isPy ? "(#[^\\n]*)" : "(\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/)";
     const stringPart = "(\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|`(?:\\\\.|[^`\\\\])*`)";
     const kwSource = (LANG_KEYWORDS[lang] || LANG_KEYWORDS.python).source;
     const typePart = "(\\b(?:Option|Result|Vec|String|Promise|Context|Exception|BaseException|ValueError|ConnectionError|str|int|float|bool|u16|u32|i32|usize|string|number|error)\\b)";
@@ -1229,7 +1232,7 @@
     ]);
 
     state.examples = Array.isArray(examplesRes) ? examplesRes : [];
-    const langTag = { python: "PY", rust: "RS", typescript: "TS", go: "GO" };
+    const langTag = { python: "PY", rust: "RS", typescript: "TS", go: "GO", bash: "SH" };
     dom.exampleSelect.innerHTML = state.examples.map((ex) => (
       `<option value="${escapeHtml(ex.id)}">[${langTag[ex.language] || ex.language}] ${escapeHtml(ex.name)}</option>`
     )).join("");

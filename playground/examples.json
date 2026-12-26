@@ -82,5 +82,19 @@
     "rule": "% Broad exception handlers must handle, log, re-raise, or document why they ignore.\n\nrule(\"no-swallowed-errors\", error).\ntitle(\"no-swallowed-errors\", \"A handler for every error does not throw it away unseen\").\nwhy(\"no-swallowed-errors\", \"Silently ignoring Exception hides real outages and leaves no trace.\").\nfix(\"no-swallowed-errors\", \"Catch a specific exception, log or re-raise it, or explain in a comment inside the handler.\").\napplies(\"no-swallowed-errors\", \"*.py\").\n\nbroad(\"builtins.Exception\").\nbroad(\"builtins.BaseException\").\n\nscope(\"no-swallowed-errors\", M) :- module(M, _, python).\nviolation(\"no-swallowed-errors\", F, At) :-\n    catches(F, E, At, swallows),\n    broad(E).\n",
     "bad": "def sync_profile(client, user_id: str) -> None:\n    try:\n        client.refresh(user_id)\n    except Exception:\n        pass\n",
     "good": "import logging\n\n\ndef sync_profile(client, user_id: str) -> None:\n    try:\n        client.refresh(user_id)\n    except ConnectionError as exc:\n        logging.warning(\"profile refresh failed for %s: %s\", user_id, exc)\n"
+  },
+  {
+    "id": "quoted-rm",
+    "name": "What rm -r removes is in quotes",
+    "category": "Safety",
+    "language": "bash",
+    "filename": "clean.sh",
+    "expected_bad": "fail",
+    "good_slug": "quoted",
+    "bad_slug": "unquoted",
+    "summary": "Find rm -r on an unquoted variable, also behind sudo, using unquoted/2.",
+    "rule": "% Unquoted, a path with a space in it is two paths, and rm removes both.\n\nrule(\"quoted-rm\", error).\ntitle(\"quoted-rm\", \"What rm -r removes is in quotes\").\nwhy(\"quoted-rm\", \"Unquoted, a path with a space in it is two paths, and rm removes both.\").\nfix(\"quoted-rm\", \"Write rm -r \\\"$dir\\\".\").\napplies(\"quoted-rm\", \"*.sh\").\n\nscope(\"quoted-rm\", M) :- module(M, _, bash).\nviolation(\"quoted-rm\", O, At) :-\n    target(At, \"rm\"), arg(At, (\"-r\";\"-R\";\"--recursive\"), _),\n    unquoted(At, _), call(At, O, _, _).\n",
+    "bad": "#!/bin/bash\nset -e\n\nclean() {\n  local dir=$1\n  sudo rm -rf $dir\n}\n\nclean \"$HOME/old builds\"\n",
+    "good": "#!/bin/bash\nset -e\n\nclean() {\n  local dir=$1\n  sudo rm -rf \"$dir\"\n}\n\nclean \"$HOME/old builds\"\n"
   }
 ]

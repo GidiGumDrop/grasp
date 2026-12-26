@@ -16,6 +16,12 @@ candidate(F, N) :- own(F, _), def(F, method, M, _), module(M, _, python), member
 offered(F) :- def(F, function, M, _), module(M, _, go), visibility(F, public).
 offered(F) :- def(F, function, M, _), reexports(_, M, _).
 offered(F) :- reexports(_, F, _).
+% Only a script that starts one of its own functions is a program, whose functions are its own
+% business. Others are there to be sourced, and then a function can have a name put together
+% anywhere. So can those of a program that sources files it only finds when it runs.
+offered(F) :- def(F, function, M, _), module(M, _, bash), not program(M).
+offered(F) :- def(F, function, M, _), module(M, P, bash), dynamic(at(P,L,N), dynamic_import).
+program(M) :- call(S, M, _, _), target(S, F), def(F, function, M, _), module(M, _, bash).
 scope("no-unused-functions", M) :- module(M, _, _).
 % The split leaves out `__iter__` and the like, which Python itself calls.
 violation("no-unused-functions", F, At) :-

@@ -26,12 +26,12 @@ python3 playground/server.py \
 
 ## Features
 
-- **Dual code editors** with synchronized line numbers, syntax highlighting, finding/error line markers, and quick fact insertion for Python, Rust, TypeScript, Go, and `.lp` rules.
+- **Dual code editors** with synchronized line numbers, syntax highlighting, finding/error line markers, and quick fact insertion for Python, Rust, TypeScript, Go, Bash, and `.lp` rules.
 - **Bad & Good fixture tabs** so you can author a violating snippet and a compliant snippet side by side.
 - **Expected verdict bar** (`Fail`, `Pass`, `Warn`, `Any`) comparing `grasp check`'s real exit code and severity against your expectation.
 - **Live Findings & Extracted Facts inspector** backed by `grasp check --format json` and `grasp facts --path`, with predicate filter chips, text search, line jump buttons, and one-click fact copying.
 - **Real `grasp test` runner** that assembles an isolated `.grasp/` rule + fixture directory and runs `grasp test` on both your Good and Bad snippets before you export.
-- **Working examples** across Python, Rust, TypeScript, and Go (`playground/examples.json`).
+- **Working examples** across Python, Rust, TypeScript, Go, and Bash (`playground/examples.json`).
 - **Share via URL fragment** (`#s=...`) — state is compressed and encoded entirely in the client-side hash fragment and never uploaded anywhere.
 - **Export for contribution** — download individual files (`.lp`, `good-*`, `bad-*`) or a ready-to-extract `.zip` archive structured directly for `.grasp/`:
 
@@ -73,7 +73,7 @@ The server is intentionally designed for local loopback use only:
 
 ## Smoke Tests
 
-Run the stdlib smoke test suite (verifies binary resolution, security checks, limits, static assets, all 6 curated examples across Python/Rust/TypeScript/Go, facts extraction, invalid rule diagnostics, and `grasp test` fixture verification):
+Run the stdlib smoke test suite (verifies binary resolution, security checks, limits, static assets, all 7 curated examples across Python/Rust/TypeScript/Go/Bash, facts extraction, invalid rule diagnostics, and `grasp test` fixture verification):
 
 ```bash
 python3 -m unittest discover -s playground -p 'smoke_test.py' -v

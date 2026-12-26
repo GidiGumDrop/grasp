@@ -1,5 +1,5 @@
 name: grasp check
-description: Run grasp deterministic repository rules on Python, Rust, TypeScript/JS, and Go
+description: Run grasp deterministic repository rules on Python, Rust, TypeScript/JS, Go, and Bash
 branding:
   icon: shield
   color: blue

@@ -45,6 +45,8 @@ pub(crate) fn package<'s>(lang: &str, module: &str, source: &'s str) -> Option<&
             let own = ["std", "core", "alloc"].contains(&top);
             head(source, '.', 1 + usize::from(own))
         }
+        // Scripts source files, not packages.
+        "bash" => return None,
         _ => head(source, '.', 1),
     };
     (!found.is_empty()).then_some(found)
@@ -70,6 +72,7 @@ mod tests {
             ("typescript", "web", Some("web")),
             ("rust", "serde.de", Some("serde")),
             ("rust", "std.process.Command", Some("std.process")),
+            ("bash", "lib/log.sh", None),
             ("go", "os/exec", Some("os/exec")),
             ("go", "github.com/a/b/c", Some("github.com/a/b")),
             ("go", "github.com/a/b/v2/c", Some("github.com/a/b/v2")),

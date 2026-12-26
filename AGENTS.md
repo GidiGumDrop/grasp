@@ -19,7 +19,7 @@ shows the case, and say so when you finish.
 
 ```
 crates/      Rust workspace: bytes (compact encoding), ir (the IR), syntax (what the
-             parsers share), python, rust, typescript and go (source to IR), link (linker and
+             parsers share), python, rust, typescript, go and bash (source to IR), link (linker and
              facts, one linker per language), engine (rule engine, and splitting rules into a part
              per file and the rest), core (the grasp binary, server, init, lock, scip)
 crates/core/src/pipeline/
@@ -48,7 +48,7 @@ scripts/     gate, hooks, and offline table generators (gen-codecs, gen-unicode)
 FACTS.md     every fact a rule can read
 docs/        schema.md (multi-language model, data flow, external facts, advice),
              authoring.md (writing rules: templates, questions to the code, traces),
-             packs.md (grasp pack), learning.md (rules from history), guide.md (configuration)
+             bash.md (how shell scripts are read), packs.md (grasp pack), learning.md (rules from history), guide.md (configuration)
 ```
 
 ## Setup

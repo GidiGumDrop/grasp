@@ -23,6 +23,8 @@ struct Reach {
 /// `module` and `rest` of a symbol. In TypeScript and Go a module can have a `.` in its path.
 fn split<'t>(lang: &str, symbol: &'t str) -> Option<(&'t str, &'t str)> {
     match separator(lang) {
+        // The name of a script has its extension.
+        '/' if lang == "bash" => symbol.rsplit_once('.').filter(|(m, _)| m.contains('/')),
         '/' => {
             let file = symbol.rfind('/').map_or(0, |i| i + 1);
             let dot = file + symbol[file..].find('.')?;
@@ -82,6 +84,15 @@ impl Writer<'_> {
                 }
             }
             "typescript" => self.reach_typescript(symbol),
+            "bash" => {
+                let from = split(self.lang, symbol);
+                let import = from.map(|(module, _)| format!("source \"{module}\""));
+                (self.way == 0).then(|| Reach {
+                    import: import.unwrap_or_default(),
+                    name: from.map_or(symbol, |(_, name)| name).into(),
+                    from: from.map(|(m, name)| (m.into(), format!("{name}() {{\n  :\n}}"))),
+                })
+            }
             "go" => {
                 let (module, name) = split(self.lang, symbol)?;
                 let last = module.rsplit('/').next()?;
@@ -148,6 +159,8 @@ impl Writer<'_> {
             ("typescript", x) => format!("export function run() {{\n  {x};\n}}"),
             ("go", "") => "func Run() int {\n\treturn 1\n}".into(),
             ("go", x) => format!("func Run() {{\n\t{x}\n}}"),
+            ("bash", "") => "run() {\n  return 0\n}".into(),
+            ("bash", x) => format!("run() {{\n  {}\n}}", x.trim_end_matches("()")),
             (_, "") => "pub fn run() -> u8 {\n    1\n}".into(),
             (_, x) => format!("pub fn run() {{\n    {x};\n}}"),
         };
@@ -164,6 +177,7 @@ impl Writer<'_> {
             }
             ("typescript", 0) => format!("import * as it from \"{name}\";"),
             ("go", 0) => format!("import _ \"{name}\""),
+            ("bash", 0) => format!("source \"{name}\""),
             ("go", 1) => format!("import \"{name}\""),
             ("rust", 0) => format!("use {}::it;", name.replace('.', "::").replace('-', "_")),
             ("rust", 1) => format!("use {};", name.replace('.', "::")),
@@ -196,6 +210,7 @@ impl Writer<'_> {
             "python" => python(kind, last, on, of),
             "typescript" => typescript(kind, last, of),
             "go" => go(kind, last),
+            "bash" => format!("some_{last}() {{\n  return 0\n}}"),
             _ => rust(kind, last, on, of),
         };
         let (mut imports, mut files) = (vec![], vec![]);

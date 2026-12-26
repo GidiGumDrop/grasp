@@ -72,6 +72,7 @@ that has your agent turn the rules in it into checked ones.
 | `async` | coroutines and promises nobody awaits, blocking calls in async functions, directly or through a helper |
 | `cleanup` | functions nothing uses, second copies of a function, breakpoints and `todo!()` |
 | `go` | contexts stored in structs |
+| `bash` | downloads that are run unread, `rm -r` without quotes, failures that `local x=$(cmd)` hides |
 | `fastapi` | routes without authentication, and routes that lost it |
 | `size` | long files and functions (not installed unless asked) |
 | `cve` | vulnerable packages the code really imports (not installed unless asked) |

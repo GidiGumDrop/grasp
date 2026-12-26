@@ -20,7 +20,8 @@ or browse 20 tested rule patterns in the [Rule Cookbook](docs/cookbook.md).
 crates/              Rust workspace (edition 2024):
   bytes, ir, syntax  compact encoding, shared IR, and parser helpers
   python, rust,
-  typescript, go     per-language extractors (source -> IR)
+  typescript, go,
+  bash               per-language extractors (source -> IR)
   link               per-language incremental linkers and fact emission
   engine             stratified rule engine and per-file/cross-file splitter
   core               CLI, server, init/learn, packs, MCP, OSV, SCIP
@@ -31,7 +32,8 @@ crates/core/tests/   integration tests (extractors, linker, engine, CLI, self_ch
 .grasp/              grasp's own rules and fixtures (enforced on `crates/*.rs`)
 scripts/             gate, hooks, and offline table generators
 FACTS.md             full fact schema reference
-docs/                guide.md, authoring.md, cookbook.md, packs.md, learning.md, schema.md
+docs/                guide.md, authoring.md, cookbook.md, packs.md, learning.md, schema.md,
+                     bash.md
 ```
 
 ## Local setup

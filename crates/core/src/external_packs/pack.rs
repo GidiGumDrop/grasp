@@ -272,7 +272,8 @@ impl Pack {
                     "{path}: an example is called good-, bad- or unknown-something"
                 ));
             }
-            let is_code = wanted(inside, &[]) && !crate::program::is_manifest(inside);
+            let is_code =
+                wanted(inside, &[], || bytes.clone()) && !crate::program::is_manifest(inside);
             *cases.entry((rule, case)).or_default() |= is_code;
             if is_code {
                 code.push((path.clone(), bytes.clone()));

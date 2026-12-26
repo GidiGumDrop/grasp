@@ -19,6 +19,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Record {
     pub path: String,
+    /// The number of its language.
+    pub lang: u8,
     pub stamp: Vec<u8>,
     /// SHA-256 of the content.
     pub content: Vec<u8>,
@@ -113,7 +115,7 @@ impl Links {
 
 /// A file starts with this and where its end is: a span of the tables of relations and files,
 /// and the key.
-const MAGIC: &[u8; 8] = b"grasp-s7";
+const MAGIC: &[u8; 8] = b"grasp-s8";
 const START: usize = 8 + 8 + 8;
 
 /// Where state is kept, and what it must have been made with to be used.
@@ -241,6 +243,7 @@ fn encode_files(files: &[Record]) -> Vec<u8> {
     w.num(files.len() as u64);
     for f in files {
         w.str(&f.path);
+        w.byte(f.lang);
         w.bytes(&f.stamp);
         w.bytes(&f.content);
         w.str(&f.module.0);
@@ -266,6 +269,7 @@ fn decode_files(bytes: &[u8]) -> Option<Vec<Record>> {
     for _ in 0..r.count()? {
         files.push(Record {
             path: r.str()?.to_string(),
+            lang: r.byte()?,
             stamp: r.bytes()?.to_vec(),
             content: r.bytes()?.to_vec(),
             module: (r.str()?.to_string(), r.str()?.to_string()),

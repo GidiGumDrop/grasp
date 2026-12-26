@@ -6,7 +6,7 @@ use crate::pipeline::emit::{Emit, Job, Message, Modules};
 use crate::pipeline::extract::Extract;
 use crate::pipeline::store::{Draft, Record, Relations, Row, Symbols, make_dir, prune};
 use crate::pipeline::unit::{same, units};
-use crate::pipeline::{Done, Saved, Side, Tree, lang};
+use crate::pipeline::{Done, Saved, Side, Tree};
 use grasp_bytes::Reader;
 use grasp_link::graph::Graph;
 use grasp_link::links::changed;
@@ -291,7 +291,7 @@ impl Redo<'_> {
             |data: &Data, rows: &[Row], files: &[Record], hit: &dyn Fn(usize) -> bool| {
                 for (_, file, span) in rows.iter().filter(|r| hit(r.1 as usize)) {
                     if span.1 > 0 {
-                        let l = usize::from(lang(&files[*file as usize].path));
+                        let l = usize::from(files[*file as usize].lang);
                         match data.get(*span) {
                             Some(bytes) => entries[l].push(bytes),
                             None => self.damaged.store(true, Ordering::Relaxed),
@@ -303,7 +303,7 @@ impl Redo<'_> {
         collect(&self.data, &self.symbols, self.records, &fresh);
 
         let (before, after) = (by_language(&s.state.files), by_language(self.records));
-        let langs = |files: &[Record]| Arc::new(files.iter().map(|r| lang(&r.path)).collect());
+        let langs = |files: &[Record]| Arc::new(files.iter().map(|r| r.lang).collect());
         let (old_langs, new_langs) = (langs(&s.state.files), langs(self.records));
         let (old_rows, new_rows) = (
             Arc::new(std::mem::take(&mut old.symbols)),
@@ -340,7 +340,7 @@ impl Redo<'_> {
 
     /// Link the parsed files and run the rules on their facts, keeping the rows that gives.
     fn link(&mut self, track: bool) -> Result<Vec<Span>, String> {
-        let langs: Arc<Vec<u8>> = Arc::new(self.records.iter().map(|r| lang(&r.path)).collect());
+        let langs: Arc<Vec<u8>> = Arc::new(self.records.iter().map(|r| r.lang).collect());
         let units = units(&self.symbols, self.records.len());
         let mut jobs: BTreeMap<usize, Vec<Job>> = BTreeMap::new();
         for (i, Unlinked { rest, own }) in std::mem::take(&mut self.parsed) {
@@ -427,7 +427,7 @@ fn unshare(data: Arc<Data>) -> Result<Data, String> {
 fn by_language(records: &[Record]) -> Vec<Modules> {
     let mut out: Vec<Modules> = LANGUAGES.iter().map(|_| vec![]).collect();
     for r in records {
-        out[usize::from(lang(&r.path))].extend(r.modules.iter().cloned());
+        out[usize::from(r.lang)].extend(r.modules.iter().cloned());
     }
     out
 }
