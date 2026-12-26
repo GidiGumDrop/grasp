@@ -14,7 +14,7 @@ body:
     attributes:
       label: grasp version
       description: Output of `grasp --version` (or commit SHA if built from source).
-      placeholder: "grasp 0.6.0"
+      placeholder: "grasp 0.7.0"
     validations:
       required: true
 

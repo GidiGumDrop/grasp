@@ -3,22 +3,50 @@
   <img src="docs/brand/wordmark.svg" alt="grasp" width="220">
 </picture>
 
-**Teach your coding agent the rules of your repository. Check every change against them.**
+**grasp finds the conventions your code already follows and writes them as tested rules.
+Your coding agent reads them before an edit, and your CI checks them after it.**
 
-grasp learns conventions from existing code and saves them as readable, tested rules.
-The same rule tells an agent what to do before an edit and tells CI whether the edit passed.
-It runs locally on Python, Rust, TypeScript, JavaScript, Go and Bash.
+It works on Python, TypeScript, JavaScript, Rust, Go and Bash, runs locally, and needs no model or account.
 
 [![CI](https://github.com/GidiGumDrop/grasp/actions/workflows/ci.yml/badge.svg)](https://github.com/GidiGumDrop/grasp/actions/workflows/ci.yml)
-[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-gidigumdrop-grasp-5aea3a9e/badge.svg)](https://www.tensorblock.co/mcp/servers/github-gidigumdrop-grasp-5aea3a9e)
 
 [![30-second demo. Three modules use one Redis client. An agent imports Redis directly, grasp flags the line, and the corrected import passes.](docs/demo/preview.gif)](docs/demo/grasp.mp4)
 
 [Watch in 1080p with sound](docs/demo/grasp.mp4) · [Reproduce the example](docs/demo/) · [Read the guide](docs/guide.md)
 
+## What a rule looks like
+
+In the demo, three modules use Redis through `app.redis_store`, and only that module imports `redis`.
+From that, `grasp init` writes this rule to `.grasp/learned.lp`:
+
+```prolog
+gateway("redis", "app.redis_store").  % 3 other modules go through it
+
+rule("gateways", error).
+title("gateways", "A package with a part of its own is used only through that part").
+why("gateways", "Used from several places, the package's errors, settings and upgrades have to be dealt with in all of them.").
+fix("gateways", "Here, import redis only in app.redis_store. Call the part that wraps the package, and add there what is missing.").
+applies("gateways", "*").
+
+scope("gateways", M) :- app(M, _).
+wraps(M, Pkg) :- gateway(Pkg, A), within(M, A).
+violation("gateways", (M, Pkg), at(P,L,K)) :-
+    gateway(Pkg, _), imports_package(M, Pkg, at(P,L,K)), app(M, P), not wraps(M, Pkg).
+```
+
+Your agent reads the `title`, `why` and `fix`. The last statement is the check. Read `:-` as "if" and a comma as "and":
+it is a violation if module `M` imports a package that has a gateway, `M` is application code, and `M` is not
+part of that gateway. If the agent still adds `import redis` to `app/cart.py`, `grasp check` fails:
+
+```text
+error[gateways]: A package with a part of its own is used only through that part
+  app/cart.py:1  import redis
+  fix: Here, import redis only in app.redis_store. Call the part that wraps the package, and add there what is missing.
+```
+
 ## Try it in a repository
 
-On Linux or macOS, install the latest release to `~/.local/bin`.
+On Linux or macOS, install the latest release to `~/.local/bin`. There is no Windows build.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/GidiGumDrop/grasp/main/install.sh | sh
@@ -26,16 +54,11 @@ cd /path/to/your/project
 grasp scan
 ```
 
-You can read the [installer](install.sh) first, [download a release](https://github.com/GidiGumDrop/grasp/releases) yourself,
-or build a checkout with `cargo install --locked --path crates/core`.
+`scan` previews the rules, shows what they find and replays recent commits. It leaves your working tree alone.
 
-`scan` previews rules, shows findings and replays recent commits. It leaves your working tree
-alone. For example, when all Redis access goes through one module, grasp can learn this rule.
-
-```text
-Learned from this code, which already does it
-  gateways      redis only in app.redis_store
-```
+You can also [download a release](https://github.com/GidiGumDrop/grasp/releases) or build a checkout with
+`cargo install --locked --path crates/core`. Don't install by name from a registry: `grasp`, `grasp-core` and
+`grasp-cli` on crates.io and `grasp` on npm are other projects.
 
 ## Keep the rules you want
 
@@ -46,48 +69,34 @@ grasp spec --path app/cart.py      # see the guidance an agent gets
 grasp check --base auto            # include changes such as a deleted test
 ```
 
-Review the generated files before committing them. You can edit any rule, add examples,
-or disable one with `off("rule-id").` in `.grasp/settings.lp`. Use `advice` for judgment
-calls that should stay visible to agents without blocking a change.
+Review the generated files before committing them. Edit any rule, or disable one with `off("rule-id").`
+in `.grasp/settings.lp`. Then `grasp connect claude git github` checks edits in Claude Code, commits and pull
+requests, and `grasp connect agents` tells other agents about the rules. [How each one works](docs/guide.md#agents-git-and-ci).
 
-In Claude Code, the [plugin](plugin/) does the rest of this from inside a session. It also turns a
-convention into a rule when you type `/grasp:rule` and describe it.
+The [Claude Code plugin](plugin/) sets this up from inside a session:
 
 ```
 /plugin install grasp --marketplace GidiGumDrop/grasp
 /grasp:setup
 ```
 
-Choose where to run checks with `grasp connect`. Each target is optional.
+To write your own, run `grasp rule new` or see the [authoring guide](docs/authoring.md), [20 recipes](docs/cookbook.md),
+[playground](playground/), [community packs](docs/packs.md), [rules from Git history](docs/learning.md),
+[how shell scripts are read](docs/bash.md) and [fact reference](FACTS.md).
 
-| Command | What it adds |
-| --- | --- |
-| `grasp connect agents` | Instructions for agents that read `AGENTS.md` |
-| `grasp connect claude` | Claude Code edit and stop hooks |
-| `grasp connect git` | A pre-commit check or instructions for an existing hook |
-| `grasp connect github` | A [pull request check](docs/github.md) with annotations and a summary |
+## How is this different?
 
-Agents can also use `grasp mcp`. To limit the context for one edit, run
-`grasp spec --path app/cart.py --budget 100`. This limits the guidance to 100 words.
-Every enabled check still runs.
+grasp writes the first rules for you, and a rule can follow imports and calls from file to file.
+Often another tool is the better choice:
 
-## Write a rule
-
-Start with `grasp rule new` or experiment in the [local playground](playground/).
-Edit a snippet and a rule side by side, inspect the facts, then export a passing and a failing example.
-
-```sh
-grasp facts --path app/cart.py
-grasp explain gateways
-grasp test --rule gateways
-```
-
-The last two commands apply to the [demo project](docs/demo/). Substitute any ID from `grasp rules`.
-
-- [Authoring guide](docs/authoring.md) and [20 recipes](docs/cookbook.md)
-- [Community packs](docs/packs.md) and [learning from Git history](docs/learning.md)
-- [Fact reference](FACTS.md), [language model](docs/schema.md) and [shell scripts](docs/bash.md)
-- [Configuration, baselines, caching and external facts](docs/guide.md)
+- **An ordinary linter**, such as Ruff or ESLint, for common mistakes and style. It has many ready-made
+  rules and can fix some problems itself. grasp does not replace it.
+- **Semgrep or ast-grep**, when a pattern that looks like the code can describe what you want to find. Both cover
+  more languages and can apply fixes, and Semgrep has a public registry of ready-made rules.
+- **An architecture linter**, such as import-linter for Python, when your rules are only about imports.
+  It can state the Redis rule above in a few lines of configuration.
+- **A plain `AGENTS.md`**, when a sentence is enough or the rule needs judgment. There is nothing
+  to install, but the file itself checks nothing.
 
 ## What can it miss?
 
@@ -98,11 +107,11 @@ protect the rules, baseline and checker in CI. See the [measurements and limitat
 
 ## Contribute
 
-A useful first contribution is a small example where a rule gets the answer wrong.
-[Report a finding](https://github.com/GidiGumDrop/grasp/issues/new/choose), follow the
-[first contribution tutorial](docs/first-contribution.md), or pick a task from the
-[roadmap](docs/roadmap.md). The [contributor guide](CONTRIBUTING.md) covers setup and tests.
-Ask questions in [Discussions](https://github.com/GidiGumDrop/grasp/discussions) and report
-vulnerabilities [privately](SECURITY.md).
+A useful first contribution is a small example where a rule gets the answer wrong:
+[report a finding](https://github.com/GidiGumDrop/grasp/issues/new/choose). The [tutorial](docs/first-contribution.md),
+[roadmap](docs/roadmap.md) and [contributor guide](CONTRIBUTING.md) help with code. Ask questions in
+[Discussions](https://github.com/GidiGumDrop/grasp/discussions) and report vulnerabilities [privately](SECURITY.md).
 
 [Apache 2.0](LICENSE) · [Notices](NOTICE)
+
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-gidigumdrop-grasp-5aea3a9e/badge.svg)](https://www.tensorblock.co/mcp/servers/github-gidigumdrop-grasp-5aea3a9e)

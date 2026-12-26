@@ -30,7 +30,7 @@ pub(super) fn is_async(n: Node) -> bool {
 
 /// How a test says what it checks, and whether that is a value or only that there is one. Types
 /// are checked by the compiler, which then knows the exact one.
-const CHECKS: [(&str, bool); 13] = [
+const CHECKS: [(&str, bool); 12] = [
     (".toBe(", true),
     (".toEqual(", true),
     (".toStrictEqual(", true),
@@ -39,7 +39,6 @@ const CHECKS: [(&str, bool); 13] = [
     ("assert.equal(", true),
     ("assert.deepEqual(", true),
     ("Expect<", true),
-    ("assert.ok(", false),
     ("expectTypeOf<", false),
     ("assertType<", false),
     ("assertType(", false),
@@ -58,9 +57,28 @@ pub(super) fn count_asserts(body: &str) -> (u32, u32) {
     let strong: usize = of(true).map(|(what, _)| all(what)).sum();
     let matched: usize = CHECKS[..3].iter().map(|(what, _)| all(what)).sum();
     let expected = ["expect(", "expectTypeOf("].map(all).iter().sum::<usize>();
+    // `assert(x)`, and all that hangs on `assert`, such as `assert.throws(`.
+    let asserted = all("assert(") + all("assert.");
+    let equal: usize = CHECKS[3..7].iter().map(|(what, _)| all(what)).sum();
     let weak: usize = of(false).map(|(what, _)| all(what)).sum();
-    let weak = weak + expected.saturating_sub(matched);
+    let weak = weak + expected.saturating_sub(matched) + asserted.saturating_sub(equal);
     (strong as u32, weak as u32)
+}
+
+/// Whether a test is given `done`, and so fails unless it is called, and called without an error.
+fn waits_for_done(callback: Node) -> bool {
+    let params = callback.get(Field::Parameters);
+    let first = params.map_or(callback.first(), |ps| {
+        ps.first().map(|p| p.get(Field::Name).unwrap_or(p))
+    });
+    first.is_some_and(|p| p.text() == "done")
+}
+
+/// What a call names: for `it.each(cases)("adds", ..)`, `it`.
+fn runner<'a>(func: Node<'a>) -> &'a str {
+    let each = func.get(Field::Function).map(Node::text);
+    let each = each.and_then(|f| f.strip_suffix(".each"));
+    each.unwrap_or(func.text())
 }
 
 pub(super) fn catch_how(body: Node) -> &'static str {
@@ -114,7 +132,7 @@ impl Walk {
             && let (Some(obj), Some(prop)) = (n.get(Field::Value), n.get(Field::Field))
             && obj.kind() == Kind::Access
             && let (Some(root), Some(mid)) = (obj.get(Field::Value), obj.get(Field::Field))
-            && root.kind() == Kind::Identifier
+            && (root.kind() == Kind::Identifier || root.text() == "import.meta")
         {
             self.ir.access.push(Access {
                 owner: self.owner,
@@ -151,7 +169,7 @@ impl Walk {
         self.visit(func);
         let owned_test =
             if self.want.0 & (Want::TESTS | Want::SKIPPED | Want::BODIES | Want::DEFS) != 0 {
-                self.record_test(n, ft)
+                self.record_test(n, runner(func))
             } else {
                 false
             };
@@ -159,7 +177,9 @@ impl Walk {
             self.record_http(n, ft, line, site);
         }
         if self.want.has(Want::NAMES) {
-            self.ir.mentioned.insert(self.names.get(name));
+            let called = self.names.get(name);
+            self.ir.mentioned.insert(called);
+            self.ir.names.insert(called);
         }
         let need_call = self.want.has(Want::CALLS);
         let need_args = self.want.has(Want::ARGS);
@@ -242,7 +262,13 @@ impl Walk {
             let srcs = self.flow_sources(r);
             grasp_syntax::push_flows(&mut self.ir, &dst, srcs);
         }
+        // `test.only = (name, f) => it.only(name, wrapped(f))` focuses nothing by itself.
+        let field = n.get(Field::Left).and_then(|l| l.get(Field::Field));
+        let only = field.is_some_and(|f| f.text() == "only");
+        let before = self.defines_only;
+        self.defines_only |= only;
         self.children(n);
+        self.defines_only = before;
     }
 
     pub(super) fn comparison(&mut self, n: Node) {
@@ -276,11 +302,14 @@ impl Walk {
         };
         let tname = unquote(first.text()).replace(' ', "_");
         let tsym = self.names.join(self.module, '.', &format!("test_{tname}"));
-        let cb_body = args.children().nth(1).and_then(|cb| cb.get(Field::Body));
+        let cb = args.children().nth(1);
+        let cb_body = cb.and_then(|cb| cb.get(Field::Body));
         let cb_text = cb_body.map_or("", Node::text);
         let line = n.line();
         if self.want.has(Want::TESTS) {
-            let (strong, weak) = count_asserts(cb_text);
+            let (strong, mut weak) = count_asserts(cb_text);
+            // The compiler checks all there is in a file of tests about types.
+            weak += u32::from(cb.is_some_and(waits_for_done) || self.ir.path.contains(".test-d."));
             self.ir.tests.push(Test {
                 sym: tsym,
                 collected: true,
@@ -298,7 +327,7 @@ impl Walk {
             self.ir.bodies.push(body_of(tsym, cb_text));
         }
         if self.want.has(Want::SKIPPED) {
-            if ft.contains("only") {
+            if ft.contains("only") && !self.defines_only {
                 self.ir.skipped.push((tsym, "only"));
             } else if ft.contains("skip") || ft == "xit" || ft == "test.todo" {
                 self.ir.skipped.push((tsym, "skip"));

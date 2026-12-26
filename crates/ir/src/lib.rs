@@ -3,10 +3,12 @@
 //! the linker resolves them across files.
 
 mod file;
+mod kind;
 mod names;
 pub mod pack;
 mod pystr;
-pub use file::{file_kind, interpreter, is_generated, shebang};
+pub use file::{interpreter, is_generated, shebang};
+pub use kind::{file_kind, is_component};
 pub use names::{NameSet, Named, Names, Numbered, Sym, name_hash};
 pub use pystr::PyStr;
 
@@ -432,30 +434,6 @@ impl<N: Name<Set: Default>> Ir<N> {
         }
         if !want.has(Want::DECORATORS) {
             self.decorators = Vec::new();
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::file_kind;
-
-    #[test]
-    fn files_are_told_apart_by_place_and_name() {
-        for (path, kind) in [
-            ("src/a.py", "code"),
-            ("src/latest.py", "code"),
-            ("test_a.py", "test"),
-            ("pkg/a_test.go", "test"),
-            ("tests/helpers.py", "test"),
-            ("src/a.test.ts", "test"),
-            ("src/a.spec.tsx", "test"),
-            ("examples/b/main.rs", "example"),
-            ("examples/b/tests/main.rs", "test"),
-            ("crates/x/benches/y.rs", "test"),
-            ("src/contest/a.ts", "code"),
-        ] {
-            assert_eq!(file_kind(path), kind, "{path}");
         }
     }
 }

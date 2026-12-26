@@ -3,7 +3,7 @@
 mod parse;
 mod walk;
 
-use grasp_ir::{Ir, Numbered, Want};
+use grasp_ir::{Ir, Numbered, Want, is_component};
 use grasp_syntax::tree::Tree;
 use parse::Kind;
 
@@ -11,6 +11,7 @@ pub fn is_source(path: &str) -> bool {
     [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
         .iter()
         .any(|ext| path.ends_with(ext))
+        || is_component(path)
 }
 
 /// Module name: path without extension; `dir/index.ts` becomes `dir`.
@@ -52,6 +53,16 @@ pub fn parse_with(path: &str, source: &[u8], want: Want) -> Ir {
 /// The same with its names in a table.
 pub fn read(path: &str, source: &[u8], want: Want) -> Numbered {
     let empty = |error| Numbered::empty(path, &module_name(path), "typescript", error);
+    // Its script and its template use what other files define. The rest of it is not read.
+    if is_component(path) {
+        let mut file = empty(None);
+        let text = String::from_utf8_lossy(source);
+        if want.has(Want::NAMES) {
+            grasp_syntax::mention::note(&mut file, &text, &[]);
+        }
+        file.ir.lines = text.lines().count() as u32;
+        return file;
+    }
     let fail = |e: String| empty(Some(e));
     let Ok(text) = std::str::from_utf8(source) else {
         return fail("SyntaxError: the file is not UTF-8".into());
@@ -79,6 +90,9 @@ pub fn parse_many_with(files: &[(String, Vec<u8>)], want: Want) -> Vec<Ir> {
 }
 
 pub fn definition(source: &[u8], path: &str, line: usize) -> Option<(usize, usize)> {
+    if is_component(path) {
+        return None;
+    }
     let t = tree(path, std::str::from_utf8(source).ok()?).ok()?;
     let mut todo = vec![t.root()];
     while let Some(n) = todo.pop() {

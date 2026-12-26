@@ -1,43 +1,4 @@
-//! What a source file says of itself, by its name and its first lines.
-
-/// What a file is for, by where it is and what it is called: `test`, `example` or `code`.
-pub fn file_kind(path: &str) -> &'static str {
-    const TESTS: [&str; 14] = [
-        "test",
-        "tests",
-        "__tests__",
-        "testing",
-        "testdata",
-        "test_utils",
-        "__fixtures__",
-        "fixtures",
-        "__mocks__",
-        "e2e",
-        "spec",
-        "bench",
-        "benches",
-        "benchmarks",
-    ];
-    let mut parts = path.rsplit('/');
-    let name = parts.next().unwrap_or(path);
-    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    let named = stem.starts_with("test_")
-        || stem.ends_with("_test")
-        || stem == "conftest"
-        || name.ends_with(".bats")
-        || stem.contains(".test")
-        || stem.contains(".spec");
-    let mut kind = "code";
-    for dir in parts {
-        if TESTS.contains(&dir) {
-            return "test";
-        }
-        if matches!(dir, "examples" | "example") {
-            kind = "example";
-        }
-    }
-    if named { "test" } else { kind }
-}
+//! What a source file says of itself in its first lines.
 
 /// What the first line of a source file says is to run it, without the `#!`.
 pub fn shebang(src: &[u8]) -> Option<String> {
@@ -82,13 +43,5 @@ mod tests {
         );
         assert_eq!(runs(b"#!"), Some(String::new()));
         assert_eq!(runs(b"# a comment"), None);
-    }
-
-    #[test]
-    fn tests_are_known_by_where_they_are() {
-        assert_eq!(file_kind("a/run.bats"), "test");
-        assert_eq!(file_kind("test/run.sh"), "test");
-        assert_eq!(file_kind("bin/run"), "code");
-        assert_eq!(file_kind("examples/run.sh"), "example");
     }
 }

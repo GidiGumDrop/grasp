@@ -1,7 +1,7 @@
 {
-  "name": "enforced-rules",
-  "displayName": "Enforced code rules",
-  "version": "0.1.0",
+  "name": "grasp-code-rules",
+  "displayName": "grasp: Code Rules",
+  "version": "0.1.1",
   "description": "Sets up code rules for your project from what its code already does, and turns what you keep repeating into a rule. Uses the open source grasp command line program. Python, TypeScript, JavaScript, Rust and Go.",
   "icon": "./.claude-plugin/icon.png",
   "author": { "name": "GidiGumDrop", "url": "https://github.com/GidiGumDrop" },

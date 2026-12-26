@@ -57,6 +57,9 @@ pub struct Confined {
     pub what: String,
     pub lang: String,
     pub only_in: Vec<String>,
+    /// Those of them with other modules below, such as the package at the root of a Go module.
+    /// They are named without what is below, or the rule would allow it everywhere.
+    pub alone: Vec<String>,
     /// How many modules of that language there are.
     pub of: usize,
 }
@@ -369,7 +372,12 @@ impl<'t> Code<'t> {
                 // Where nothing reads the environment, nobody decided so.
                 let decided = !by.is_empty() || what != "env";
                 if of >= 30 && by.len() * 25 <= of && by.len() <= 5 && decided {
+                    let has_below = |a: &&String| {
+                        let below = format!("{a}{}", separator(lang));
+                        self.lang.keys().any(|m| m.starts_with(&below))
+                    };
                     out.push(Confined {
+                        alone: by.iter().filter(has_below).cloned().collect(),
                         what: what.into(),
                         lang: lang.to_string(),
                         only_in: sorted(by),

@@ -168,9 +168,10 @@ impl Setup<'_> {
     }
 
     fn settings(&mut self, found: &Survey) -> Result<(), Failure> {
-        let langs = found.langs.iter();
-        let langs: Vec<String> = langs
-            .map(|(l, n)| format!("{} of {}", count(*n, "file"), language(l)))
+        let langs: Vec<String> = found
+            .written_in()
+            .into_iter()
+            .map(|(l, n)| format!("{} of {l}", count(n, "file")))
             .collect();
         writeln!(self.out, "{} {}", self.style.good("Read"), listed(&langs))?;
         let mut text = String::from(SETTINGS);

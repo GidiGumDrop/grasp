@@ -17,7 +17,7 @@ module is a function like any other, and Node's own modules have one name, with 
 | Fact | Meaning |
 |---|---|
 | `module(M, Path, Lang)` | a source file of module M, in language Lang (`python`, `rust`, `typescript`, `go`, `bash`) |
-| `file(Path, Kind, N)` | a source file of N lines; Kind is `code`, `test` (tests, fixtures and benchmarks), `example` or `generated` (its header says so) |
+| `file(Path, Kind, N)` | a source file of N lines; Kind is `code`, `test` (tests, fixtures and benchmarks), `example`, `component` (a `.vue`, `.svelte` or `.astro` file, of which only `mentioned` is read) or `generated` (its header says so) |
 | `lines(M, N)` | a file of module M has N lines; a Go module is a package of several files, so prefer `file` |
 | `within(M, Pkg)` | M is Pkg or inside it |
 | `segment(M, S)` | S is one component of M (`.` for Python/Rust, `/` for TypeScript/Go/Bash) |
@@ -54,7 +54,7 @@ module is a function like any other, and Node's own modules have one name, with 
 | `mentioned(Name)` | Name is used somewhere, in code or in a string, other than where it is defined |
 | `word(Name, W)` / `last_word(Name, W)` | lower-case words of a CamelCase or snake_case name, of a definition, parameter or anything called |
 | `split(Name, Head, Last)` / `private(Name)` | `case_id` -> `case`, `id` / leading underscore |
-| `test(T)` / `asserts(F, strong\|weak, N)` | collected tests / reachable assertions. TypeScript: checks of types count too (`Expect<..>`, `expectTypeOf`, `@ts-expect-error`). Rust: `#[test]` functions; `assert_eq!`, `assert_ne!`, `assert!(a == b)` and `#[should_panic]` are strong, other `assert!` weak |
+| `test(T)` / `asserts(F, strong\|weak, N)` | collected tests / reachable assertions. TypeScript: checks of types count too (`Expect<..>`, `expectTypeOf`, `@ts-expect-error`, any test in a `.test-d.ts` file), and so does waiting for a `done` that the test is given. Go: a function that takes a `testing` type has them too. Rust: `#[test]` functions; `assert_eq!`, `assert_ne!`, `assert!(a == b)` and `#[should_panic]` are strong, other `assert!` weak |
 | `returns(F, T)` / `field_type(C, Name, T)` | declared return type / class or struct field type |
 | `generated(M)` | file header marks it as generated code (`@generated`, `Code generated ... DO NOT EDIT`) |
 | `reexports(M, Target, Name)` | M re-exports Target as Name (Rust `pub use`, TS `export {x} from`, Python `__init__.py`) |
@@ -64,7 +64,7 @@ module is a function like any other, and Node's own modules have one name, with 
 | `async(F)` / `awaited(At)` | F is `async`: calling it gives a coroutine, promise or future / the result of the call is awaited on the spot |
 | `catches(F, E, At, reraises\|swallows\|explained\|handles)` | error/exception handler (`except`, `catch`, `match Err`, `if err != nil`, `cmd \|\| ..`). An empty one `swallows` the error, or is `explained` if a comment in it says why |
 | `propagates(F, At)` | error returned to the caller (Rust `?`, Go `return ..., err`, Bash `\|\| return`) |
-| `skipped(T, How)` | skipped test (`skip`, `skipif`, `xfail`, `ignore`) |
+| `skipped(T, How)` | skipped test (`skip`, `skipif`, `xfail`, `ignore`), or in TypeScript `only` |
 | `flow(From, To, copy\|derived)` | intra- and inter-procedural value flow across `local/2`, `param/2`, `ret/1`, `result/1`, `input/2`, `field/2` |
 | `route(F, Method, PathKey)` / `request(At, Method, PathKey)` | HTTP route / client call with canonical path key (`/users/{}`) |
 | `binding(From, To, ffi\|http\|rpc)` | cross-language binding (e.g. PyO3 `#[pyclass]` / `#[pymethods]` / `#[pyfunction]`) |
