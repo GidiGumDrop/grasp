@@ -9,7 +9,7 @@ use crate::facts::LANGUAGES;
 use crate::language::language;
 use crate::logic::made_of;
 use crate::options::Args;
-use crate::outcome::Meta;
+use crate::outcome::{Meta, whereabouts};
 use crate::program::Program;
 use crate::rules::{self, RuleSet};
 use crate::source;
@@ -250,7 +250,7 @@ pub fn rule(a: &Args, id: &str, out: &mut dyn Write) -> Result<i32, Failure> {
         s.bold(&format!("Finds {}", count(all, "place")))
     )?;
     for f in found.iter().take(SHOWN) {
-        let place = s.place(&format!("{}:{}", f.path, f.line));
+        let place = s.place(&whereabouts(&f.path, f.line));
         let code = match f.snippet.is_empty() {
             true => readable(&f.subject),
             false => cut(&f.snippet),

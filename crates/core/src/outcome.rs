@@ -347,7 +347,8 @@ impl Texts<'_> {
 pub fn whereabouts(path: &str, line: i64) -> String {
     match path {
         "" => "nowhere: a violation(Id, Subject, At) ends with an at(..)".into(),
-        _ => format!("{path}:{line}"),
+        // A name can have a line end in it, and is not to look like lines of ours.
+        _ => format!("{}:{line}", path.replace(char::is_control, "?")),
     }
 }
 
@@ -404,6 +405,12 @@ mod tests {
         }
         assert_eq!(split("a\r\nb\rc\n", true), ["a", "b", "c"]);
         assert_eq!(split("a\r\nb\rc\n", false), ["a\r", "b\rc"]);
+    }
+
+    #[test]
+    fn a_name_cannot_pass_for_another_line() {
+        assert_eq!(whereabouts("src/ünï q.py", 3), "src/ünï q.py:3");
+        assert_eq!(whereabouts("a\nPassed.py", 3), "a?Passed.py:3");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! What a repository is made of, as far as `grasp init` needs to know: its languages, what in it
 //! is not its own code, the packages it uses and the tools that check it already.
 
+use crate::glob::literal;
 use crate::program::is_manifest;
 use crate::source;
 use std::collections::{BTreeMap, BTreeSet};
@@ -171,7 +172,7 @@ pub fn survey(root: &Path, packages: &[&'static str]) -> Survey {
         uses: uses
             .filter(|u| manifests.iter().any(|m| m.contains(u)))
             .collect(),
-        exclude: out.into_iter().map(|d| format!("{d}*")).collect(),
+        exclude: out.into_iter().map(|d| literal(&d) + "*").collect(),
         linters: linters(root),
     }
 }

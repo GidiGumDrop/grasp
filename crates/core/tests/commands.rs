@@ -299,3 +299,45 @@ fn a_finding_without_a_place_says_so() {
     let says = "nowhere: a violation(Id, Subject, At) ends with an at(..)";
     expect(t.path(), &["check"], 1, says);
 }
+
+#[test]
+fn rules_are_made_though_nobody_reads_on() {
+    let t = TmpDir::new("closed");
+    let vendored = "app/[slug]/vendor/x.py";
+    t.write(vendored, "def f(x):\n    return eval(x)\n");
+    t.write("src/a.py", "def g(x):\n    return eval(x)\n");
+    std::fs::create_dir(t.path().join(".grasp")).unwrap();
+    let mut child = Command::new(grasp_bin())
+        .args(["init", "--commits", "0"])
+        .current_dir(t.path())
+        .env("GRASP_CACHE_DIR", t.path().join(".cache"))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    assert!(child.wait().unwrap().success());
+    // What is accepted is this code, not that of others, whatever their directory is called.
+    let accepted = std::fs::read_to_string(t.path().join(".grasp/baseline.lp")).unwrap();
+    assert!(
+        accepted.contains("eval(x)") && accepted.contains("a.g"),
+        "{accepted}"
+    );
+    assert!(!accepted.contains("x.f"), "{accepted}");
+    expect(t.path(), &["check"], 0, "Passed");
+}
+
+#[test]
+fn a_history_without_a_cache_leaves_none() {
+    let t = project(&format!("{RULE}{FINDS}"));
+    run_git(t.path(), &["init", "-q"]);
+    for text in ["def f(x): pass\n", "def f(x):\n    return eval(x)\n"] {
+        t.write("src/a.py", text);
+        run_git(t.path(), &["add", "src"]);
+        run_git(t.path(), &["commit", "-qm", "more"]);
+    }
+    let saved = t.path().join(".cache");
+    expect(t.path(), &["history", "--no-cache"], 0, "return eval(x)");
+    assert!(!saved.exists());
+    expect(t.path(), &["history"], 0, "return eval(x)");
+    assert!(saved.exists());
+}

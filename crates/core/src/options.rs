@@ -116,7 +116,7 @@ fn apply_flag<'a>(
         "--rev" => a.rev = Some(value()?),
         "--dir" => a.dir = Some(value()?),
         "--catalog" => a.catalog = Some(value()?.into()),
-        "--sha256" => a.sha256 = Some(value()?),
+        "--sha256" => a.sha256 = Some(value()?.to_ascii_lowercase()),
         "--force" => a.force = true,
         "--list-packs" => a.list_packs = true,
         "--format" => set_format(a, &value()?)?,

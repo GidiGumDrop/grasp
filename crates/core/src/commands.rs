@@ -151,7 +151,12 @@ const START: [Command; 6] = [
         "[root]",
         "make rules for this codebase from what it does already",
         "Installs the rules that fit, learns the conventions the code follows, accepts what breaks\na rule today, and shows what the rules would have caught in the last commits.",
-        &["--pack NAME", "--list-packs", "--no-baseline"],
+        &[
+            "--pack NAME",
+            "--list-packs",
+            "--no-baseline",
+            "--commits N",
+        ],
     ),
     command(
         "connect",
@@ -223,6 +228,9 @@ const DAILY: [Command; 4] = [
             "--no-examples",
             "--compact",
             "--budget N",
+            "--base REV",
+            "--facts FILE",
+            "--scip FILE",
             "--no-cache",
             "--no-server",
         ],
@@ -244,6 +252,7 @@ const DAILY: [Command; 4] = [
             "--facts FILE",
             "--scip FILE",
             "--base REV",
+            "--no-cache",
         ],
     ),
 ];
