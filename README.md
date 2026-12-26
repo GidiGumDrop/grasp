@@ -1,20 +1,52 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wordmark-dark.svg">
-  <img src="docs/brand/wordmark.svg" alt="grasp" width="220">
-</picture>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wordmark-dark.svg">
+    <img src="docs/brand/wordmark.svg" alt="grasp" width="280">
+  </picture>
+</h1>
 
-**grasp finds the conventions your code already follows and writes them as tested rules.
-Your coding agent reads them before an edit, and your CI checks them after it.**
+<p align="center">
+  <strong>grasp finds the conventions your code already follows and writes them as tested rules.<br>
+  Your coding agent reads them before an edit, and your CI checks them after it.</strong>
+</p>
 
-It works on Python, TypeScript, JavaScript, Rust, Go and Bash, runs locally, and needs no model or account.
+<p align="center">It runs locally and needs no model or account.</p>
 
-[![CI](https://github.com/GidiGumDrop/grasp/actions/workflows/ci.yml/badge.svg)](https://github.com/GidiGumDrop/grasp/actions/workflows/ci.yml)
+<p align="center">
+  <a href="https://github.com/GidiGumDrop/grasp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/GidiGumDrop/grasp/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/GidiGumDrop/grasp/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/GidiGumDrop/grasp?label=release&amp;color=0026c3"></a>
+  <a href="plugin/"><img alt="Claude Code plugin" src="https://img.shields.io/badge/Claude%20Code-plugin-D97757?logo=claude&amp;logoColor=white"></a>
+  <a href="LICENSE"><img alt="License Apache 2.0" src="https://img.shields.io/badge/License-Apache%202.0-4d7dff"></a>
+</p>
 
-[![30-second demo. Three modules use one Redis client. An agent imports Redis directly, grasp flags the line, and the corrected import passes.](docs/demo/preview.gif)](docs/demo/grasp.mp4)
+<p align="center">
+  <a href="docs/schema.md"><img alt="Python" src="https://img.shields.io/badge/Python-3776AB?logo=python&amp;logoColor=white"></a>
+  <a href="docs/schema.md"><img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&amp;logoColor=white"></a>
+  <a href="docs/schema.md"><img alt="JavaScript" src="https://img.shields.io/badge/JavaScript-B59B00?logo=javascript&amp;logoColor=white"></a>
+  <a href="docs/schema.md"><img alt="Rust" src="https://img.shields.io/badge/Rust-A72145?logo=rust&amp;logoColor=white"></a>
+  <a href="docs/schema.md"><img alt="Go" src="https://img.shields.io/badge/Go-00799C?logo=go&amp;logoColor=white"></a>
+  <a href="docs/bash.md"><img alt="Bash" src="https://img.shields.io/badge/Bash-3F8F29?logo=gnubash&amp;logoColor=white"></a>
+</p>
 
-[Watch in 1080p with sound](docs/demo/grasp.mp4) · [Reproduce the example](docs/demo/) · [Read the guide](docs/guide.md)
+<p align="center">
+  <a href="#try-it-in-a-repository">Try it</a> ·
+  <a href="docs/guide.md">Guide</a> ·
+  <a href="docs/authoring.md">Write a rule</a> ·
+  <a href="docs/cookbook.md">Recipes</a> ·
+  <a href="playground/">Playground</a> ·
+  <a href="docs/evidence.md">Measurements</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
 
-## What a rule looks like
+<p align="center">
+  <a href="docs/demo/grasp.mp4"><img src="docs/demo/preview.gif" width="820" alt="30-second demo. Three modules use one Redis client. An agent imports Redis directly, grasp flags the line, and the corrected import passes."></a>
+</p>
+
+<p align="center">
+  <a href="docs/demo/grasp.mp4">Watch in 1080p with sound</a> · <a href="docs/demo/">Reproduce the example</a>
+</p>
+
+## <img src="docs/brand/icons/rule.svg" width="22" alt=""> What a rule looks like
 
 In the demo, three modules use Redis through `app.redis_store`, and only that module imports `redis`.
 From that, `grasp init` writes this rule to `.grasp/learned.lp`:
@@ -44,7 +76,7 @@ error[gateways]: A package with a part of its own is used only through that part
   fix: Here, import redis only in app.redis_store. Call the part that wraps the package, and add there what is missing.
 ```
 
-## Try it in a repository
+## <img src="docs/brand/icons/terminal.svg" width="22" alt=""> Try it in a repository
 
 On Linux or macOS, install the latest release to `~/.local/bin`. There is no Windows build.
 
@@ -60,7 +92,7 @@ You can also [download a release](https://github.com/GidiGumDrop/grasp/releases)
 `cargo install --locked --path crates/core`. Don't install by name from a registry: `grasp`, `grasp-core` and
 `grasp-cli` on crates.io and `grasp` on npm are other projects.
 
-## Keep the rules you want
+## <img src="docs/brand/icons/keep.svg" width="22" alt=""> Keep the rules you want
 
 ```sh
 grasp init                         # create .grasp/ and baseline existing findings
@@ -84,7 +116,7 @@ To write your own, run `grasp rule new` or see the [authoring guide](docs/author
 [playground](playground/), [community packs](docs/packs.md), [rules from Git history](docs/learning.md),
 [how shell scripts are read](docs/bash.md) and [fact reference](FACTS.md).
 
-## How is this different?
+## <img src="docs/brand/icons/compare.svg" width="22" alt=""> How is this different?
 
 grasp writes the first rules for you, and a rule can follow imports and calls from file to file.
 Often another tool is the better choice:
@@ -98,20 +130,21 @@ Often another tool is the better choice:
 - **A plain `AGENTS.md`**, when a sentence is enough or the rule needs judgment. There is nothing
   to install, but the file itself checks nothing.
 
-## What can it miss?
+## <img src="docs/brand/icons/limits.svg" width="22" alt=""> What can it miss?
 
 A rule can check that an authentication call is reachable without knowing whether it rejects
 the right requests. Counting assertions can miss a changed expected value. Review generated
 rules and inspect their examples before relying on them. For checks an agent must not be able to change,
 protect the rules, baseline and checker in CI. See the [measurements and limitations](docs/evidence.md).
 
-## Contribute
+## <img src="docs/brand/icons/contribute.svg" width="22" alt=""> Contribute
 
 A useful first contribution is a small example where a rule gets the answer wrong:
 [report a finding](https://github.com/GidiGumDrop/grasp/issues/new/choose). The [tutorial](docs/first-contribution.md),
 [roadmap](docs/roadmap.md) and [contributor guide](CONTRIBUTING.md) help with code. Ask questions in
 [Discussions](https://github.com/GidiGumDrop/grasp/discussions) and report vulnerabilities [privately](SECURITY.md).
 
-[Apache 2.0](LICENSE) · [Notices](NOTICE)
-
-[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-gidigumdrop-grasp-5aea3a9e/badge.svg)](https://www.tensorblock.co/mcp/servers/github-gidigumdrop-grasp-5aea3a9e)
+<p align="center">
+  <a href="LICENSE">Apache 2.0</a> · <a href="NOTICE">Notices</a><br><br>
+  <a href="https://www.tensorblock.co/mcp/servers/github-gidigumdrop-grasp-5aea3a9e"><img alt="Indexed on TensorBlock MCP Index" src="https://mcp-index.tensorblock.co/v1/servers/github-gidigumdrop-grasp-5aea3a9e/badge.svg"></a>
+</p>
