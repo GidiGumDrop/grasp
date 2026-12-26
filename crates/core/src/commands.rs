@@ -24,7 +24,10 @@ pub const OPTIONS: [(&str, &str); 54] = [
     ("--format FORMAT", "text, json, sarif or gcc"),
     ("--json", "short for --format json"),
     ("--baseline FILE", "use this instead of .grasp/baseline.lp"),
-    ("--baseline-mode MODE", "warn, error, ignore or ratchet"),
+    (
+        "--baseline-mode MODE",
+        "ratchet or warn: accept the baseline; error or ignore: do without it",
+    ),
     ("--profile PROFILE", "fast, balanced or strict"),
     ("--facts FILE", "facts from another tool, as JSONL"),
     ("--scip FILE", "a .scip index"),

@@ -101,7 +101,7 @@ fn rule_files(dir: &Path) -> Vec<(String, PathBuf)> {
         };
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if name == "fixtures" || name == "rules.sha256" {
+            if name == "fixtures" {
                 continue;
             }
             let Ok(ft) = e.file_type() else {
@@ -200,6 +200,22 @@ mod tests {
         assert!(verify_lock(&dir, Some(&hash)).is_ok());
         std::fs::write(dir.join("a.lp"), "rule(\"r\", warn).\n").unwrap();
         assert!(verify_lock(&dir, None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the loader reads, the digest covers, wherever it is.
+    #[test]
+    fn every_rule_that_is_read_is_locked() {
+        let dir = std::env::temp_dir().join(format!("grasp-lock-all-{}", std::process::id()));
+        for place in ["rules.sha256", "sub", ".hidden"] {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join(place)).unwrap();
+            std::fs::write(dir.join("a.lp"), "p(1).\n").unwrap();
+            let before = rules_digest(&dir).unwrap();
+            std::fs::write(dir.join(place).join("b.lp"), "p(2).\n").unwrap();
+            assert_eq!(crate::source::rule_files(&dir).unwrap().len(), 2, "{place}");
+            assert!(verify_lock(&dir, Some(&before)).is_err(), "{place}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

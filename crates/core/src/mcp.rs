@@ -17,76 +17,97 @@ use std::path::PathBuf;
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
-fn tool_def(name: &str, desc: &str, props: Vec<(&str, &str, &str)>) -> Json {
-    let fields: Vec<(String, Json)> = props
-        .into_iter()
-        .map(|(k, ty, d)| {
+/// The arguments of a tool: name, type and what each is.
+type Props = &'static [(&'static str, &'static str, &'static str)];
+
+/// Every tool: its name, what it does and what it takes.
+const TOOLS: [(&str, &str, Props); 4] = [
+    (
+        "grasp_spec",
+        "Show all grasp code rules and advice that apply to a file before editing it.",
+        &[
+            ("path", "string", "Repository-relative path to inspect"),
+            ("compact", "boolean", "Rank concise guidance by relevance"),
+            ("budget", "integer", "Word limit for compact guidance"),
+            ("no_examples", "boolean", "Omit compliant code excerpts"),
+        ],
+    ),
+    (
+        "grasp_check",
+        "Verify repository code against .grasp/ rules. Returns structured JSON with severity, title, why, fix, and snippet.",
+        &[
             (
-                k.to_string(),
-                Json::obj([
-                    ("type", Json::Str(ty.into())),
-                    ("description", Json::Str(d.into())),
-                ]),
-            )
-        })
-        .collect();
-    Json::obj([
-        ("name", Json::Str(name.into())),
-        ("description", Json::Str(desc.into())),
-        (
-            "inputSchema",
-            Json::obj([
-                ("type", Json::Str("object".into())),
-                ("properties", Json::Obj(fields)),
-            ]),
-        ),
-    ])
-}
+                "base",
+                "string",
+                "Git revision for change rules (default auto, or HEAD)",
+            ),
+            (
+                "errors_only",
+                "boolean",
+                "Only fail/report error-severity findings",
+            ),
+            ("profile", "string", "Profile: fast, balanced, or strict"),
+            ("facts", "string", "Optional external JSONL facts file path"),
+        ],
+    ),
+    (
+        "grasp_test",
+        "Run rules against their good/bad fixture examples.",
+        &[("rule", "string", "Only test this rule ID")],
+    ),
+    (
+        "grasp_explain",
+        "Explain a rule with examples and findings, or show how all rules are evaluated.",
+        &[("rule", "string", "Show this rule ID in detail")],
+    ),
+];
 
 fn tools_list() -> Json {
-    Json::obj([(
-        "tools",
-        Json::Arr(vec![
-            tool_def(
-                "grasp_spec",
-                "Show all grasp code rules and advice that apply to a file before editing it.",
-                vec![
-                    ("path", "string", "Repository-relative path to inspect"),
-                    ("compact", "boolean", "Rank concise guidance by relevance"),
-                    ("budget", "integer", "Word limit for compact guidance"),
-                    ("no_examples", "boolean", "Omit compliant code excerpts"),
-                ],
-            ),
-            tool_def(
-                "grasp_check",
-                "Verify repository code against .grasp/ rules. Returns structured JSON with severity, title, why, fix, and snippet.",
-                vec![
-                    (
-                        "base",
-                        "string",
-                        "Git revision for change rules (default auto, or HEAD)",
-                    ),
-                    (
-                        "errors_only",
-                        "boolean",
-                        "Only fail/report error-severity findings",
-                    ),
-                    ("profile", "string", "Profile: fast, balanced, or strict"),
-                    ("facts", "string", "Optional external JSONL facts file path"),
-                ],
-            ),
-            tool_def(
-                "grasp_test",
-                "Run rules against their good/bad fixture examples.",
-                vec![("rule", "string", "Only test this rule ID")],
-            ),
-            tool_def(
-                "grasp_explain",
-                "Explain a rule with examples and findings, or show how all rules are evaluated.",
-                vec![("rule", "string", "Show this rule ID in detail")],
-            ),
-        ]),
-    )])
+    let string = |s: &str| Json::Str(s.into());
+    let prop = |(name, ty, says): &(&str, &str, &str)| {
+        let about = [("type", string(ty)), ("description", string(says))];
+        (name.to_string(), Json::obj(about))
+    };
+    let tool = |(name, says, props): &(&str, &str, Props)| {
+        let props = Json::Obj(props.iter().map(prop).collect());
+        let input = [("type", string("object")), ("properties", props)];
+        Json::obj([
+            ("name", string(name)),
+            ("description", string(says)),
+            ("inputSchema", Json::obj(input)),
+        ])
+    };
+    Json::obj([("tools", Json::Arr(TOOLS.iter().map(tool).collect()))])
+}
+
+/// Whether `tool` takes these arguments. Passing over one would answer another question.
+fn check_arguments(tool: &str, args: Option<&Value>) -> Result<(), String> {
+    let Some((_, _, props)) = TOOLS.iter().find(|(name, ..)| *name == tool) else {
+        return Err(format!("unknown tool `{tool}`"));
+    };
+    let given = match args {
+        None | Some(Value::Null) => return Ok(()),
+        Some(args) => args.as_obj().ok_or("`arguments` is not an object")?,
+    };
+    for (key, value) in given {
+        let Some((_, ty, _)) = props.iter().find(|(name, ..)| name == key) else {
+            let names: Vec<&str> = props.iter().map(|(name, ..)| *name).collect();
+            let names = names.join(", ");
+            return Err(format!("{tool} takes {names}, not `{key}`"));
+        };
+        let fits = match *ty {
+            "string" => value.as_str().is_some(),
+            "boolean" => value.as_bool().is_some(),
+            _ => value.as_int().is_some(),
+        };
+        if !fits && *value != Value::Null {
+            return Err(match &**key {
+                "rule" => "expected a rule ID".into(),
+                _ => format!("`{key}` takes a {ty}"),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// The id of a request, which its answer repeats.
@@ -125,12 +146,10 @@ fn run_args(base_args: &Args, mut a: Args) -> (i32, String, String) {
     )
 }
 
-fn call_tool(base_args: &Args, params: &Value) -> Result<Json, String> {
-    let name = params
-        .get("name")
-        .and_then(Value::as_str)
-        .ok_or("missing tool name")?;
-    let args = params.get("arguments");
+/// The command that calling the tool `name` stands for.
+fn command(base_args: &Args, name: &str, args: Option<&Value>) -> Result<Args, String> {
+    check_arguments(name, args)?;
+    let args = args.filter(|a| a.as_obj().is_some());
     let get_str = |k: &str| args.and_then(|o| o.get(k)).and_then(Value::as_str);
     let get_bool = |k: &str| {
         args.and_then(|o| o.get(k))
@@ -152,7 +171,8 @@ fn call_tool(base_args: &Args, params: &Value) -> Result<Json, String> {
 
     if name == "grasp_spec" {
         a.compact = get_bool("compact");
-        if let Some(value) = args.and_then(|o| o.get("budget")) {
+        let budget = args.and_then(|o| o.get("budget"));
+        if let Some(value) = budget.filter(|v| **v != Value::Null) {
             let budget = value.as_int().and_then(|n| usize::try_from(n).ok());
             a.budget = Some(budget.ok_or("budget must be a nonnegative integer")?);
         }
@@ -160,11 +180,10 @@ fn call_tool(base_args: &Args, params: &Value) -> Result<Json, String> {
         a.path = path.transpose()?;
         a.no_examples = get_bool("no_examples");
     } else if matches!(name, "grasp_test" | "grasp_explain") {
-        if let Some(value) = args.and_then(|o| o.get("rule")) {
-            let id = value
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .ok_or("expected a rule ID")?;
+        if let Some(id) = get_str("rule") {
+            if id.is_empty() {
+                return Err("expected a rule ID".into());
+            }
             if name == "grasp_test" {
                 a.test_rule = Some(id.into());
             } else {
@@ -185,7 +204,15 @@ fn call_tool(base_args: &Args, params: &Value) -> Result<Json, String> {
             a.facts.push(PathBuf::from(f));
         }
     }
+    Ok(a)
+}
 
+fn call_tool(base_args: &Args, params: &Value) -> Result<Json, String> {
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or("missing tool name")?;
+    let a = command(base_args, name, params.get("arguments"))?;
     let (code, out, err) = run_args(base_args, a);
     let mut text = out;
     if !err.is_empty() {
@@ -323,6 +350,25 @@ mod tests {
             r#"{"id":3,"method":"tools/call","params":{"name":"grasp_spec","arguments":{"budget":0.5}}}"#,
         ).unwrap();
         assert!(invalid.contains("-32602"));
+        for (tool, args, says) in [
+            ("grasp_spec", r#"{"file": "a.py"}"#, "not `file`"),
+            (
+                "grasp_check",
+                r#"{"errors_only": "true"}"#,
+                "takes a boolean",
+            ),
+            ("grasp_spec", r#"{"path": 3}"#, "takes a string"),
+            ("grasp_explain", "[]", "not an object"),
+            ("grasp_fix", "{}", "unknown tool"),
+        ] {
+            let params = format!(r#"{{"name":"{tool}","arguments":{args}}}"#);
+            let call = format!(r#"{{"id":4,"method":"tools/call","params":{params}}}"#);
+            let answer = handle_line(&a, &call).unwrap();
+            assert!(
+                answer.contains("-32602") && answer.contains(says),
+                "{answer}"
+            );
+        }
         for bad in ["[]", "3", "{\"id\": 1"] {
             let answer = handle_line(&a, bad).unwrap();
             assert!(answer.contains("\"id\":null"), "{answer}");

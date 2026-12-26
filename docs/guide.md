@@ -210,8 +210,10 @@ works out again only what those files affect. Use `--no-cache` to check from scr
   repositories. It takes gigabytes there (`GRASP_MAX_MEMORY_MB`, default `3500`), so it runs only
   if you start it. `--no-server` or `GRASP_NO_SERVER=1` ignores a running one.
 
-CLI profiles (`--profile fast|balanced|strict`) control defaults for `--baseline-mode`
-(`warn`, `error`, `ignore`, `ratchet`), `--max-memory-mb`, unknown blocking, and `--verify-rules`.
+CLI profiles (`--profile fast|balanced|strict`) control defaults for `--baseline-mode`,
+`--max-memory-mb`, unknown blocking, and `--verify-rules`. The baseline mode `ratchet`, also called
+`warn`, fails on errors that are not in the baseline. `error`, also called `ignore`, fails on all of them, as
+`strict` does.
 External facts declared with `external(Pred, Arity).` are loaded via `--facts FILE` (JSONL with an
 optional `{"commit": "<sha>"}` header); missing or stale external facts exit `3` (undecided).
 

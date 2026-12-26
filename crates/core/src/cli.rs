@@ -303,12 +303,11 @@ fn verdict(
         Some(_) => vec![],
         None => res.about_change.iter().cloned().collect(),
     };
-    let ratchet_failed = mode == BaselineMode::Ratchet && !report::errors(res, &new).is_empty();
     let code = if !vacuous.is_empty() || !res.parse_errors.is_empty() {
         2
     } else if !res.missing_externals.is_empty() {
         3
-    } else if !report::errors(res, &new).is_empty() || ratchet_failed {
+    } else if !report::errors(res, &new).is_empty() {
         1
     } else if !report::blocking(res, block_all).is_empty() {
         3
