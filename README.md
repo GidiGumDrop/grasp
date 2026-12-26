@@ -46,7 +46,7 @@
   <a href="docs/demo/grasp.mp4">Watch in 1080p with sound</a> · <a href="docs/demo/">Reproduce the example</a>
 </p>
 
-## <img src="docs/brand/icons/rule.svg" width="22" alt=""> What a rule looks like
+## <img src="docs/brand/icons/rule.svg" width="22" alt="">&nbsp;What a rule looks like
 
 In the demo, three modules use Redis through `app.redis_store`, and only that module imports `redis`.
 From that, `grasp init` writes this rule to `.grasp/learned.lp`:
@@ -76,7 +76,7 @@ error[gateways]: A package with a part of its own is used only through that part
   fix: Here, import redis only in app.redis_store. Call the part that wraps the package, and add there what is missing.
 ```
 
-## <img src="docs/brand/icons/terminal.svg" width="22" alt=""> Try it in a repository
+## <img src="docs/brand/icons/terminal.svg" width="22" alt="">&nbsp;Try it in a repository
 
 On Linux or macOS, install the latest release to `~/.local/bin`. There is no Windows build.
 
@@ -92,7 +92,7 @@ You can also [download a release](https://github.com/GidiGumDrop/grasp/releases)
 `cargo install --locked --path crates/core`. Don't install by name from a registry: `grasp`, `grasp-core` and
 `grasp-cli` on crates.io and `grasp` on npm are other projects.
 
-## <img src="docs/brand/icons/keep.svg" width="22" alt=""> Keep the rules you want
+## <img src="docs/brand/icons/keep.svg" width="22" alt="">&nbsp;Keep the rules you want
 
 ```sh
 grasp init                         # create .grasp/ and baseline existing findings
@@ -116,7 +116,7 @@ To write your own, run `grasp rule new` or see the [authoring guide](docs/author
 [playground](playground/), [community packs](docs/packs.md), [rules from Git history](docs/learning.md),
 [how shell scripts are read](docs/bash.md) and [fact reference](FACTS.md).
 
-## <img src="docs/brand/icons/compare.svg" width="22" alt=""> How is this different?
+## <img src="docs/brand/icons/compare.svg" width="22" alt="">&nbsp;How is this different?
 
 grasp writes the first rules for you, and a rule can follow imports and calls from file to file.
 Often another tool is the better choice:
@@ -130,14 +130,14 @@ Often another tool is the better choice:
 - **A plain `AGENTS.md`**, when a sentence is enough or the rule needs judgment. There is nothing
   to install, but the file itself checks nothing.
 
-## <img src="docs/brand/icons/limits.svg" width="22" alt=""> What can it miss?
+## <img src="docs/brand/icons/limits.svg" width="22" alt="">&nbsp;What can it miss?
 
 A rule can check that an authentication call is reachable without knowing whether it rejects
 the right requests. Counting assertions can miss a changed expected value. Review generated
 rules and inspect their examples before relying on them. For checks an agent must not be able to change,
 protect the rules, baseline and checker in CI. See the [measurements and limitations](docs/evidence.md).
 
-## <img src="docs/brand/icons/contribute.svg" width="22" alt=""> Contribute
+## <img src="docs/brand/icons/contribute.svg" width="22" alt="">&nbsp;Contribute
 
 A useful first contribution is a small example where a rule gets the answer wrong:
 [report a finding](https://github.com/GidiGumDrop/grasp/issues/new/choose). The [tutorial](docs/first-contribution.md),
