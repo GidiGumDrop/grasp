@@ -1,7 +1,10 @@
 //! The baseline: findings accepted when grasp was adopted, so only new ones count.
 
 use crate::check::Finding;
+use crate::cli::Failure;
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
+use std::path::Path;
 
 pub type Counter = BTreeMap<(String, String, String), i64>;
 
@@ -61,6 +64,19 @@ pub fn read_baseline(text: &str) -> Result<(Counter, Counter), String> {
         }
     }
     Ok((found, unknown))
+}
+
+/// The baseline in `file`, empty when there is none unless it was `asked` for. One that cannot be
+/// read is an error: every finding in it would look new.
+pub fn load(file: &Path, asked: bool) -> Result<(Counter, Counter), Failure> {
+    match std::fs::read_to_string(file) {
+        Ok(text) => read_baseline(&text).map_err(Failure::Rules),
+        Err(e) if e.kind() == ErrorKind::NotFound && !asked => Ok(Default::default()),
+        Err(e) => {
+            let e = format!("cannot read the baseline {}: {e}", file.display());
+            Err(Failure::Other(e))
+        }
+    }
 }
 
 /// (new findings, number accepted, number of baseline entries now fixed).

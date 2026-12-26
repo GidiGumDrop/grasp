@@ -185,8 +185,8 @@ impl Walk {
             Kind::Impl => self.implementation(n),
             Kind::Module => self.module_item(n, attrs),
             Kind::Use => self.use_declaration(n),
-            Kind::Const => self.variable(n, "constant", self.scope),
-            Kind::Static => self.variable(n, "variable", self.scope),
+            Kind::Const => self.variable(n, "constant", self.scope, self.visibility(n)),
+            Kind::Static => self.variable(n, "variable", self.scope, self.visibility(n)),
             Kind::TypeAlias => self.type_alias(n),
             Kind::MacroDefinition => {
                 let name = n.get(Field::Name).map_or("", Node::text);
@@ -287,16 +287,26 @@ impl Walk {
         let line = n.line();
         let (scope, module) = (self.scope, self.module);
         let nested = scope != module && !self.ir.inline.has(scope);
+        let gives = !nested && self.visibility(n) == "public";
         for Used { local, path } in self.use_paths(n) {
-            let Some(local) = local else {
-                let own = self.ir.inline.get_mut(module);
-                own.unwrap_or(&mut self.ir.stars).push(path);
-                continue;
+            let source = match local {
+                Some(local) => {
+                    let (source, last) = self.names.cut(path, '.');
+                    self.mention(last);
+                    self.ir.names.insert(local);
+                    self.bind(scope, local, Binding::Import(path));
+                    source
+                }
+                None => {
+                    let own = self.ir.inline.get_mut(module);
+                    own.unwrap_or(&mut self.ir.stars).push(path);
+                    path
+                }
             };
-            let (source, last) = self.names.cut(path, '.');
-            self.mention(last);
-            self.ir.names.insert(local);
-            self.bind(scope, local, Binding::Import(path));
+            let local = local.unwrap_or_else(|| self.names.get("*"));
+            if gives {
+                self.ir.reexports.push((module, path, local));
+            }
             self.ir.imports.push(Import {
                 source,
                 target: path,
@@ -309,7 +319,7 @@ impl Walk {
     }
 
     /// A constant or a static, in the scope or type it is a member of.
-    pub(super) fn variable(&mut self, n: Node, kind: &'static str, scope: Sym) {
+    pub(super) fn variable(&mut self, n: Node, kind: &'static str, scope: Sym, vis: &'static str) {
         let name = self.name_of(n);
         let sym = self.within(scope, name);
         self.def(n, sym, kind, scope);
@@ -323,6 +333,6 @@ impl Walk {
         }
         (self.owner, self.ctx) = saved;
         self.bind_var(scope, name, sym, value, ann);
-        self.ir.visibility.push((sym, self.visibility(n)));
+        self.ir.visibility.push((sym, vis));
     }
 }

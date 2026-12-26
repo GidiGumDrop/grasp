@@ -115,7 +115,7 @@ pub fn write(lock: &Lock) -> String {
         Value::Obj(out.into_iter().map(|(k, v)| (k.into(), v)).collect())
     };
     let all = Value::Obj(vec![
-        ("format".into(), Value::Num(1.0)),
+        ("format".into(), Value::Num("1".into())),
         (
             "packs".into(),
             Value::Arr(lock.values().map(pack).collect()),

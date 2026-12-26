@@ -38,7 +38,7 @@ fn body(src: &str) -> String {
 fn operators_hold_by_precedence() {
     assert_eq!(
         body("a + b * c == d && !e"),
-        "ExpressionStatement(Binary(Binary(Binary(a Binary(b c)) d) (e)))"
+        "ExpressionStatement(Binary(Compare(Binary(a Binary(b c)) d) (e)))"
     );
     assert_eq!(
         body("-a.b() != nil"),
@@ -87,7 +87,7 @@ fn a_type_reads_as_one_where_a_value_could_stand() {
     );
     assert_eq!(
         body("x := T{a: 1, b: {2}}"),
-        "Assign(ExpressionList(x) ExpressionList((T (a 1 b (2)))))"
+        "Assign(ExpressionList(x) ExpressionList(Composite(T (KeyValue(a 1) KeyValue(b (2))))))"
     );
 }
 
@@ -95,9 +95,12 @@ fn a_type_reads_as_one_where_a_value_could_stand() {
 fn a_brace_after_a_condition_opens_the_block() {
     assert_eq!(
         body("if x == (T{}) { a() }"),
-        "If(Binary(x Parenthesized((T {}))) Block(ExpressionStatement(Call(a Arguments))))"
+        "If(Compare(x Parenthesized(Composite(T {}))) Block(ExpressionStatement(Call(a Arguments))))"
     );
-    assert_eq!(body("switch f(T{}) { }"), "(Call(f Arguments((T {}))))");
+    assert_eq!(
+        body("switch f(T{}) { }"),
+        "(Call(f Arguments(Composite(T {}))))"
+    );
     assert_eq!(
         body("if x := f(); x { } else if b { } else { return a, nil }"),
         "If(Assign(ExpressionList(x) ExpressionList(Call(f Arguments))) x Block If(b Block Block(Return(a nil))))"
@@ -114,7 +117,7 @@ fn loops_and_cases() {
         body(
             "for i := range n { }; for range 3 { }; for ; ; { }; for i := 0; i < n; i++ { }; for { }"
         ),
-        "((ExpressionList(i) n) Block) (3 Block) (Block) (Assign(ExpressionList(i) ExpressionList(0)) Binary(i n) (i) Block) (Block)"
+        "(Range(ExpressionList(i) n) Block) (3 Block) (Block) (Assign(ExpressionList(i) ExpressionList(0)) Compare(i n) (i) Block) (Block)"
     );
     assert_eq!(
         body("switch x := y.(type) { case A, *B: a(); default: }"),
@@ -148,7 +151,7 @@ fn declarations() {
         items(
             "type C[T any, U ~int | string] []T\ntype D [n]int\ntype E interface { f(int) string; ~int | p.Q }"
         ),
-        "TypeSpec(C (T)) TypeSpec(D (n int)) TypeSpec(E Interface(f (Parameter(int)) string (int p.Q)))"
+        "TypeSpec(C (T)) TypeSpec(D (n int)) TypeSpec(E Interface(Signature(f (Parameter(int)) string) (int p.Q)))"
     );
 }
 

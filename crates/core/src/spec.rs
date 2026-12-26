@@ -3,10 +3,11 @@
 
 use crate::check::{Meta, Outcome, Session};
 use crate::cli::{Failure, load, outcome, rules_dir};
+use crate::glob::glob;
 use crate::language::{known_as, language};
 use crate::options::Args;
 use crate::rules::RuleSet;
-use crate::source::{self, Files, glob};
+use crate::source::{self, Files};
 use crate::style::{Style, count};
 use std::collections::HashMap;
 use std::io::Write;
@@ -356,6 +357,9 @@ fn fixture(
         s.set_external(&[ext], &[]).map_err(Failure::Other)?;
     }
     let res = s.check_files(head, false).map_err(Failure::Other)?;
+    if !res.parse_errors.is_empty() {
+        return Ok("one that does not parse"); // whatever it is named, it shows nothing
+    }
     // findings in the shared stubs do not count
     let mine = |p: &str| own_head.contains_key(p) || own_base.contains_key(p);
     let bad = res

@@ -179,6 +179,14 @@ fn templates_make_rules_for_typescript() {
     new_rule(&t, "db", import, &["src/a.ts:1"]);
     let import = "--template restricted-import --target next";
     new_rule(&t, "next", import, &["src/a.ts:2"]);
+    // Facts have `node:fs` and `fs` by one name.
+    new_rule(&t, "fs", &format!("{on} node:fs.rmSync"), &[]);
+    new_rule(
+        &t,
+        "files",
+        "--template restricted-import --target node:fs",
+        &[],
+    );
     let names = "--template naming --kind class --inherits src/db/client.Base --ends-with service";
     new_rule(&t, "names", names, &["src/a.ts:4"]);
     holds(&t);
@@ -192,6 +200,9 @@ fn templates_make_rules_for_rust() {
     new_rule(&t, "print", print, &["src/lib.rs:11", "src/lib.rs:16"]);
     let command = "--template restricted-call --target std::process::Command::new";
     new_rule(&t, "command", command, &["src/lib.rs:12"]);
+    // Code in the same crate cannot reach it by the crate's name.
+    let own = "--template restricted-call --target a_b::x::made --within a_b";
+    new_rule(&t, "made", own, &[]);
     let json = "--template restricted-import --target serde_json";
     new_rule(&t, "json", json, &["src/lib.rs:2"]);
     let names = "--template naming --kind struct --inherits a_b::Shape --ends-with shape";
@@ -481,10 +492,7 @@ fn a_finding_is_traced_to_its_facts() {
     t.write("app/shell.py", "");
     let gone = ["explain", "gone", "--trace", "--base", "HEAD"];
     let gone = say(&t, &gone, None).unwrap();
-    assert!(
-        gone.starts_with("app/shell.py:4  app.shell.run\n"),
-        "{gone}"
-    );
+    assert!(gone.starts_with("app/shell.py:4  def run(x):\n"), "{gone}");
     let was = "was(def(\"app.shell.run\",function,\"app.shell\",at(\"app/shell.py\",4,0)))";
     assert!(gone.contains(was), "{gone}");
 }

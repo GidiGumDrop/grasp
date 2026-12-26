@@ -78,7 +78,7 @@ pub fn is_hidden(c: char) -> bool {
 /// An object in the format this grasp knows, `format` 1, before anything else in it is looked at.
 pub fn formatted(text: &str) -> Result<Value, String> {
     let value = parse(text)?;
-    if value.get("format") != Some(&Value::Num(1.0)) {
+    if value.get("format").and_then(Value::as_int) != Some(1) {
         return Err("`format` is not 1, the only one this grasp knows".into());
     }
     Ok(value)

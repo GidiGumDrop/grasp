@@ -28,7 +28,7 @@ impl Batch {
             .iter()
             .map(|(name, arity)| engine.rel(name, *arity))
             .collect();
-        engine.first_strata();
+        engine.first_strata()?;
         // What the rules say outright is there now, and stays.
         let rules = &engine.rules;
         for s in &mut engine.strata {
@@ -69,33 +69,33 @@ impl Batch {
 
     /// The exports that follow from the facts inserted since the last call, and how many facts
     /// those were. Then forgets both.
-    pub fn finish(&mut self) -> (Vec<u8>, usize) {
+    pub fn finish(&mut self) -> Result<(Vec<u8>, usize), String> {
         let n = std::mem::take(&mut self.facts);
         if n == 0 {
-            return (vec![], 0);
+            return Ok((vec![], 0));
         }
         // Plans made for a small file can be poor ones for a much larger one.
         if n > 4 * self.planned {
             self.engine.forget_plans();
             self.planned = n;
         }
-        self.engine.first_strata();
+        self.engine.first_strata()?;
         let out = rows::encode(&self.engine, &self.exports, &self.rows);
         for (r, &keep) in self.engine.rels.iter_mut().zip(&self.rows) {
             r.truncate(keep);
         }
         self.engine.terms.truncate(self.terms);
-        (out, n)
+        Ok((out, n))
     }
 }
 
 impl Engine {
     /// Everything the rules derive from the facts present, stratum by stratum.
-    pub(crate) fn first_strata(&mut self) {
-        (0..self.strata.len()).for_each(|s| self.first_stratum(s));
+    pub(crate) fn first_strata(&mut self) -> Result<(), String> {
+        (0..self.strata.len()).try_for_each(|s| self.first_stratum(s))
     }
 
-    pub(crate) fn first_stratum(&mut self, s: usize) {
+    pub(crate) fn first_stratum(&mut self, s: usize) -> Result<(), String> {
         for a in self.strata[s].aggs.clone() {
             self.refresh(a);
         }
@@ -107,7 +107,7 @@ impl Engine {
             let found = self.derive_all(r);
             self.add(self.rules[r].head, found, &mut queue);
         }
-        self.spread(s, queue);
+        self.spread(s, queue)
     }
 
     /// Whether some relation a rule must match has no rows.

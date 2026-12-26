@@ -4,7 +4,7 @@ use crate::emit::{Out, body_facts_rest};
 use crate::memo::Kind;
 use crate::values::{origins, text, values};
 use crate::{A, Expr, FileIr, Id, Linker, Value};
-use grasp_ir::{ArgKey, Call};
+use grasp_ir::{ArgKey, Call, ScopeKind};
 
 pub(crate) fn body_facts(lk: &mut Linker, o: &mut Out, ir: &FileIr) {
     body_facts_rest(lk, o, ir);
@@ -96,7 +96,7 @@ fn mentions(lk: &mut Linker, xs: &[Expr], scope: Id) -> Vec<Id> {
     out.0
 }
 
-fn expr_path(lk: &Linker, x: &Expr) -> Option<String> {
+pub(crate) fn expr_path(lk: &Linker, x: &Expr) -> Option<String> {
     match x {
         Expr::Name(n) => Some(lk.name(*n).to_string()),
         Expr::Attr(o, attr) => Some(format!("{}.{}", expr_path(lk, o)?, lk.name(*attr))),
@@ -216,14 +216,10 @@ fn resolve_call(lk: &mut Linker, o: &mut Out, c: &Call<Id>, scope: Id, site: A<'
             known.add(t);
         }
     }
-    if let Some(sym) = r.named() {
-        let inside = lk.name(sym).strip_prefix(lk.name(scope));
-        let local = r.types.is_empty()
-            && inside.is_some_and(|rest| rest.starts_with('.'))
-            && !lk.is_func(sym);
-        if !local {
-            known.add(sym);
-        }
+    if let Some(sym) = r.named()
+        && (!r.types.is_empty() || lk.is_func(sym) || !is_local(lk, sym))
+    {
+        known.add(sym);
     }
     let known = known.0;
     if known.is_empty() {
@@ -239,15 +235,25 @@ fn resolve_call(lk: &mut Linker, o: &mut Out, c: &Call<Id>, scope: Id, site: A<'
     known
 }
 
+/// Whether `sym` is a variable or a parameter of a function.
+fn is_local(lk: &mut Linker, sym: Id) -> bool {
+    let (scope, _) = lk.cut(sym);
+    let kind = lk.scope(scope).map(|(kind, _)| kind);
+    kind == Some(ScopeKind::Function)
+}
+
 fn emit_recv(lk: &mut Linker, o: &mut Out, lang: &str, recv: &Expr, scope: Id, site: A<'_>) {
     let rr = lk.ev(recv, scope);
-    if let Some(s) = rr.named() {
-        o.push("on", &[site, lk.arg(s)]);
-    } else if lang == "typescript"
-        && let Expr::Name(n) = recv
-        && !matches!(lk.name(*n), "this" | "super")
-    {
-        o.push("on", &[site, lk.arg(*n)]);
+    // There a variable of a function goes by its name alone.
+    let short = match recv {
+        Expr::Name(n) if lang == "typescript" => Some(*n),
+        _ => None,
+    };
+    let sym = rr.named();
+    match short.filter(|_| !sym.is_some_and(|s| !is_local(lk, s))) {
+        Some(n) if matches!(lk.name(n), "this" | "super") => {}
+        Some(n) => o.push("on", &[site, lk.arg(n)]),
+        None => sym.iter().for_each(|&s| o.push("on", &[site, lk.arg(s)])),
     }
     for &(k, t) in rr.types.iter() {
         if matches!(k, Kind::Inst | Kind::Cls) {

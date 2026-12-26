@@ -9,7 +9,7 @@ use ruff_python_parser::{Mode, ParseOptions, Parsed, parse_unchecked};
 use ruff_text_size::{Ranged, TextRange};
 
 /// Statements and expressions nesting deeper than this do not parse.
-const MAX_DEPTH: u32 = 200;
+const MAX_DEPTH: u32 = 3000;
 /// CPython's tokenizer refuses the 201st open bracket.
 const MAX_BRACKETS: usize = 200;
 

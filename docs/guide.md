@@ -189,7 +189,7 @@ grasp osv report.json --out .grasp/vulns.jsonl
 grasp check --facts .grasp/vulns.jsonl
 ```
 
-The Rust binary reads **Python**, **Rust**, **TypeScript/JavaScript**, and **Go**, with one
+The Rust binary reads **Python**, **Rust**, **TypeScript/JavaScript**, **Go**, and **Bash**, with one
 incremental linker per language. Python is parsed by [Ruff](https://github.com/astral-sh/ruff)'s
 parser, the others by grasp's own.
 

@@ -70,11 +70,13 @@ impl BaselineMode {
     }
 }
 
-/// Current process resident set size (RSS) in MiB on Linux (`/proc/self/statm`).
+/// Current process resident set size (RSS) in MiB on Linux, which gives it in KiB whatever the
+/// size of a page.
 pub fn rss_mb() -> Option<usize> {
-    let text = std::fs::read_to_string("/proc/self/statm").ok()?;
-    let pages: usize = text.split_whitespace().nth(1)?.parse().ok()?;
-    Some((pages * 4096) / (1024 * 1024))
+    let text = std::fs::read_to_string("/proc/self/status").ok()?;
+    let rss = text.lines().find_map(|l| l.strip_prefix("VmRSS:"))?;
+    let kib: usize = rss.split_whitespace().next()?.parse().ok()?;
+    Some(kib / 1024)
 }
 
 /// Check the process RSS against `limit_mb`, returning an error if exceeded.
@@ -155,7 +157,7 @@ pub fn write_lock(dir: &Path) -> Result<(PathBuf, String), String> {
 
 pub fn verify_lock(dir: &Path, expected: Option<&str>) -> Result<(), String> {
     let want = match expected {
-        Some(h) => h.trim().to_string(),
+        Some(h) => h.trim().to_ascii_lowercase(),
         None => {
             let p = dir.join("rules.sha256");
             std::fs::read_to_string(&p)

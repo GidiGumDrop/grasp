@@ -162,10 +162,31 @@ fn request(sock: &Path, a: &Args) -> Option<Reply> {
     Some((code, body.get(..len)?.to_vec(), body.get(len..)?.to_vec()))
 }
 
+/// Whether a running server can answer this: it knows only the plain options.
+pub fn can_answer(a: &Args) -> bool {
+    matches!(a.cmd.as_str(), "check" | "spec")
+        && !a.no_server
+        && !a.no_cache
+        && !matches!(a.format.as_deref(), Some("sarif" | "gcc"))
+        && a.facts.is_empty()
+        && a.scip.is_empty()
+        && !a.verify_rules
+        && a.rules_hash.is_none()
+        && a.profile.is_none()
+        && a.baseline_mode.is_none()
+        && a.max_memory_mb.is_none()
+        && std::env::var_os("GRASP_NO_SERVER").is_none()
+}
+
 /// The answer of a running server, or None when there is none of this build: then the caller
 /// answers itself.
 pub fn ask(a: &Args) -> Option<Reply> {
     let (a, rules) = absolute(a).ok()?;
+    // Paths are sent as text.
+    let paths = [Some(&a.root), a.rules.as_ref(), a.baseline.as_ref()];
+    if paths.into_iter().flatten().any(|p| p.to_str().is_none()) {
+        return None;
+    }
     // A server from another build answers -1 and stops.
     request(&socket(&a.root, &rules), &a).filter(|(code, ..)| *code >= 0)
 }
@@ -266,7 +287,11 @@ impl Server {
         let entry = self.sessions.remove(i);
         self.sessions.push(entry);
         let s = &mut self.sessions.last_mut().expect("just pushed").1;
-        cli::run(a, out, Some(s))
+        let done = cli::run(a, out, Some(s));
+        if matches!(done, Err(Failure::Other(_))) {
+            self.sessions.pop(); // it may have stopped halfway
+        }
+        done
     }
 }
 
@@ -299,7 +324,10 @@ pub fn serve(a: &Args) -> Result<i32, Failure> {
         return Ok(0); // one is running already
     }
     let _ = std::fs::remove_file(&sock);
-    let listener = UnixListener::bind(&sock)?;
+    let listener = UnixListener::bind(&sock).map_err(|e| {
+        let hint = "set XDG_RUNTIME_DIR to a directory with a short path if this one is too long";
+        Failure::Other(format!("cannot listen at {}: {e}\n{hint}", sock.display()))
+    })?;
     let me = build();
     let mut server = Server {
         root: a.root.clone(),

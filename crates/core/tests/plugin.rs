@@ -60,6 +60,7 @@ impl Session {
         c.current_dir(self.project.path())
             .env("PATH", format!("{}:/usr/bin:/bin", path.display()))
             .env("HOME", home)
+            .env_remove("CLAUDE_PROJECT_DIR")
             .env("GRASP_CACHE_DIR", env!("CARGO_TARGET_TMPDIR"));
         c
     }
@@ -146,6 +147,19 @@ fn the_agent_is_told_how_to_read_the_rules() {
     assert!(!said.contains("not on the PATH"), "{said}");
     let (said, _) = s.run(Grasp::Installed, "session-start.sh", "");
     assert!(said.contains("Run it as ~/.local/bin/grasp"), "{said}");
+}
+
+#[test]
+fn a_session_that_starts_below_the_rules_hears_of_them() {
+    let s = Session::with_rules("below");
+    let out = s
+        .command(Grasp::OnPath, "/bin/sh")
+        .arg(plugin().join("scripts/session-start.sh"))
+        .env("CLAUDE_PROJECT_DIR", s.project.path().join("app"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(said.contains("grasp spec --path FILE"), "{said}");
 }
 
 #[test]

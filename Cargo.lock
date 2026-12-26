@@ -339,6 +339,7 @@ dependencies = [
  "grasp-ir",
  "grasp-syntax",
  "memchr",
+ "rustc-hash",
  "sha2",
 ]
 
@@ -350,6 +351,7 @@ dependencies = [
  "memchr",
  "rustc-hash",
  "stacker",
+ "unicode-ident",
 ]
 
 [[package]]

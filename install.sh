@@ -13,6 +13,11 @@ case "$(uname -s)-$(uname -m)" in
 esac
 
 tag=${GRASP_VERSION:-$(curl -fsSL -o /dev/null -w '%{url_effective}' "$repo/releases/latest" | sed 's|.*/||')}
+case "$tag" in
+  v[0-9]*) ;;
+  [0-9]*) tag=v$tag ;;
+  *) echo "Cannot find out which release is the latest: is github.com reachable?" >&2; exit 1 ;;
+esac
 name=grasp-$tag-$target
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -27,6 +32,10 @@ if [ -z "$want" ] || [ "$want" != "$have" ]; then
 fi
 
 tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
+if ! "$tmp/$name/grasp" --version >/dev/null 2>&1; then
+  echo "This build does not run on this system. Nothing was installed. Try: cargo install --git $repo grasp-core" >&2
+  exit 1
+fi
 mkdir -p "$bin"
 mv "$tmp/$name/grasp" "$bin/grasp"
 echo "Installed grasp $tag in $bin"

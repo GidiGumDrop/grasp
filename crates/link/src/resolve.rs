@@ -5,27 +5,10 @@
 
 use crate::index::Bound;
 use crate::memo::{Key, Kind, Res, Types, Val};
-use crate::tables::BUILTINS;
+use crate::tables::{BUILTINS, PRIMITIVES};
 use crate::{Binding, EMPTY, Expr, Func, Id, Linker};
 use grasp_ir::{ScopeKind, VarKind};
 use std::rc::Rc;
-
-const YIELDS: [&str; 10] = [
-    "AsyncGenerator",
-    "Generator",
-    "AsyncIterator",
-    "Iterator",
-    "AsyncIterable",
-    "Iterable",
-    "AbstractAsyncContextManager",
-    "AbstractContextManager",
-    "AsyncContextManager",
-    "ContextManager",
-];
-
-fn last(s: &str) -> &str {
-    s.rsplit('.').next().unwrap_or(s)
-}
 
 impl Linker {
     // -- inputs -------------------------------------------------------------
@@ -137,11 +120,14 @@ impl Linker {
                         if r.named().is_some() {
                             return r;
                         }
-                    } else if ext_fallback.is_none() && self.lang != "bash" {
+                    } else if ext_fallback.is_none() && self.may_hold(name) {
                         ext_fallback = Some(star);
                     }
                 }
             }
+        }
+        if let Some(default) = self.default_of(m) {
+            return self.bindings(m, default);
         }
         let sub = self.dotted(m, name);
         if self.is_module(sub) || self.index.pkgs.contains(&sub) {
@@ -152,6 +138,26 @@ impl Linker {
             return self.canon(d);
         }
         Res::nothing()
+    }
+
+    /// Whether a module that is not read, and of which everything is imported, may be what gives
+    /// `name`: not where the language has one of that name, as Python has `open` and Rust `u8`.
+    fn may_hold(&mut self, name: Id) -> bool {
+        match self.lang {
+            "bash" => false,
+            "python" => self.builtin(name).is_none(),
+            "rust" => !PRIMITIVES.contains(&self.name(name)),
+            _ => true,
+        }
+    }
+
+    /// What `import x from` a TypeScript module gives, whatever `x` is: its default export.
+    fn default_of(&mut self, m: Id) -> Option<Id> {
+        if self.lang != "typescript" || !self.is_module(m) {
+            return None;
+        }
+        let default = self.sym("default");
+        self.bound(m, default).map(|_| default)
     }
 
     /// What a name means in `scope`.
@@ -179,7 +185,8 @@ impl Linker {
                 return self.bindings(cur, name);
             }
             if kind == ScopeKind::Module {
-                let r = if self.stars(cur).is_some() {
+                // `export * from` gives names to others, not to the module itself.
+                let r = if self.lang != "typescript" && self.stars(cur).is_some() {
                     self.module_attr(cur, name)
                 } else {
                     Res::nothing()
@@ -313,27 +320,6 @@ impl Linker {
         }
     }
 
-    /// The type bound by `with x as name`.
-    fn entered(&mut self, x: &Expr, scope: Id) -> Types {
-        if let Expr::Call(f, ..) = x {
-            let callee = self.ev(f, scope).sym;
-            if let Some(fd) = self.func(callee)
-                && let Some(Expr::Sub(inner, index)) = &fd.ret
-            {
-                let fscope = fd.scope;
-                let base = self.ev(inner, fscope).sym.unwrap_or(EMPTY);
-                if YIELDS.contains(&last(self.name(base))) {
-                    let first = match &**index {
-                        Expr::List(xs) => xs.first(),
-                        other => Some(other),
-                    };
-                    return self.ann(first, fscope, 0);
-                }
-            }
-        }
-        self.ev(x, scope).types
-    }
-
     fn mro(&mut self, cls: Id) -> Rc<[Id]> {
         self.memo(Key::Mro(cls), move || Val::Mro(Rc::from([cls])))
             .mro()
@@ -387,7 +373,7 @@ impl Linker {
         }
     }
 
-    fn class_attr(&mut self, cls: Id, name: Id) -> Res {
+    pub(crate) fn class_attr(&mut self, cls: Id, name: Id) -> Res {
         self.memo(Key::Attr(cls, name), || Val::Res(Res::nothing()))
             .res()
     }
@@ -432,6 +418,16 @@ impl Linker {
                 sym: None,
                 types: self.returned(f, scope),
             },
+            // What Go calls the second of `a, b := f()`.
+            Expr::Sub(inner, index)
+                if let (Expr::Call(f, ..), Expr::Int(i), "go") =
+                    (&**inner, &**index, self.lang) =>
+            {
+                Res {
+                    sym: None,
+                    types: self.returned_nth(f, *i, scope),
+                }
+            }
             Expr::Sub(inner, _) => {
                 let r = self.ev(inner, scope);
                 let kept = r
@@ -453,44 +449,5 @@ impl Linker {
             }
             _ => Res::nothing(),
         }
-    }
-
-    fn returned(&mut self, func: &Expr, scope: Id) -> Types {
-        let r = self.ev(func, scope);
-        if let Some(fd) = self.func(r.sym) {
-            let Some(ret) = &fd.ret else {
-                return Types::None;
-            };
-            let is_self = matches!(ret, Expr::Name(n) if matches!(self.name(*n), "Self" | "Self "));
-            if let (true, Expr::Attr(recv, _)) = (is_self, func) {
-                let t = self.ev(recv, scope).types;
-                let insts = t
-                    .iter()
-                    .filter(|(k, _)| matches!(k, Kind::Inst | Kind::Cls));
-                return self.types(insts.map(|&(_, t)| (Kind::Inst, t)).collect());
-            }
-            let fscope = fd.scope;
-            return self.ann(Some(ret), fscope, 0);
-        }
-        let mut out = vec![];
-        let call = self.sym("__call__");
-        for &(kind, t) in r.types.iter() {
-            let upper = last(self.name(t))
-                .chars()
-                .next()
-                .is_some_and(char::is_uppercase);
-            if kind == Kind::Cls || (kind == Kind::Ext && upper) {
-                out.push((Kind::Inst, t));
-            } else if kind == Kind::Inst {
-                let c = self.class_attr(t, call).sym;
-                if let Some(g) = self.func(c)
-                    && g.ret.is_some()
-                {
-                    let gscope = g.scope;
-                    out.extend(self.ann(g.ret.as_ref(), gscope, 0).iter().copied());
-                }
-            }
-        }
-        self.types(out)
     }
 }

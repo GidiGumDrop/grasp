@@ -3,8 +3,10 @@
 use crate::check::{Finding, Outcome};
 use crate::cli::Failure;
 use crate::options::Args;
+use crate::outcome::whereabouts;
 use crate::report::{Verdict, blocking, errors};
 use crate::style::{Style, count};
+use grasp_link::clean_str;
 use std::io::Write;
 use std::path::Path;
 
@@ -35,9 +37,10 @@ fn by_rule<'a>(found: &[&'a Finding]) -> Vec<Vec<&'a Finding>> {
     out
 }
 
-/// A line of code, no longer than fits.
+/// A line of code, no longer than fits, and nothing in it that a terminal would obey.
 pub fn cut(line: &str) -> String {
-    let line = line.trim();
+    let line = line.trim().replace('\t', " ");
+    let line = clean_str(&line);
     match line.char_indices().nth(LONGEST) {
         Some((end, _)) => format!("{}...", line[..end].trim_end()),
         None => line.to_string(),
@@ -114,7 +117,7 @@ impl Page<'_> {
         let places: Vec<String> = found
             .iter()
             .take(shown)
-            .map(|f| format!("{}:{}", f.path, f.line))
+            .map(|f| whereabouts(&f.path, f.line))
             .collect();
         let widths = places.iter().map(String::len).filter(|&n| n <= COLUMN);
         let width = widths.max().unwrap_or(0);
@@ -302,6 +305,12 @@ pub fn write_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_obeys_nothing_in_a_line_of_code() {
+        assert_eq!(cut("\tx =\t1 \x1b[2J\u{202e}"), "x = 1 <U+001B>[2J<U+202E>");
+        assert_eq!(cut(&"\u{e9}".repeat(81)), "\u{e9}".repeat(80) + "...");
+    }
 
     #[test]
     fn subjects_read_naturally() {

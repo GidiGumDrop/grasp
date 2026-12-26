@@ -73,13 +73,10 @@ pub fn q_into(out: &mut String, s: &str) {
     out.push('"');
 }
 
-/// What `[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+` finds, lowercased.
-fn words(n: &str) -> Vec<String> {
+/// What `[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+` finds, lowercased, with letters of all alphabets.
+pub fn words(n: &str) -> Vec<String> {
     let cs: Vec<char> = n.chars().collect();
-    let (upper, lower) = (
-        |c: char| c.is_ascii_uppercase(),
-        |c: char| c.is_ascii_lowercase(),
-    );
+    let (upper, lower) = (|c: char| c.is_uppercase(), |c: char| c.is_lowercase());
     let run = |i: usize, f: &dyn Fn(char) -> bool| cs[i..].iter().take_while(|&&c| f(c)).count();
     let (mut out, mut i) = (vec![], 0);
     while i < cs.len() {
@@ -99,12 +96,7 @@ fn words(n: &str) -> Vec<String> {
             i += 1;
             continue;
         }
-        out.push(
-            cs[i..i + len]
-                .iter()
-                .collect::<String>()
-                .to_ascii_lowercase(),
-        );
+        out.push(cs[i..i + len].iter().collect::<String>().to_lowercase());
         i += len;
     }
     out
@@ -204,6 +196,7 @@ mod tests {
             ("_X1y", vec!["x", "1", "y"]),
             ("Ab", vec!["ab"]),
             ("ABc", vec!["a", "bc"]),
+            ("ÜberGröße", vec!["über", "größe"]),
         ];
         for (n, want) in cases {
             assert_eq!(words(n), want, "{n}");

@@ -36,7 +36,7 @@ def handler(name):
     ];
     let facts = link_all(&files);
     assert!(facts.contains(r#"generated("pkg")"#));
-    assert!(facts.contains(r#"reexports("pkg","app.handler","handler")"#));
+    assert!(facts.contains(r#"reexports("pkg","pkg.app.handler","handler")"#));
     assert!(facts.contains(r#"field_type("pkg.app.User","email","builtins.str")"#));
     assert!(
         facts
@@ -111,7 +111,7 @@ async fn interactive() { assert_eq!(1, 1); }
     ];
     let facts = link_all(&files);
     assert!(facts.contains(r#"generated("demo")"#));
-    assert!(facts.contains(r#"reexports("demo","crate.inner.run","run")"#));
+    assert!(facts.contains(r#"reexports("demo","demo.inner.run","run")"#));
     assert!(facts.contains(r#"field_type("demo.Engine","count","usize")"#));
     assert!(
         facts

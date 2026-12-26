@@ -78,17 +78,17 @@ impl Parser<'_> {
             T::As => (Kind::Cast, 1, power::CAST),
             T::Dot => (Kind::Other, self.dots()?, power::RANGE),
             T::Eq if twice => (Kind::Equality, 2, power::COMPARE),
-            T::Eq if self.equals() => (Kind::Other, 1, power::ASSIGN),
+            T::Eq if self.equals() => (Kind::Assign, 1, power::ASSIGN),
             T::Bang if self.pair(0, k, T::Eq) => (Kind::Equality, 2, power::COMPARE),
             T::And if twice => (Kind::Binary, 2, power::AND),
             T::Or if twice => (Kind::Binary, 2, power::OR),
-            T::Lt | T::Gt if twice && self.pair(1, k, T::Eq) => (Kind::Other, 3, power::ASSIGN),
+            T::Lt | T::Gt if twice && self.pair(1, k, T::Eq) => (Kind::Update, 3, power::ASSIGN),
             T::Lt | T::Gt if twice => (Kind::Binary, 2, power::SHIFT),
             T::Lt | T::Gt if self.pair(0, k, T::Eq) => (Kind::Comparison, 2, power::COMPARE),
             T::Lt | T::Gt => (Kind::Comparison, 1, power::COMPARE),
             T::Plus | T::Minus | T::Star | T::Slash | T::Percent | T::Caret | T::And | T::Or => {
                 if self.pair(0, k, T::Eq) && !self.pair(1, T::Eq, T::Eq) {
-                    (Kind::Other, 2, power::ASSIGN)
+                    (Kind::Update, 2, power::ASSIGN)
                 } else {
                     let power = match k {
                         T::Plus | T::Minus => power::ADD,

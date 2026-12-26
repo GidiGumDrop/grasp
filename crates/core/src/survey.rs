@@ -162,7 +162,7 @@ pub fn survey(root: &Path, packages: &[&'static str]) -> Survey {
     let javascript = sources.iter().filter(|p| own(p) && is_js(p)).count();
     let manifests = stamps.keys().filter(|p| is_manifest(p) && of_code(p));
     let manifests: Vec<String> = manifests
-        .map(|p| String::from_utf8_lossy(&source::read(root, p)).into_owned())
+        .map(|p| String::from_utf8_lossy(&source::read(root, p).unwrap_or_default()).into_owned())
         .collect();
     let uses = packages.iter().copied();
     Survey {

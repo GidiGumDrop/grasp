@@ -36,6 +36,8 @@ pub enum Kind {
     Struct,
     FieldDeclaration,
     Interface,
+    /// What an interface asks for: a name, parameters and a result.
+    Signature,
     Pointer,
     GenericType,
     QualifiedType,
@@ -45,6 +47,8 @@ pub enum Kind {
     ExpressionList,
     /// `a = b`, `a := b` and `a += b`.
     Assign,
+    /// `a, b := range c`
+    Range,
     If,
     Return,
     // Expressions.
@@ -52,6 +56,11 @@ pub enum Kind {
     Int,
     Binary,
     NotEqual,
+    /// `==`, `<` and the like.
+    Compare,
+    /// `T{a, b: c}`: the type, and a node of what is in it.
+    Composite,
+    KeyValue,
     Call,
     Arguments,
     Selector,

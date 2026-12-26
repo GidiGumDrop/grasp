@@ -295,7 +295,7 @@ fn today(root: &Path, head: &str, exclude: &[String]) -> Result<Today, String> {
 
 /// Look at the last `n` commits of the current branch.
 pub(super) fn mine(root: &Path, n: usize, exclude: &[String]) -> Result<Mined, String> {
-    let all = commits(root, n + 1)?;
+    let all = commits(root, n.saturating_add(1))?;
     let head = all.first().ok_or("there are no commits")?;
     let mut out = Mined {
         today: today(root, &head.hash, exclude)?,

@@ -78,14 +78,12 @@ impl Tree {
         }
     }
 
-    pub fn read(&self, i: usize) -> Vec<u8> {
+    pub fn read(&self, i: usize) -> Result<Vec<u8>, String> {
         if !self.git {
             return source::read(&self.root, &self.files[i].path);
         }
-        self.contents(vec![i])
-            .ok()
-            .and_then(|c| c.next(true).ok().flatten())
-            .map_or(vec![], |(_, bytes)| bytes)
+        let next = self.contents(vec![i])?.next(true)?;
+        Ok(next.map_or(vec![], |(_, bytes)| bytes))
     }
 
     /// The contents of the files numbered in `want`, handed out to whichever thread asks next.
@@ -134,7 +132,8 @@ impl Contents<'_> {
             Some(self.want[if large { n } else { last - n }])
         };
         let Some(git) = &self.git else {
-            return Ok(take().map(|i| (i, source::read(&self.tree.root, &self.tree.files[i].path))));
+            let read = |i: usize| source::read(&self.tree.root, &self.tree.files[i].path);
+            return take().map(|i| Ok((i, read(i)?))).transpose();
         };
         // git answers in the order it was asked: number and content are taken together.
         let mut blobs = git.lock().map_err(|_| "git cat-file: a reader failed")?;

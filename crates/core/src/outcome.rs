@@ -1,9 +1,11 @@
 //! Verdicts, rule/advice metadata, and finding extraction from the rule engine.
 
+use crate::language::language;
 use crate::pipeline::threads;
 use crate::source::Files;
 use grasp_engine::Engine;
 use grasp_engine::store::{Id, Term, Terms};
+use grasp_link::clean_str;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -31,12 +33,14 @@ pub struct Finding {
 }
 
 impl Finding {
-    /// Identity that survives edits elsewhere in the file: no line numbers.
+    /// Identity that survives edits elsewhere in the file: no line numbers. It is as a baseline
+    /// can write it: a tab or another control character is spelled out there.
     pub fn key(&self) -> (String, String, String) {
+        let written = |s: &str| clean_str(s).into_owned();
         (
             self.rule.clone(),
-            self.subject.clone(),
-            self.snippet.clone(),
+            written(&self.subject),
+            written(&self.snippet),
         )
     }
 }
@@ -47,6 +51,9 @@ pub struct Outcome {
     pub meta: Vec<(String, Meta)>,
     /// Advice entries (shown by `grasp spec`, never checked).
     pub advice: Vec<(String, Meta)>,
+    /// What is said of a finding whose rule nothing declares: its name can be made up by a
+    /// statement, so no one could tell before.
+    pub undeclared: Meta,
     pub violations: Vec<Finding>,
     pub unknowns: Vec<Finding>,
     /// Rules that need a base revision.
@@ -71,12 +78,8 @@ impl Outcome {
     }
 
     pub fn meta(&self, rule: &str) -> &Meta {
-        &self
-            .meta
-            .iter()
-            .find(|(r, _)| r == rule)
-            .expect("a finding's rule has metadata")
-            .1
+        let found = self.meta.iter().find(|(r, _)| r == rule);
+        found.map_or(&self.undeclared, |(_, m)| m)
     }
 
     pub fn vacuous(&self) -> Vec<String> {
@@ -139,30 +142,24 @@ fn location(terms: &Terms, id: Id) -> Option<(String, i64)> {
     }
 }
 
-/// The lines of a text, ending where Python's `str.splitlines` ends them.
-struct Lines<'t>(&'t str);
+/// The lines of a text as its language counts them: only Python also ends one at a `\r` alone.
+struct Lines<'t> {
+    rest: &'t str,
+    python: bool,
+}
 
 impl<'t> Iterator for Lines<'t> {
     type Item = &'t str;
 
     fn next(&mut self) -> Option<&'t str> {
-        let b = self.0.as_bytes();
-        if b.is_empty() {
+        if self.rest.is_empty() {
             return None;
         }
-        // The length of what ends a line at `i`, where few bytes can.
-        let end = |i: usize| match b[i] {
-            b'\r' if b.get(i + 1) == Some(&b'\n') => 2,
-            b'\n'..=b'\r' | 0x1c..=0x1e => 1,
-            0xc2 if b.get(i + 1) == Some(&0x85) => 2,
-            0xe2 if matches!(b.get(i + 1..i + 3), Some([0x80, 0xa8 | 0xa9])) => 3,
-            _ => 0,
-        };
-        let at = (0..b.len()).find(|&i| (b[i] < 0x20 || b[i] >= 0x80) && end(i) > 0);
-        let at = at.unwrap_or(b.len());
-        let skip = if at < b.len() { end(at) } else { 0 };
-        let line = &self.0[..at];
-        self.0 = &self.0[at + skip..];
+        let ends = |c: char| c == '\n' || self.python && c == '\r';
+        let at = self.rest.find(ends).unwrap_or(self.rest.len());
+        let (line, rest) = self.rest.split_at(at);
+        let both = rest.strip_prefix("\r\n");
+        self.rest = both.unwrap_or(rest.get(1..).unwrap_or_default());
         Some(line)
     }
 }
@@ -173,7 +170,8 @@ fn py_space(c: char) -> bool {
 
 /// Collect what the rules concluded. `examples` also locates compliant code, for `grasp spec`.
 /// Findings do not quote their lines yet: see `Texts`.
-pub fn read(e: &Engine, errors: Vec<String>, examples: bool) -> Outcome {
+pub fn read(e: &Engine, mut errors: Vec<String>, examples: bool) -> Outcome {
+    errors.sort();
     let t = &e.terms;
     let s = |id: Id| show(t, id);
     let (meta, advice) = rule_meta(e);
@@ -181,6 +179,14 @@ pub fn read(e: &Engine, errors: Vec<String>, examples: bool) -> Outcome {
         meta,
         advice,
         parse_errors: errors,
+        undeclared: Meta {
+            severity: "error".into(),
+            title: "No rule(..) declares what found this".into(),
+            why: "A finding counts only for a rule that says what it is about.".into(),
+            fix: "Declare the rule, or correct its name.".into(),
+            on_unknown: "report".into(),
+            ..Default::default()
+        },
         ..Default::default()
     };
     for row in e.rows("scope", 2) {
@@ -319,7 +325,10 @@ impl Texts<'_> {
         let texts = if found[0].old { &self.before() } else { self };
         let bytes = texts.bytes(&found[0].path);
         let text = String::from_utf8_lossy(&bytes);
-        let mut lines = Lines(&text);
+        let mut lines = Lines {
+            rest: &text,
+            python: language(&found[0].path, &bytes) == Some("python"),
+        };
         let (mut line, mut n) = (None, 0);
         for f in found {
             while n < f.line {
@@ -331,6 +340,14 @@ impl Texts<'_> {
                 l.trim_matches(py_space).chars().take(160).collect()
             });
         }
+    }
+}
+
+/// Where a finding is, for a person. A rule that mixes up its arguments says nothing about it.
+pub fn whereabouts(path: &str, line: i64) -> String {
+    match path {
+        "" => "nowhere: a violation(Id, Subject, At) ends with an at(..)".into(),
+        _ => format!("{path}:{line}"),
     }
 }
 
@@ -363,19 +380,30 @@ mod tests {
 
     #[test]
     fn lines_end_where_python_ends_them() {
-        let split = |t| Lines(t).collect::<Vec<_>>();
+        let split = |rest| Lines { rest, python: true }.collect::<Vec<_>>();
         assert_eq!(split(""), [""; 0]);
         assert_eq!(split("a\n\nb"), ["a", "", "b"]);
         assert_eq!(split("a\r\nb\rc\n"), ["a", "b", "c"]);
-        assert_eq!(
-            split("\u{e9}\u{85}b\u{2028}c\u{2029}d\x0be\x0cf"),
-            ["\u{e9}", "b", "c", "d", "e", "f"]
-        );
-        assert_eq!(
-            split("a\x1cb\x1dc\x1ed\x1fe\tf"),
-            ["a", "b", "c", "d\x1fe\tf"]
-        );
+        // `str.splitlines` ends lines at all of these. Python's own line numbers do not.
+        let one = "\u{e9}\u{85}b\u{2028}c\u{2029}d\x0be\x0cf";
+        assert_eq!(split(one), [one]);
+        let one = "a\x1cb\x1dc\x1ed\x1fe\tf";
+        assert_eq!(split(one), [one]);
         assert_eq!(split("\u{2026}\u{c5}"), ["\u{2026}\u{c5}"]);
+    }
+
+    #[test]
+    fn lines_end_where_their_language_ends_them() {
+        let split = |rest, python| Lines { rest, python }.collect::<Vec<_>>();
+        for python in [true, false] {
+            assert_eq!(split("", python), [""; 0]);
+            assert_eq!(split("a\n\nb", python), ["a", "", "b"]);
+            // A form feed or a separator is part of its line.
+            let one = "a\x0cb\x0bc\x1cd\u{85}e\u{2028}f";
+            assert_eq!(split(one, python), [one]);
+        }
+        assert_eq!(split("a\r\nb\rc\n", true), ["a", "b", "c"]);
+        assert_eq!(split("a\r\nb\rc\n", false), ["a\r", "b\rc"]);
     }
 
     #[test]

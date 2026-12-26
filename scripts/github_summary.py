@@ -18,6 +18,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 # GitHub enforces a 1 MiB limit on GITHUB_STEP_SUMMARY and 10 annotations per severity
 # level per step (50 total per job). Keep well within those limits.
@@ -252,6 +253,12 @@ def display_location(path: Any, line: Any, root: str = ".", workspace: str = "")
     return shown_path
 
 
+def finding_location(item: dict[str, Any], ctx: RunContext) -> str:
+    """Where a finding is. What a change took out is in the base revision only."""
+    shown = display_location(item.get("path"), item.get("line"), ctx.root, ctx.workspace)
+    return f"{shown} (before this change)" if item.get("old") is True else shown
+
+
 def _positive_int(value: Any) -> int | None:
     if isinstance(value, bool):
         return None
@@ -324,13 +331,13 @@ def _parse_term(text: str, pos: int, depth: int) -> tuple[str | None, int]:
 
 def readable_subject(subject: Any) -> str:
     """Format grasp's tuple-encoded subjects cleanly for humans."""
-    raw = single_line(subject, max_len=MAX_SNIPPET_CHARS)
-    if not raw.startswith("("):
-        return raw
-    parsed, end = _parse_term(raw, 0, 0)
-    if parsed is not None and end == len(raw):
-        return single_line(parsed, max_len=MAX_SNIPPET_CHARS)
-    return raw
+    # Cut it short only once it is read: half a tuple cannot be.
+    raw = single_line(subject, max_len=0)
+    if raw.startswith("("):
+        parsed, end = _parse_term(raw, 0, 0)
+        if parsed is not None and end == len(raw):
+            raw = parsed
+    return single_line(raw, max_len=MAX_SNIPPET_CHARS)
 
 
 def _severity_rank(severity: str) -> int:
@@ -487,6 +494,8 @@ def render_annotations(
         fix_text = single_line(item.get("fix", ""), max_len=200)
         subject_text = readable_subject(item.get("subject", ""))
         safe_file = resolve_repo_path(item.get("path"), root=ctx.root, workspace=ctx.workspace)
+        if item.get("old") is True:
+            safe_file = None  # the files of the pull request have something else there
         line = _positive_int(item.get("line")) if safe_file is not None else None
         msg_parts: list[str] = []
         if title_text:
@@ -494,7 +503,7 @@ def render_annotations(
         elif subject_text:
             msg_parts.append(subject_text)
         if safe_file is None and item.get("path"):
-            msg_parts.append(f"at {display_location(item.get('path'), item.get('line'), ctx.root, ctx.workspace)}")
+            msg_parts.append(f"at {finding_location(item, ctx)}")
         if fix_text:
             msg_parts.append(f"Fix: {fix_text}")
         message = " — ".join(msg_parts) or f"Rule {rule} failed"
@@ -504,7 +513,9 @@ def render_annotations(
         raw_path, _, rest = err.partition(":")
         safe_file = resolve_repo_path(raw_path.strip(), root=ctx.root, workspace=ctx.workspace)
         msg = f"Cannot parse {single_line(err, max_len=280)}"
-        candidates.append((1, "error", safe_file, None, "grasp [parse-error]", msg))
+        found = re.search(r"\bline (\d+)", rest)
+        line = _positive_int(found.group(1)) if found and safe_file is not None else None
+        candidates.append((1, "error", safe_file, line, "grasp [parse-error]", msg))
 
     for rule in _as_str_list(report.get("vacuous")):
         clean_rule = single_line(rule, max_len=80)
@@ -694,12 +705,7 @@ def render_markdown_summary(
                 out.append("| Location | Code | Subject |")
                 out.append("| --- | --- | --- |")
                 for item in items[:limit]:
-                    loc = display_location(
-                        item.get("path"),
-                        item.get("line"),
-                        root=ctx.root,
-                        workspace=ctx.workspace,
-                    )
+                    loc = finding_location(item, ctx)
                     snippet = single_line(item.get("snippet", ""), max_len=MAX_SNIPPET_CHARS)
                     subj = readable_subject(item.get("subject", ""))
                     code_cell = md_code(snippet, in_table=True) if snippet else md_code(subj, in_table=True)
@@ -947,7 +953,7 @@ def render_text_report(report: dict[str, Any], exit_code: int, ctx: RunContext) 
         fix = single_line(first.get("fix", ""), max_len=240)
         lines.append(safe_log_line(f"{sev}[{single_line(rule, 80)}]: {title}"))
         for item in items[:10]:
-            loc = display_location(item.get("path"), item.get("line"), ctx.root, ctx.workspace)
+            loc = finding_location(item, ctx)
             code = single_line(item.get("snippet", ""), max_len=80) or readable_subject(
                 item.get("subject", "")
             )
@@ -1042,7 +1048,7 @@ def report_from_sarif(sarif_text: str, exit_code: int) -> dict[str, Any] | None:
         locs = res.get("locations")
         if isinstance(locs, list) and locs and isinstance(locs[0], dict):
             phys = locs[0].get("physicalLocation") or {}
-            path = str((phys.get("artifactLocation") or {}).get("uri", ""))
+            path = unquote(str((phys.get("artifactLocation") or {}).get("uri", "")))
             region = phys.get("region") or {}
             line = _positive_int(region.get("startLine")) or 0
             snippet = str((region.get("snippet") or {}).get("text", ""))
@@ -1478,9 +1484,12 @@ def main(argv: list[str] | None = None) -> int:
     render_p.add_argument("--max-annotations", type=int, default=DEFAULT_MAX_ANNOTATIONS)
 
     parsed = parser.parse_args(argv)
-    if parsed.cmd == "run":
-        return run_action_from_env()
-    return _cmd_render(parsed)
+    try:
+        return run_action_from_env() if parsed.cmd == "run" else _cmd_render(parsed)
+    except OSError as exc:
+        # Not 1, which says that a rule was broken.
+        sys.stderr.write(f"error: {exc}\n")
+        return 2
 
 
 if __name__ == "__main__":

@@ -54,8 +54,14 @@ impl Tree {
         match &*self.lang {
             "typescript" => self.put(&format!("{module}.ts"), format!("{code}\n")),
             "go" => {
-                let (host, rest) = module.split_once('/').unwrap_or((module, ""));
-                self.put("go.mod", format!("module {host}\n"));
+                // Without a go.mod, a package is named for its directory.
+                let rest = match module.split_once('/') {
+                    Some((host, rest)) if host.contains('.') => {
+                        self.put("go.mod", format!("module {host}\n"));
+                        rest
+                    }
+                    _ => module,
+                };
                 let name = module.rsplit('/').next().unwrap_or(module);
                 let name = name.replace(|c: char| !c.is_alphanumeric(), "");
                 let path = format!("{rest}/{name}.go");

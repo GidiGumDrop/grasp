@@ -120,8 +120,40 @@ pub fn run(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
     Ok(0)
 }
 
+/// What a file says, as far as it tells whether something is connected.
 fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
+}
+
+/// The text of a file that is to be written anew, or nothing when there is none. One that cannot
+/// be read is left alone: it would lose what is in it.
+fn text_of(path: &Path) -> Result<String, Failure> {
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            let e = format!("cannot read {}: {e}", short(path));
+            Err(Failure::Other(e))
+        }
+        done => Ok(done.unwrap_or_default()),
+    }
+}
+
+/// `text` as one word of a shell command.
+fn word(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
+    match text.chars().all(plain) && !text.starts_with('-') {
+        true => text.into(),
+        false => format!("'{}'", text.replace('\'', r"'\''")),
+    }
+}
+
+/// `text` as a value in YAML, where many a character would end it.
+fn yaml(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
+    let begins = text.starts_with(|c: char| c.is_ascii_alphabetic());
+    match begins && text.chars().all(plain) {
+        true => text.into(),
+        false => Value::Str(text.into()).pretty(),
+    }
 }
 
 fn write(path: &Path, text: &str) -> Result<(), Failure> {
@@ -199,7 +231,7 @@ fn connected(root: &Path, target: &str) -> bool {
 
 /// Tell agents about the rules in `file`.
 fn agents(file: PathBuf) -> Result<Done, Failure> {
-    let old = read(&file);
+    let old = text_of(&file)?;
     if old.contains(MARK) {
         return Ok(Done::Already);
     }
@@ -269,7 +301,7 @@ fn claude(root: &Path) -> Result<Done, Failure> {
     let mut wrote = vec![];
     let file = settings(root);
     if !connected(root, "claude") {
-        let Some(text) = add_hooks(&read(&file)) else {
+        let Some(text) = add_hooks(&text_of(&file)?) else {
             return Ok(Done::ByHand(format!(
                 "cannot make sense of {}",
                 short(&file)
@@ -296,9 +328,11 @@ fn git(root: &Path) -> Result<Done, Failure> {
         return Ok(Done::Already);
     }
     let (top, within) = top(root);
-    let command = format!("grasp check --base HEAD {within}")
-        .trim_end()
-        .to_string();
+    let command = match &*within {
+        "" => "grasp check --base HEAD".to_string(),
+        // Of a relative path, one that begins with `-` is no option.
+        dir => format!("grasp check --base HEAD {}", word(&format!("./{dir}"))),
+    };
     if top.join(".pre-commit-config.yaml").is_file() {
         return Ok(Done::ByHand(PRE_COMMIT.replace("COMMAND", &command)));
     }
@@ -344,10 +378,11 @@ fn github(root: &Path) -> Result<Done, Failure> {
     let (top, within) = top(root);
     let file = top.join(".github/workflows/grasp.yml");
     let mut text = WORKFLOW
-        .replace("BRANCH", &main_branch(root))
+        .replace("BRANCH", &yaml(&main_branch(root)))
         .replace("VERSION", env!("CARGO_PKG_VERSION"));
     if !within.is_empty() {
-        text += &format!("          root: {within}\n          rules: {within}/.grasp\n");
+        let (dir, rules) = (yaml(&within), yaml(&format!("{within}/.grasp")));
+        text += &format!("          root: {dir}\n          rules: {rules}\n");
     }
     write(&file, &text)?;
     Ok(Done::Wrote(vec![file]))
@@ -358,12 +393,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_directory_is_one_word_wherever_it_is_written() {
+        assert_eq!(word("./api"), "./api");
+        assert_eq!(word("./it's here"), r"'./it'\''s here'");
+        assert_eq!(yaml("release/1.x"), "release/1.x");
+        assert_eq!(yaml("a: b"), "\"a: b\"");
+        assert_eq!(yaml("1.0"), "\"1.0\"");
+    }
+
+    #[test]
     fn hooks_are_added_to_what_is_there() {
         let old = r#"{"model": "x", "hooks": {"Stop": [{"hooks": []}]}, "n": 3}"#;
         let new = add_hooks(old).unwrap();
         let v = json_parse::parse(&new).unwrap();
         assert_eq!(v.get("model").and_then(Value::as_str), Some("x"));
-        assert_eq!(v.get("n"), Some(&Value::Num(3.0)));
+        assert_eq!(v.get("n").and_then(Value::as_int), Some(3));
         let stop = v.get("hooks").and_then(|h| h.get("Stop"));
         assert_eq!(stop.and_then(Value::as_arr).map(<[Value]>::len), Some(2));
         assert!(new.contains("\"command\": \"grasp hook edit\"") && new.contains("\"n\": 3"));

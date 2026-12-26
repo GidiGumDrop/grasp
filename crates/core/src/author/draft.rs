@@ -322,6 +322,12 @@ impl Draft {
             // A package is all there is to its name.
             _ => None,
         };
+        for name in self.said.get_mut("--target").into_iter().flatten() {
+            // Facts have the modules of Node.js by one name.
+            if let Some(rest) = name.strip_prefix("node:").filter(|_| lang == "typescript") {
+                *name = rest.into();
+            }
+        }
         for (flag, what) in [("--target", target), ("--inherits", Some(Named::Base))] {
             for name in self.said.get_mut(flag).into_iter().flatten() {
                 if let Some(what) = what {

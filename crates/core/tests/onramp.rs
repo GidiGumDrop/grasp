@@ -172,7 +172,7 @@ fn packs_are_added_to_rules_that_are_there() {
 fn init_needs_code_but_no_history() {
     let t = TmpDir::new("bare");
     let said = run_in(t.path(), &["init"], "", 2);
-    assert!(said.contains("there is no Python, TypeScript, JavaScript, Rust or Go here"));
+    assert!(said.contains("there is no Python, TypeScript, JavaScript, Rust, Go or Bash here"));
     t.write("a.py", "print(1)\n");
     let said = run_in(t.path(), &["init"], "", 0);
     assert!(said.contains("No history here to look at"), "{said}");

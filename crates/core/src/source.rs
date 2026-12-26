@@ -1,6 +1,7 @@
 //! Snapshots of a source tree: `(path, bytes)` for each source file, from the working tree or
 //! from a git revision, and cheap stamps to tell which files changed.
 
+use crate::glob::glob;
 use crate::language::{HEAD, is_unnamed, language, named};
 use crate::pipeline::threads;
 use std::collections::BTreeMap;
@@ -21,63 +22,6 @@ const SKIP: [&str; 6] = [
     ".git",
     "target",
 ];
-
-/// Python's `fnmatch.fnmatchcase`: `*` matches anything, `/` included; `?` one character;
-/// `[seq]` and `[!seq]` a set.
-pub fn glob(pattern: &str, s: &str) -> bool {
-    let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), s.chars().collect());
-    // Positions to resume from after the last `*`.
-    let (mut i, mut j, mut star) = (0, 0, None::<(usize, usize)>);
-    while j < t.len() {
-        let step = match p.get(i) {
-            Some('*') => {
-                star = Some((i, j));
-                i += 1;
-                continue;
-            }
-            Some('?') => Some(1),
-            Some('[') => set(&p[i..], t[j]),
-            Some(&c) => (c == t[j]).then_some(1),
-            None => None,
-        };
-        match (step, star) {
-            (Some(n), _) => {
-                i += n;
-                j += 1;
-            }
-            (None, Some((si, sj))) => {
-                i = si + 1;
-                j = sj + 1;
-                star = Some((si, sj + 1));
-            }
-            (None, None) => return false,
-        }
-    }
-    p[i..].iter().all(|&c| c == '*')
-}
-
-/// Whether `[..]` at the start of `p` matches `c`: the pattern length it used, or None. A `[`
-/// with no closing `]` is a literal `[`.
-fn set(p: &[char], c: char) -> Option<usize> {
-    let mut k = 1;
-    let neg = matches!(p.get(k), Some('!'));
-    k += usize::from(neg);
-    let start = k;
-    let mut hit = false;
-    while k < p.len() && (p[k] != ']' || k == start) {
-        if p.get(k + 1) == Some(&'-') && p.get(k + 2).is_some_and(|&e| e != ']') {
-            hit |= p[k] <= c && c <= p[k + 2];
-            k += 3;
-        } else {
-            hit |= p[k] == c;
-            k += 1;
-        }
-    }
-    if k >= p.len() {
-        return (c == '[').then_some(1);
-    }
-    (hit != neg).then_some(k + 1)
-}
 
 /// What a file's name says of whether grasp reads it.
 #[derive(Clone, Copy, PartialEq)]
@@ -174,17 +118,17 @@ pub fn from_dir(root: &Path, exclude: &[String]) -> Files {
     walk(root, exclude)
         .into_iter()
         .filter(|(p, full)| wanted(p, &[], || script_head(full)))
-        .map(|(p, full)| (p, std::fs::read(full).unwrap_or_default()))
+        .filter_map(|(p, full)| Some((p, std::fs::read(full).ok()?)))
         .collect()
 }
 
 /// The rule files of a directory, as path relative to it -> text, in the order Python's
 /// `sorted(rglob)` gives: by path components.
 pub fn rule_files(dir: &Path) -> Result<Vec<(String, String)>, String> {
-    fn walk(dir: &Path, rel: &[String], out: &mut Vec<(Vec<String>, PathBuf)>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
+    type Found = Vec<(Vec<String>, PathBuf)>;
+    fn walk(dir: &Path, rel: &[String], out: &mut Found) -> Result<(), String> {
+        let entries = std::fs::read_dir(dir);
+        let entries = entries.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             let mut parts = rel.to_vec();
@@ -192,19 +136,21 @@ pub fn rule_files(dir: &Path) -> Result<Vec<(String, String)>, String> {
             let Ok(ft) = e.file_type() else {
                 continue;
             };
-            if ft.is_symlink() {
-                continue;
-            }
             let p = e.path();
-            if ft.is_dir() && name != "fixtures" {
-                walk(&p, &parts, out);
-            } else if name.ends_with(".lp") {
+            if ft.is_symlink() && name != "fixtures" && (name.ends_with(".lp") || p.is_dir()) {
+                // Passing over it would leave its rules out without a word.
+                let e = "is a symbolic link: rules are read only from where they are";
+                return Err(format!("{} {e}", p.display()));
+            } else if ft.is_dir() && name != "fixtures" {
+                walk(&p, &parts, out)?;
+            } else if ft.is_file() && name.ends_with(".lp") {
                 out.push((parts, p));
             }
         }
+        Ok(())
     }
     let mut found = vec![];
-    walk(dir, &[], &mut found);
+    walk(dir, &[], &mut found)?;
     found.retain(|(parts, _)| parts.last().is_some_and(|n| n != "baseline.lp"));
     found.sort();
     found
@@ -266,8 +212,16 @@ pub fn stamps(root: &Path, exclude: &[String]) -> BTreeMap<String, Stamp> {
     out
 }
 
-pub fn read(root: &Path, path: &str) -> Vec<u8> {
-    std::fs::read(root.join(path)).unwrap_or_default()
+/// A source file's content: nothing when it is gone since the files were listed. One that is there
+/// and cannot be read is an error, as what is in it would count as checked.
+pub fn read(root: &Path, path: &str) -> Result<Vec<u8>, String> {
+    match std::fs::read(root.join(path)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            let how = "leave it out with exclude(\"..\"). in the rules if it is not yours to read";
+            Err(format!("cannot read {path}: {e}\n{how}"))
+        }
+        done => Ok(done.unwrap_or_default()),
+    }
 }
 
 /// What a git command prints.
@@ -298,11 +252,73 @@ pub struct Blob {
     pub lang: Option<&'static str>,
 }
 
+/// Where a link at `path` to `target` leads, below the root. None when it leaves that.
+fn linked(path: &str, target: &str) -> Option<String> {
+    let mut at: Vec<&str> = path.split('/').collect();
+    at.pop();
+    for part in target.split('/') {
+        match part {
+            "" if at.is_empty() || target.starts_with('/') => return None,
+            "" | "." => {}
+            ".." => drop(at.pop()?),
+            part => at.push(part),
+        }
+    }
+    Some(at.join("/"))
+}
+
+/// Give each of `links` the content of the file it leads to, as reading it in a working tree
+/// does. One that leads to no file of the tree is left out.
+fn follow(
+    root: &Path,
+    links: Vec<Blob>,
+    all: &BTreeMap<String, Object>,
+) -> Result<Vec<Blob>, String> {
+    if links.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut targets = Blobs::ask(root, all.values().filter(|o| o.link).map(|o| &o.name[..]))?;
+    let mut leads = BTreeMap::new();
+    for (path, _) in all.iter().filter(|(_, o)| o.link) {
+        let target = targets.next()?;
+        leads.insert(path, linked(path, &String::from_utf8_lossy(&target)));
+    }
+    let follow = |mut link: Blob| {
+        // As many links in a row as Linux follows.
+        for _ in 0..40 {
+            let object = all.get(&link.path)?;
+            if !object.link {
+                link.name = object.name.clone();
+                return Some(link);
+            }
+            link.path = leads.get(&link.path)?.clone()?;
+        }
+        None
+    };
+    let done = links.into_iter().filter_map(|link| {
+        let path = link.path.clone();
+        Some(Blob {
+            path,
+            ..follow(link)?
+        })
+    });
+    Ok(done.collect())
+}
+
+/// What a git tree has at a path.
+struct Object {
+    name: Vec<u8>,
+    link: bool,
+}
+
 /// The source files in the tree at `rev`, limited to `root` (which may be a subdirectory).
 pub fn blobs(root: &Path, rev: &str, exclude: &[String]) -> Result<Vec<Blob>, String> {
+    if rev.starts_with('-') {
+        return Err(format!("`{rev}` is no revision"));
+    }
     let listing = git(root, &["ls-tree", "-r", "-z", rev, "."])?;
-    let mut entries = vec![];
-    let mut maybe = vec![];
+    let mut all = BTreeMap::new();
+    let (mut entries, mut maybe, mut links) = (vec![], vec![], vec![]);
     for e in listing.split(|&b| b == 0).filter(|e| !e.is_empty()) {
         let Some(tab) = e.iter().position(|&b| b == b'\t') else {
             continue;
@@ -312,17 +328,21 @@ pub fn blobs(root: &Path, rev: &str, exclude: &[String]) -> Result<Vec<Blob>, St
         if meta.get(1) != Some(&&b"blob"[..]) {
             continue;
         }
+        let (name, link) = (meta[2].to_vec(), meta[0] == b"120000");
         let blob = Blob {
             lang: named(&path),
-            name: meta[2].to_vec(),
-            path,
+            name: name.clone(),
+            path: path.clone(),
         };
+        all.insert(path, Object { name, link });
         match by_name(&blob.path, exclude) {
+            Named::Yes if link => links.push(blob),
             Named::Yes => entries.push(blob),
-            Named::Maybe if meta[0] != b"120000" => maybe.push(blob),
+            Named::Maybe if !link => maybe.push(blob),
             _ => {}
         }
     }
+    entries.extend(follow(root, links, &all)?);
     if maybe.is_empty() {
         return Ok(entries);
     }
@@ -414,27 +434,15 @@ impl Drop for Blobs {
 
 #[cfg(test)]
 mod tests {
-    use super::glob;
+    use super::linked;
 
     #[test]
-    fn globs_match_as_fnmatchcase_does() {
-        let cases = [
-            ("migrations/*", "migrations/a/b.py", true),
-            ("*.py", "a/b.py", true),
-            ("src/*.py", "src/grasp/x.py", true),
-            ("tests/*.py", "src/tests/x.py", false),
-            ("a?c", "abc", true),
-            ("a?c", "ac", false),
-            ("[ab]x", "bx", true),
-            ("[!ab]x", "bx", false),
-            ("[a-c]x", "cx", true),
-            ("[x", "[x", true),
-            ("*", "", true),
-            ("a*b*c", "aXbYbc", true),
-            ("a*b*c", "aXbY", false),
-        ];
-        for (p, s, want) in cases {
-            assert_eq!(glob(p, s), want, "{p} {s}");
-        }
+    fn links_lead_where_the_file_system_has_them_lead() {
+        let to = |path, target| linked(path, target);
+        assert_eq!(to("a/b/c.py", "d.py").as_deref(), Some("a/b/d.py"));
+        assert_eq!(to("a/b/c.py", ".././d.py").as_deref(), Some("a/d.py"));
+        assert_eq!(to("c.py", "x//d.py").as_deref(), Some("x/d.py"));
+        assert_eq!(to("a/c.py", "../../d.py"), None);
+        assert_eq!(to("a/c.py", "/etc/d.py"), None);
     }
 }

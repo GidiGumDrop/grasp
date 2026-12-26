@@ -40,7 +40,7 @@ pub struct Scanner<'s, S> {
 
 /// Whether a name may begin with `c`.
 pub fn name_start(c: char) -> bool {
-    c == '_' || c.is_alphabetic()
+    c == '_' || c.is_alphabetic() || unicode_ident::is_xid_start(c)
 }
 
 /// Whether a name may begin with a character whose first byte is `b`.
@@ -48,9 +48,10 @@ pub fn name_start_byte(b: u8) -> bool {
     b >= 0x80 || b == b'_' || b.is_ascii_alphabetic()
 }
 
-/// Marks that go on a letter inside a name, which `char::is_alphanumeric` leaves out.
-fn mark(c: char) -> bool {
-    matches!(c, '\u{300}'..='\u{36f}' | '\u{200c}' | '\u{200d}')
+/// Whether a name may go on with `c`: a letter, a digit, a mark on a letter such as the vowels of
+/// Thai and Hindi, or one that joins letters.
+fn name_goes_on(c: char) -> bool {
+    c.is_alphanumeric() || unicode_ident::is_xid_continue(c) || matches!(c, '\u{200c}' | '\u{200d}')
 }
 
 impl<'s, S: Sort> Scanner<'s, S> {
@@ -122,7 +123,7 @@ impl<'s, S: Sort> Scanner<'s, S> {
                 return;
             }
             match self.character() {
-                Some(c) if c.is_alphanumeric() || mark(c) => self.at += c.len_utf8(),
+                Some(c) if name_goes_on(c) => self.at += c.len_utf8(),
                 _ => return,
             }
         }

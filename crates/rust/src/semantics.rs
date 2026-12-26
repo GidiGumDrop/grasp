@@ -1,21 +1,18 @@
-//! Semantic extraction for Rust: reexports, field_type, generated, dynamic, discarded,
-//! async, awaited, catches, propagates, skipped, routes, PyO3 bindings, and intra-procedural data flow.
+//! Semantic extraction for Rust: generated, dynamic, discarded, async, awaited, catches, propagates, skipped, routes, PyO3 bindings, and intra-procedural data flow.
 //! Runs on demand only for the predicates rules read.
 
-use crate::parse::{Kind, Node, macro_names};
-use grasp_ir::{Catch, Expr, Flow, Ir, Names, Numbered, Sym, Want, canonical_path, is_generated};
-use grasp_syntax::{
-    quote,
-    tree::{Field, Sites},
-};
+use crate::parse::{Kind, Node};
+use crate::walk::Found;
+use grasp_ir::{Catch, Expr, Ir, Names, Numbered, Sym, Want, is_generated};
+use grasp_syntax::{quote, tree::Field};
 
 #[path = "semantics_err.rs"]
 mod err;
 use err::{err_arm_how, is_err_pattern};
-
-fn unquote(s: &str) -> Option<&str> {
-    s.strip_prefix('"').and_then(|r| r.strip_suffix('"'))
-}
+#[path = "semantics_flow.rs"]
+mod flow;
+#[path = "semantics_http.rs"]
+mod http;
 
 fn attr_name<'t>(a: &Node<'t>) -> &'t str {
     let t = a.text().trim();
@@ -34,8 +31,10 @@ struct Semantics<'a> {
     want: Want,
     owner: Sym,
     module: Sym,
-    /// The number of each call, as the walk before this one gave them.
-    sites: Sites,
+    /// Whether a `return` here is a closure's, or an `async` block's.
+    apart: bool,
+    /// What the walk before this one found out about the nodes.
+    found: Found,
 }
 
 impl Semantics<'_> {
@@ -47,20 +46,8 @@ impl Semantics<'_> {
         format!("local({},{})", quote(&self.names[self.owner]), quote(name))
     }
 
-    /// What flows from the value `n` to where `to` says.
-    fn flow(&mut self, n: Node, to: impl FnOnce(&Self) -> String) {
-        if self.want.has(Want::FLOW) {
-            let (sources, to) = (self.sources(n), to(self));
-            for (from, kind) in sources {
-                let to = to.clone();
-                self.ir.flows.push(Flow { from, to, kind });
-            }
-        }
-    }
-
-    /// Reads on inside what is named `name` in the module or type `outer`.
-    fn inside(&mut self, outer: Sym, name: &str, read: impl FnOnce(&mut Self)) {
-        let sym = self.names.join(outer, '.', name);
+    /// Reads on inside what has the symbol `sym`.
+    fn inside(&mut self, sym: Sym, read: impl FnOnce(&mut Self)) {
         let owner = std::mem::replace(&mut self.owner, sym);
         read(self);
         self.owner = owner;
@@ -74,25 +61,20 @@ impl Semantics<'_> {
         match n.kind() {
             Kind::SourceFile | Kind::DeclarationList => self.items(n),
             Kind::Module => self.mod_item(n),
-            Kind::Trait => {
-                if let Some(nm) = n.get(Field::Name)
-                    && let Some(body) = n.get(Field::Body)
-                {
-                    self.inside(self.module, nm.text(), |s| s.items(body));
-                }
-            }
-            Kind::Struct => self.struct_item(n, &[]),
-            Kind::Function => self.function(n, &[]),
+            Kind::Trait => self.members(n, |_, _, _| {}),
             Kind::Impl => self.impl_item(n, &[]),
-            Kind::Use => self.use_decl(n),
+            Kind::Struct => self.struct_item(n, &[]),
+            Kind::Function | Kind::FunctionSignature => self.function(n, &[]),
             Kind::UnsafeBlock => {
-                let s = self.sites.of(n);
+                let s = self.found.sites.of(n);
                 self.ir.dynamic.push((n.line(), s, "unsafe"));
                 self.children(n);
             }
             Kind::MacroCall => {
-                let s = self.sites.of(n);
+                let s = self.found.sites.of(n);
                 self.ir.dynamic.push((n.line(), s, "macro"));
+                self.argument_flows(n);
+                self.children(n);
             }
             Kind::Try => {
                 self.ir.propagates.push((self.owner, n.line()));
@@ -102,6 +84,15 @@ impl Semantics<'_> {
             Kind::ExpressionStatement => self.expr_stmt(n),
             Kind::Await => self.await_expr(n),
             Kind::Let => self.let_decl(n),
+            Kind::LetCondition => self.let_condition(n),
+            Kind::If => self.if_expr(n),
+            Kind::Match => self.match_expr(n),
+            Kind::For => self.for_loop(n),
+            Kind::Assign | Kind::Update => self.assignment(n),
+            Kind::StructExpression => self.struct_expr(n),
+            Kind::Closure => self.apart_from(n),
+            // `async { .. }`
+            Kind::Other if n.text().starts_with("async") => self.apart_from(n),
             Kind::Return => self.ret_expr(n),
             Kind::Call => self.call_expr(n),
             _ => self.children(n),
@@ -135,37 +126,43 @@ impl Semantics<'_> {
         if let (Some(name), Some(body)) = (n.get(Field::Name), n.get(Field::Body)) {
             let next = self.names.join(self.module, '.', name.text());
             let module = std::mem::replace(&mut self.module, next);
-            self.inside(self.owner, name.text(), |s| s.items(body));
+            self.inside(next, |s| s.items(body));
             self.module = module;
         }
     }
 
+    /// The symbol the walk gave the function or type `n`, or the type of the `impl` `n`.
+    fn symbol(&self, n: Node) -> Option<Sym> {
+        self.found.symbols.get(&n.start()).copied()
+    }
+
     fn struct_item(&mut self, n: Node, attrs: &[Node]) {
-        let Some(name) = n.get(Field::Name).map(|x| self.names.get(x.text())) else {
-            return;
-        };
-        let sym = self.names.joined(self.module, '.', name);
-        if attrs.iter().any(|a| attr_name(a) == "pyclass") {
+        if let (Some(name), Some(sym)) = (n.get(Field::Name), self.symbol(n))
+            && attrs.iter().any(|a| attr_name(a) == "pyclass")
+        {
+            let name = self.names.get(name.text());
             self.ir.bindings.push((name, sym, "ffi"));
-        }
-        for f in n.get(Field::Body).into_iter().flat_map(Node::children) {
-            if f.kind() == Kind::FieldDeclaration
-                && let (Some(name), Some(ty)) = (f.get(Field::Name), f.get(Field::Type))
-            {
-                let name = self.names.get(name.text());
-                let ty = Expr::Name(self.names.get(ty.text().trim()));
-                self.ir.field_types.push((sym, name, ty, self.module));
-            }
         }
     }
 
     fn impl_item(&mut self, n: Node, attrs: &[Node]) {
-        let ty = n.get(Field::Type).map_or("", |t| t.text().trim());
-        if ty.is_empty() {
-            return;
-        }
         let is_py = attrs.iter().any(|a| attr_name(a) == "pymethods");
-        self.inside(self.module, ty, |s| {
+        self.members(n, |s, of, method| {
+            if let (true, Some(to)) = (is_py, s.symbol(method)) {
+                let class = s.names.cut(of, '.').1;
+                let name = s.names.cut(to, '.').1;
+                let from = s.names.joined(class, '.', name);
+                s.ir.bindings.push((from, to, "ffi"));
+            }
+        });
+    }
+
+    /// The functions of a trait or an `impl`, each shown to `see` with the type it is of.
+    fn members(&mut self, n: Node, mut see: impl FnMut(&mut Self, Sym, Node)) {
+        let Some(of) = self.symbol(n) else {
+            return;
+        };
+        self.inside(of, |s| {
             let mut attrs = vec![];
             for k in n.get(Field::Body).into_iter().flat_map(Node::children) {
                 match k.kind() {
@@ -173,13 +170,8 @@ impl Semantics<'_> {
                         attrs.push(k);
                         continue;
                     }
-                    Kind::Function => {
-                        if is_py && let Some(name) = k.get(Field::Name) {
-                            let to = s.names.join(s.owner, '.', name.text());
-                            let from = s.names.get(ty);
-                            let from = s.names.join(from, '.', name.text());
-                            s.ir.bindings.push((from, to, "ffi"));
-                        }
+                    Kind::Function | Kind::FunctionSignature => {
+                        see(s, of, k);
                         s.function(k, &attrs);
                     }
                     _ => {}
@@ -190,10 +182,11 @@ impl Semantics<'_> {
     }
 
     fn function(&mut self, n: Node, attrs: &[Node]) {
-        let Some(name) = n.get(Field::Name).map(Node::text) else {
-            return;
-        };
-        self.inside(self.owner, name, |s| s.function_inside(n, name, attrs));
+        if let (Some(name), Some(sym)) = (n.get(Field::Name), self.symbol(n)) {
+            let apart = std::mem::take(&mut self.apart);
+            self.inside(sym, |s| s.function_inside(n, name.text(), attrs));
+            self.apart = apart;
+        }
     }
 
     fn function_inside(&mut self, n: Node, name: &str, attrs: &[Node]) {
@@ -213,61 +206,61 @@ impl Semantics<'_> {
             self.ir.asyncs.push(self.owner);
         }
         if marked("unsafe") {
-            let s = self.sites.of(n);
+            let s = self.found.sites.of(n);
             self.ir.dynamic.push((n.line(), s, "unsafe"));
         }
-        let params = n.get(Field::Parameters).into_iter();
-        for (i, p) in params.flat_map(Node::children).enumerate() {
-            if self.want.has(Want::FLOW)
-                && p.kind() == Kind::Parameter
-                && let Some(pat) = p.get(Field::Pattern)
-                && pat.kind() == Kind::Identifier
-            {
-                self.ir.flows.push(Flow {
-                    from: format!("param({},{i})", quote(&self.names[self.owner])),
-                    to: self.local(pat.text()),
-                    kind: "copy",
-                });
-            }
-        }
+        self.parameter_flows(n);
         if let Some(body) = n.get(Field::Body) {
+            self.flow(body, |s| s.ret());
             self.walk(body);
         }
     }
 
-    fn use_decl(&mut self, n: Node) {
-        let t = n.text().trim();
-        if !t.starts_with("pub ") {
-            return;
-        }
-        if let Some(arg) = n.get(Field::Arguments) {
-            let raw = arg.text().replace("::", ".").replace(' ', "");
-            let name = raw.rsplit('.').next().unwrap_or(&raw);
-            if !name.is_empty() && name != "*" {
-                let (target, name) = (self.names.get(&raw), self.names.get(name));
-                self.ir.reexports.push((self.module, target, name));
-            }
-        }
+    /// Reads a closure or an `async` block, whose `return` is its own.
+    fn apart_from(&mut self, n: Node) {
+        let apart = std::mem::replace(&mut self.apart, true);
+        self.children(n);
+        self.apart = apart;
     }
 
     fn match_arm(&mut self, n: Node) {
-        let is_err = n.get(Field::Pattern).is_some_and(|p| is_err_pattern(p));
-        if is_err {
-            let how = n.get(Field::Value).map_or("handles", |v| err_arm_how(v));
-            self.ir.catches.push(Catch {
-                owner: self.owner,
-                line: n.line(),
-                expr: Expr::Name(self.names.get("Err")),
-                scope: self.module,
-                how,
-            });
+        if n.get(Field::Pattern).is_some_and(is_err_pattern) {
+            self.catch(n, n.get(Field::Value));
         }
         self.children(n);
     }
 
+    /// `if let Err(e) = x { .. }`
+    fn if_expr(&mut self, n: Node) {
+        let let_err = |c: Node| {
+            c.kind() == Kind::LetCondition && c.get(Field::Pattern).is_some_and(is_err_pattern)
+        };
+        let mut conditions: Vec<Node> = n.get(Field::Condition).into_iter().collect();
+        while let Some(c) = conditions.pop() {
+            if let_err(c) {
+                self.catch(n, n.get(Field::Body));
+                break;
+            }
+            if c.kind() == Kind::Binary {
+                conditions.extend(c.children());
+            }
+        }
+        self.children(n);
+    }
+
+    fn catch(&mut self, n: Node, body: Option<Node>) {
+        self.ir.catches.push(Catch {
+            owner: self.owner,
+            line: n.line(),
+            expr: Expr::Name(self.names.get("Err")),
+            scope: self.module,
+            how: body.map_or("handles", err_arm_how),
+        });
+    }
+
     fn await_expr(&mut self, n: Node) {
         if let Some(call) = n.first().filter(|c| c.kind() == Kind::Call) {
-            let place = (call.line(), self.sites.of(call));
+            let place = (call.line(), self.found.sites.of(call));
             self.ir.awaited.push(place);
         }
         self.children(n);
@@ -277,133 +270,22 @@ impl Semantics<'_> {
         if let Some(inner) = n.first()
             && inner.kind() == Kind::Call
         {
-            let s = self.sites.of(inner);
+            let s = self.found.sites.of(inner);
             self.ir.discarded.push((inner.line(), s));
-            self.call_expr_with(inner, s);
+            self.call_expr(inner);
             return;
         }
         self.children(n);
     }
 
-    fn derived_from(&mut self, n: Node, out: &mut Vec<(String, &'static str)>) {
-        for k in n.children() {
-            out.extend(self.sources(k).into_iter().map(|(s, _)| (s, "derived")));
-        }
-    }
-
-    fn sources(&mut self, n: Node) -> Vec<(String, &'static str)> {
-        match n.kind() {
-            Kind::Identifier => vec![(self.local(n.text()), "copy")],
-            Kind::Call => {
-                let s = self.sites.of(n);
-                vec![(format!("result({})", self.at(n.line(), s)), "copy")]
-            }
-            Kind::FieldExpression => {
-                let mut out = vec![];
-                if let Some(f) = n.get(Field::Field) {
-                    out.push((format!("field(\"any\",{})", quote(f.text())), "copy"));
-                }
-                if let Some(v) = n.get(Field::Value) {
-                    out.extend(self.sources(v).into_iter().map(|(s, _)| (s, "derived")));
-                }
-                out
-            }
-            Kind::Parenthesized | Kind::Await | Kind::Try | Kind::ReferenceExpression => {
-                n.first().map_or_else(Vec::new, |k| self.sources(k))
-            }
-            Kind::Binary | Kind::Comparison | Kind::Equality => {
-                let mut out = vec![];
-                self.derived_from(n, &mut out);
-                out
-            }
-            Kind::MacroCall => macro_names(n)
-                .into_iter()
-                .map(|name| (self.local(name), "derived"))
-                .collect(),
-            _ => vec![],
-        }
-    }
-
-    fn let_decl(&mut self, n: Node) {
-        if let (Some(p), Some(v)) = (n.get(Field::Pattern), n.get(Field::Value)) {
-            if p.kind() == Kind::Identifier {
-                self.flow(v, |s| s.local(p.text()));
-            }
-            self.walk(v);
-        }
-        if let Some(alt) = n.get(Field::Alternative) {
-            self.walk(alt);
-        }
-    }
-
-    fn ret_expr(&mut self, n: Node) {
-        if let Some(v) = n.first() {
-            self.flow(v, |s| format!("ret({})", quote(&s.names[s.owner])));
-            self.walk(v);
-        }
-        if let Some(alt) = n.get(Field::Alternative) {
-            self.walk(alt);
-        }
-    }
-
     fn call_expr(&mut self, n: Node) {
-        let s = self.sites.of(n);
-        self.call_expr_with(n, s);
-    }
-
-    fn call_expr_with(&mut self, n: Node, site: u32) {
-        let line = n.line();
-        if let Some(f) = n.get(Field::Function) {
-            let ft = f.text();
-            if ft.ends_with(".route")
-                && let Some(args) = n.get(Field::Arguments)
-                && let Some(first) = args.first()
-                && let Some(raw) = unquote(first.text())
-            {
-                let handler = args
-                    .children()
-                    .nth(1)
-                    .map(|h| h.text().to_string())
-                    .unwrap_or_default();
-                let method = ["get", "post", "put", "patch", "delete"]
-                    .into_iter()
-                    .find(|m| handler.starts_with(&format!("{m}(")))
-                    .unwrap_or("get");
-                let owner = self.names[self.owner].to_string();
-                self.ir
-                    .routes
-                    .push((owner, method.into(), canonical_path(raw)));
-            }
-            if [
-                "reqwest::get",
-                "client.get",
-                "client.post",
-                "client.put",
-                "client.delete",
-            ]
-            .iter()
-            .any(|p| ft.ends_with(p))
-                && let Some(args) = n.get(Field::Arguments)
-                && let Some(first) = args.first()
-                && let Some(raw) = unquote(first.text())
-            {
-                let method = ft.rsplit(['.', ':']).next().unwrap_or("get");
-                self.ir
-                    .requests
-                    .push((line, site, method.into(), canonical_path(raw)));
-            }
-            self.walk(f);
-        }
-        if let Some(args) = n.get(Field::Arguments) {
-            for (i, a) in args.children().enumerate() {
-                self.flow(a, |s| format!("input({},{i})", s.at(line, site)));
-                self.walk(a);
-            }
-        }
+        self.http(n);
+        self.argument_flows(n);
+        self.children(n);
     }
 }
 
-pub(crate) fn populate(file: &mut Numbered, sites: Sites, root: Node, source: &[u8], want: Want) {
+pub(crate) fn populate(file: &mut Numbered, found: Found, root: Node, source: &[u8], want: Want) {
     if want.has(Want::GENERATED) {
         file.ir.generated = is_generated(source);
     }
@@ -416,7 +298,8 @@ pub(crate) fn populate(file: &mut Numbered, sites: Sites, root: Node, source: &[
         module: file.ir.module,
         ir: &mut file.ir,
         names: &mut file.names,
-        sites,
+        apart: false,
+        found,
     };
     v.walk(root);
 }

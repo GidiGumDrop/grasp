@@ -7,6 +7,7 @@ use crate::outcome::{Texts, read};
 use crate::program::{Manifests, Program};
 use crate::reads::{Uses, about_change, with_base};
 use crate::rules::RuleSet;
+use crate::scip;
 use crate::source::{self, Files, Stamp};
 use grasp_engine::Engine;
 use grasp_ir::Want;
@@ -48,10 +49,7 @@ fn apply(
         Ok::<_, String>(())
     })();
     match staged {
-        Ok(()) => {
-            e.commit();
-            Ok(())
-        }
+        Ok(()) => e.commit(),
         Err(err) => {
             e.rollback();
             Err(err)
@@ -79,7 +77,8 @@ pub struct Session {
     external_facts: Vec<String>,
     missing_externals: Vec<String>,
     external_warnings: Vec<String>,
-    last: Option<Outcome>,
+    /// Whether the engine has drawn its conclusions once.
+    started: bool,
 }
 
 pub(crate) fn load_external(
@@ -88,25 +87,24 @@ pub(crate) fn load_external(
     scip_paths: &[PathBuf],
     schema: &BTreeMap<String, usize>,
 ) -> Result<ExternalData, String> {
-    let loaded = crate::external::load_files(root, paths, schema)?;
-    let mut facts = loaded.facts;
-    let mut provided = loaded.provided;
+    let mut out = crate::external::load_files(root, paths, schema)?;
+    let declared: Vec<&str> = scip::PREDICATES
+        .into_iter()
+        .filter(|p| schema.contains_key(*p))
+        .collect();
     for sp in scip_paths {
-        let occs = crate::scip::load(sp)?;
-        let text = crate::scip::to_jsonl(&occs, None);
         let label = sp.display().to_string();
-        let (sf, spreds, warn) = crate::external::load_jsonl(&label, &text, None, schema)?;
-        if let Some(w) = warn {
-            return Err(w);
+        let text = scip::to_jsonl(&scip::load(sp)?, &declared, None);
+        if declared.is_empty() {
+            let names = scip::PREDICATES.join(" or ");
+            let says = format!("{label}: no rule declares {names} with external(..)");
+            out.warnings.push(says);
         }
-        facts.extend(sf);
-        provided.extend(spreds);
+        let (facts, provided, _) = crate::external::load_jsonl(&label, &text, None, schema)?;
+        out.facts.extend(facts);
+        out.provided.extend(provided);
     }
-    Ok(ExternalData {
-        facts,
-        provided,
-        warnings: loaded.warnings,
-    })
+    Ok(out)
 }
 
 impl Session {
@@ -136,7 +134,8 @@ impl Session {
             .cloned()
             .collect();
         if ext.facts != self.external_facts {
-            apply(&mut self.engine, &ext.facts, &self.external_facts)?;
+            apply(&mut self.engine, &ext.facts, &self.external_facts)
+                .map_err(|e| self.rules.told(e))?;
             self.external_facts = ext.facts;
         }
         self.missing_externals = missing;
@@ -168,7 +167,7 @@ impl Session {
             external_facts: vec![],
             missing_externals: vec![],
             external_warnings: vec![],
-            last: None,
+            started: false,
         };
         s.missing_externals = s.rules.external_used.iter().cloned().collect();
         if let Some(b) = &s.base_files {
@@ -181,7 +180,8 @@ impl Session {
                 &mut s.engine,
                 &[facts, was.into_iter().map(Into::into).collect()].concat(),
                 &[] as &[&str],
-            )?;
+            )
+            .map_err(|e| s.rules.told(e))?;
         }
         Ok(s)
     }
@@ -205,7 +205,7 @@ impl Session {
             if self.stamps.get(p) == Some(s) {
                 continue;
             }
-            let bytes = source::read(&self.root, p);
+            let bytes = source::read(&self.root, p)?;
             if crate::program::is_manifest(p) {
                 self.manifests.insert(p.clone(), bytes);
             } else {
@@ -224,7 +224,7 @@ impl Session {
             let read: BTreeSet<String> = changed.iter().map(|(p, _)| p.clone()).collect();
             for p in stamps.keys() {
                 if !crate::program::is_manifest(p) && !read.contains(p) {
-                    changed.push((p.clone(), source::read(&self.root, p)));
+                    changed.push((p.clone(), source::read(&self.root, p)?));
                 }
             }
         }
@@ -246,25 +246,11 @@ impl Session {
             .iter()
             .filter_map(|ir| ir.error.as_ref().map(|e| format!("{}: {e}", ir.path)))
             .collect();
-        if !broken.is_empty()
-            && let Some(last) = &self.last
-        {
-            let mut out = Outcome {
-                meta: last.meta.clone(),
-                advice: last.advice.clone(),
-                scope: last.scope.clone(),
-                about_change: last.about_change.clone(),
-                ..Default::default()
-            };
-            out.parse_errors = broken;
-            out.timings = vec![("parse", parse)];
-            return Ok(out);
-        }
         let (add, remove) = self.facts.update(irs);
         let link = t.elapsed().as_secs_f64();
         let t = Instant::now();
-        if !add.is_empty() || !remove.is_empty() || self.last.is_none() {
-            apply(&mut self.engine, &add, &remove)?;
+        if !add.is_empty() || !remove.is_empty() || !self.started {
+            apply(&mut self.engine, &add, &remove).map_err(|e| self.rules.told(e))?;
         }
         let rules = t.elapsed().as_secs_f64();
         let t = Instant::now();
@@ -286,7 +272,7 @@ impl Session {
             ("rules", rules),
             ("read", t.elapsed().as_secs_f64()),
         ];
-        self.last = Some(out.clone());
+        self.started = true;
         Ok(out)
     }
 

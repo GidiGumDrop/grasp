@@ -9,6 +9,7 @@ use crate::guard::Profile;
 use crate::json::Json;
 use crate::json_parse::{self, Value};
 use crate::options::Args;
+use crate::project;
 use crate::serve;
 use crate::style::Style;
 use std::io::{BufRead, Write};
@@ -88,12 +89,12 @@ fn tools_list() -> Json {
     )])
 }
 
-fn id_to_json(v: Option<&Value>) -> Json {
+/// The id of a request, which its answer repeats.
+fn id_to_json(v: &Value) -> Json {
     match v {
-        Some(Value::Num(n)) if n.fract() == 0.0 => Json::Int(*n as i64),
-        Some(Value::Num(n)) => Json::Float(*n),
-        Some(Value::Str(s)) => Json::Str(s.clone()),
-        _ => Json::Int(0),
+        Value::Num(n) => Json::Num(n.clone()),
+        Value::Str(s) => Json::Str(s.clone()),
+        _ => Json::Null,
     }
 }
 
@@ -103,16 +104,9 @@ fn run_args(base_args: &Args, mut a: Args) -> (i32, String, String) {
         a.rules = base_args.rules.clone();
     }
     a.no_server = base_args.no_server;
-    let quick = matches!(a.cmd.as_str(), "check" | "spec")
-        && !a.no_server
-        && a.facts.is_empty()
-        && a.scip.is_empty()
-        && !a.verify_rules
-        && a.rules_hash.is_none()
-        && a.profile.is_none()
-        && a.baseline_mode.is_none()
-        && a.max_memory_mb.is_none();
-    if quick && let Some((code, out, err)) = serve::ask(&a) {
+    if serve::can_answer(&a)
+        && let Some((code, out, err)) = serve::ask(&a)
+    {
         return (
             code,
             String::from_utf8_lossy(&out).into_owned(),
@@ -159,12 +153,11 @@ fn call_tool(base_args: &Args, params: &Value) -> Result<Json, String> {
     if name == "grasp_spec" {
         a.compact = get_bool("compact");
         if let Some(value) = args.and_then(|o| o.get("budget")) {
-            match value {
-                Value::Num(n) if n.fract() == 0.0 && *n >= 0.0 => a.budget = Some(*n as usize),
-                _ => return Err("budget must be a nonnegative integer".into()),
-            }
+            let budget = value.as_int().and_then(|n| usize::try_from(n).ok());
+            a.budget = Some(budget.ok_or("budget must be a nonnegative integer")?);
         }
-        a.path = get_str("path").map(String::from);
+        let path = get_str("path").map(|p| project::within(&base_args.root, p, true));
+        a.path = path.transpose()?;
         a.no_examples = get_bool("no_examples");
     } else if matches!(name, "grasp_test" | "grasp_explain") {
         if let Some(value) = args.and_then(|o| o.get("rule")) {
@@ -242,14 +235,17 @@ pub fn handle_line(base_args: &Args, line: &str) -> Option<String> {
     let req = match json_parse::parse(trimmed) {
         Ok(v) => v,
         Err(e) => {
-            return Some(
-                err_resp(Json::Int(0), -32700, format!("parse error: {e}")).dump_compact(),
-            );
+            return Some(err_resp(Json::Null, -32700, format!("parse error: {e}")).dump_compact());
         }
     };
+    if req.as_obj().is_none() {
+        // A list of requests, which this version of the protocol does not have, among others.
+        let e = "a request is one object".into();
+        return Some(err_resp(Json::Null, -32600, e).dump_compact());
+    }
     let id_val = req.get("id");
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-    let id = id_val.map(|v| id_to_json(Some(v)));
+    let id = id_val.map(id_to_json);
 
     // Notifications have no `id`.
     if id.is_none() || method.starts_with("notifications/") {
@@ -291,9 +287,10 @@ pub fn run_stdio<R: BufRead, W: Write>(
     reader: R,
     writer: &mut W,
 ) -> Result<i32, Failure> {
-    for line in reader.lines() {
+    // What is not UTF-8 gets an answer too, rather than ending this.
+    for line in reader.split(b'\n') {
         let line = line?;
-        if let Some(resp) = handle_line(base_args, &line) {
+        if let Some(resp) = handle_line(base_args, &String::from_utf8_lossy(&line)) {
             writeln!(writer, "{resp}")?;
             writer.flush()?;
         }
@@ -326,6 +323,12 @@ mod tests {
             r#"{"id":3,"method":"tools/call","params":{"name":"grasp_spec","arguments":{"budget":0.5}}}"#,
         ).unwrap();
         assert!(invalid.contains("-32602"));
+        for bad in ["[]", "3", "{\"id\": 1"] {
+            let answer = handle_line(&a, bad).unwrap();
+            assert!(answer.contains("\"id\":null"), "{answer}");
+        }
+        let big = r#"{"id": 9007199254740993, "method": "ping"}"#;
+        assert!(handle_line(&a, big).unwrap().contains("9007199254740993"));
         assert!(
             handle_line(
                 &a,

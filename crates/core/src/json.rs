@@ -3,6 +3,9 @@
 use std::fmt::Write;
 
 pub enum Json {
+    Null,
+    /// A number as it was written elsewhere.
+    Num(String),
     Bool(bool),
     Int(i64),
     Float(f64),
@@ -37,6 +40,8 @@ impl Json {
 
     fn write_compact(&self, out: &mut String) {
         match self {
+            Json::Null => out.push_str("null"),
+            Json::Num(n) => out.push_str(n),
             Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
             Json::Int(n) => {
                 let _ = write!(out, "{n}");
@@ -76,6 +81,8 @@ impl Json {
             out.push_str(&" ".repeat(d));
         };
         match self {
+            Json::Null => out.push_str("null"),
+            Json::Num(n) => out.push_str(n),
             Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
             Json::Int(n) => {
                 let _ = write!(out, "{n}");

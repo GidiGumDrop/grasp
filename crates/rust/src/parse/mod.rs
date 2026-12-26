@@ -77,6 +77,26 @@ pub fn macro_names(n: Node<'_>) -> Vec<&str> {
     names
 }
 
+/// The names that `"{a} {b:?}"` holds when a macro is given it.
+pub fn inline_names(text: &str) -> Vec<&str> {
+    let mut names = vec![];
+    let mut rest = text;
+    while let Some((_, after)) = rest.split_once('{') {
+        if let Some(escaped) = after.strip_prefix('{') {
+            rest = escaped;
+            continue;
+        }
+        let end = after.find([':', '}']).unwrap_or(0);
+        let name = after[..end].trim_end();
+        let starts = name.starts_with(|c: char| c.is_alphabetic() || c == '_');
+        if starts && name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            names.push(name);
+        }
+        rest = after;
+    }
+    names
+}
+
 impl Parser<'_> {
     fn colons(&self, ahead: usize) -> bool {
         self.pair(ahead, T::Colon, T::Colon)

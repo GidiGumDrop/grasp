@@ -101,11 +101,9 @@ impl Parser<'_> {
         deco: &[&str],
     ) -> Vec<ir::Param<Sym>> {
         let a = &n.parameters;
-        let plain = a.posonlyargs.iter().chain(&a.args).chain(&a.kwonlyargs);
-        let stars = a.vararg.iter().chain(&a.kwarg);
-        let all = plain
-            .map(|p| (&p.parameter, p.default.as_deref(), false))
-            .chain(stars.map(|p| (&**p, None, true)));
+        let all = a
+            .iter_source_order()
+            .map(|p| (p.as_parameter(), p.default(), p.is_variadic()));
         let keep_params = self.want.has(ir::Want::LINK) || self.want.has(ir::Want::PARAMS);
         let mut params = vec![];
         for (i, (p, default, star)) in all.enumerate() {
@@ -124,10 +122,15 @@ impl Parser<'_> {
                     };
                     self.bind(name, b, sym);
                 }
+                let takes = match (star, &a.kwarg) {
+                    (true, Some(kw)) if kw.name.as_str() == name => Some("**"),
+                    (true, _) => Some("*"),
+                    _ => None,
+                };
                 params.push(ir::Param {
                     name: self.names.get(name),
                     ann,
-                    role,
+                    role: role.or(takes),
                     has_default: default.is_some() || star,
                 });
             }

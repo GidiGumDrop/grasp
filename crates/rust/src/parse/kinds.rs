@@ -80,6 +80,9 @@ pub enum Kind {
     Parenthesized,
     ReferenceExpression,
     Binary,
+    Assign,
+    /// `+=` and the like.
+    Update,
     /// `<`, `<=`, `>` or `>=`.
     Comparison,
     /// `==` or `!=`.
@@ -101,7 +104,10 @@ pub enum Kind {
     Closure,
     Return,
     If,
+    Match,
     For,
+    /// `while` and `loop`.
+    Loop,
     LetCondition,
     MatchArm,
     UnsafeBlock,

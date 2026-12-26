@@ -57,7 +57,7 @@ Values move between these nodes:
 - `param(F, I)` — `F`'s `I`-th parameter as seen by callers
 - `ret(F)` — what `F` returns
 - `result(At)` — the return value of the call at `At`
-- `input(At, Key)` — the argument passed at `At`
+- `input(At, Key)` — the argument passed at `At`, by its index or its keyword
 - `field(T, Name)` — field `Name` of type `T`
 
 `flow(From, To, copy|derived)` records intra-procedural edges emitted by extractors and

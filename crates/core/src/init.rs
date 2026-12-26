@@ -73,7 +73,15 @@ pub fn run(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
             "{} is there already. Add a pack with grasp init --pack NAME, or see grasp rules.",
             short(&setup.dir)
         ))),
-        _ => setup.start(&packs),
+        _ => {
+            let new = !setup.dir.exists();
+            let done = setup.start(&packs);
+            if done.is_err() && new {
+                // Half of the rules would keep the next grasp init from making them.
+                let _ = std::fs::remove_dir_all(&setup.dir);
+            }
+            done
+        }
     }
 }
 
@@ -129,9 +137,14 @@ impl Setup<'_> {
     /// Add packs to rules that are there.
     fn add(&mut self, packs: &[&Pack]) -> Result<i32, Failure> {
         for p in packs {
-            packs::install(&self.dir, p).map_err(Failure::Other)?;
+            let kept = packs::install(&self.dir, p).map_err(Failure::Other)?;
             let rules = count(rules_of(p), "rule");
             writeln!(self.out, "{} {}: {rules}", self.style.good("Added"), p.name)?;
+            for path in kept {
+                let file = short(&self.dir.join(path));
+                let says = "is there already, and differs from the pack's: it is left as it is";
+                writeln!(self.out, "  {} {says}", self.style.caution(&file))?;
+            }
         }
         let next = "Run grasp check to see what they find, and grasp baseline to accept it.";
         writeln!(self.out, "{next}")?;
@@ -145,7 +158,7 @@ impl Setup<'_> {
         let found = survey(&self.a.root, &needs);
         if found.langs.is_empty() {
             return Err(Failure::Other(
-                "there is no Python, TypeScript, JavaScript, Rust or Go here".into(),
+                "there is no Python, TypeScript, JavaScript, Rust, Go or Bash here".into(),
             ));
         }
         self.settings(&found)?;

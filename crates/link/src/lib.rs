@@ -20,6 +20,7 @@ mod names;
 mod package;
 mod relations;
 mod resolve;
+mod returned;
 mod schema;
 mod shell;
 mod strings;
@@ -29,7 +30,7 @@ mod values;
 pub use emit::{Args, EmitFilter, May};
 pub use fact::{A, Fact, Value};
 pub use index::needs_link;
-pub use names::{clean_str, q, q_into};
+pub use names::{clean_str, q, q_into, words};
 pub use schema::{CALL_FACTS, SCHEMA, owners, source};
 
 use grasp_ir::Ir;

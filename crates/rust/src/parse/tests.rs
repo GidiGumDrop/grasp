@@ -43,7 +43,10 @@ fn operators_hold_by_precedence() {
         body("a + b * c == d && !e"),
         "Binary(Equality(Binary(a Binary(b c)) d) (e))"
     );
-    assert_eq!(body("a = b = c; 1"), "ExpressionStatement((a (b c))) 1");
+    assert_eq!(
+        body("a = b = c; 1"),
+        "ExpressionStatement(Assign(a Assign(b c))) 1"
+    );
     assert_eq!(body("-a.b() as T < c"), "error on line 1");
     assert_eq!(
         body("(-a.b() as T) < c; 1"),
@@ -59,7 +62,7 @@ fn operators_hold_by_precedence() {
     );
     assert_eq!(
         body("a >> b >= c; a >>= b; 1"),
-        "ExpressionStatement(Comparison(Binary(a b) c)) ExpressionStatement((a b)) 1"
+        "ExpressionStatement(Comparison(Binary(a b) c)) ExpressionStatement(Update(a b)) 1"
     );
 }
 
@@ -67,11 +70,11 @@ fn operators_hold_by_precedence() {
 fn a_block_ends_its_statement() {
     assert_eq!(
         body("if a {} *b = 1; 1"),
-        "ExpressionStatement(If(a Block)) ExpressionStatement(((b) 1)) 1"
+        "ExpressionStatement(If(a Block)) ExpressionStatement(Assign((b) 1)) 1"
     );
     assert_eq!(
         body("match a {}.b()"),
-        "Call(FieldExpression((a) b) Arguments)"
+        "Call(FieldExpression(Match(a) b) Arguments)"
     );
     assert_eq!(
         body("m! {} m!(a); m![b]"),
@@ -91,7 +94,7 @@ fn braces_after_a_name() {
     );
     assert_eq!(
         body("for a in b {} while c {} 1"),
-        "ExpressionStatement(For(a b Block)) ExpressionStatement((c Block)) 1"
+        "ExpressionStatement(For(a b Block)) ExpressionStatement(Loop(c Block)) 1"
     );
     assert_eq!(
         body("if a(S {}) {} 1"),
@@ -119,7 +122,7 @@ fn paths_and_type_arguments() {
 fn what_a_macro_is_given() {
     assert_eq!(
         body("m!(\"{}\", a.b(), c = 1,)"),
-        "MacroCall(m Arguments(\"{}\" Call(FieldExpression(a b) Arguments) (c 1)))"
+        "MacroCall(m Arguments(\"{}\" Call(FieldExpression(a b) Arguments) Assign(c 1)))"
     );
     assert_eq!(body("vec![a; 3]"), "MacroCall(vec Arguments(a 3))");
     // Not a list of expressions: nothing is claimed of it.
@@ -167,7 +170,7 @@ fn patterns() {
         body(
             "match a { B(x) | C { y, ref z, .. } if d => {} 1..=2 | 3.. => e, f @ &(g, _) => {} }"
         ),
-        "ExpressionStatement((a MatchArm(MatchPattern(OrPattern(TupleStructPattern(B x) StructPattern(C FieldPattern(y) FieldPattern(z) Other)) d) Block) MatchArm(MatchPattern(OrPattern((1 2) (3))) e) MatchArm(MatchPattern(CapturedPattern(f ((g Other)))) Block)))"
+        "Match(a MatchArm(MatchPattern(OrPattern(TupleStructPattern(B x) StructPattern(C FieldPattern(y) FieldPattern(z) Other)) d) Block) MatchArm(MatchPattern(OrPattern((1 2) (3))) e) MatchArm(MatchPattern(CapturedPattern(f ((g Other)))) Block))"
     );
     assert_eq!(
         body("|a, mut b: B, _| a"),

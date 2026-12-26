@@ -1,6 +1,11 @@
 #!/bin/sh
 # Tells Claude where the project's rules are. What this prints is added to its context.
-[ -d .grasp ] || exit 0
+# A session can start below the directory that has them.
+cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
+while [ ! -d .grasp ]; do
+  [ "$(pwd -P)" != / ] || exit 0
+  cd ..
+done
 
 if ! command -v grasp >/dev/null 2>&1 && ! [ -x ~/.local/bin/grasp ]; then
   echo "This project has code rules in .grasp/, but grasp is not installed, so nothing checks them."

@@ -1,119 +1,38 @@
 //! Parser for the language in `syntax`. Anything outside it is an error; nothing is skipped
 //! or approximated.
 
+use crate::lex::P;
 use crate::store::{Id, Terms};
 use crate::syntax::{AggFun, Arith, Ast, Atom, CMPS, Cmp, Elem, Lit, Res, Rule, expand, was};
 
-struct P<'a> {
-    s: &'a [u8],
-    i: usize,
-    seen: (usize, usize), // the last rule's place and line
-}
+/// The deepest brackets and the most arithmetic of one statement: many times what a rule needs.
+/// Both take stack, and running out of it would end grasp without a word.
+const OPEN: usize = 100;
+/// Rules one statement with pools or intervals may stand for.
+const CHOICES: usize = 100_000;
+const OPERATORS: usize = 500;
 
-impl<'a> P<'a> {
-    fn new(text: &'a str) -> Self {
-        P {
-            s: text.as_bytes(),
-            i: 0,
-            seen: (0, 1),
-        }
-    }
-
-    fn line(&self) -> usize {
-        let (at, line) = self.seen;
-        let end = self.i.min(self.s.len());
-        line + self.s[at..end].iter().filter(|&&c| c == b'\n').count()
-    }
-
-    fn err<T>(&self, m: &str) -> Res<T> {
-        Err(format!("line {}: {m}", self.line()))
-    }
-
-    fn ws(&mut self) -> Res<()> {
-        loop {
-            while self.s.get(self.i).is_some_and(|c| c.is_ascii_whitespace()) {
-                self.i += 1;
-            }
-            if self.s[self.i..].starts_with(b"%*") {
-                match self.s[self.i + 2..].windows(2).position(|w| w == b"*%") {
-                    Some(n) => self.i += n + 4,
-                    None => return self.err("unterminated comment"),
-                }
-            } else if self.s.get(self.i) == Some(&b'%') {
-                while self.s.get(self.i).is_some_and(|&c| c != b'\n') {
-                    self.i += 1;
-                }
-            } else {
-                return Ok(());
-            }
-        }
-    }
-
-    fn eat(&mut self, t: &str) -> Res<bool> {
-        self.ws()?;
-        let hit = self.s[self.i..].starts_with(t.as_bytes());
-        if hit {
-            self.i += t.len();
-        }
-        Ok(hit)
-    }
-
-    fn word(&mut self) -> &'a str {
-        let a = self.i;
-        while self
-            .s
-            .get(self.i)
-            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'\'')
-        {
-            self.i += 1;
-        }
-        std::str::from_utf8(&self.s[a..self.i]).expect("ascii")
-    }
-
-    fn string(&mut self) -> Res<String> {
-        let mut out = vec![];
-        loop {
-            let Some(&c) = self.s.get(self.i) else {
-                return self.err("unterminated string");
-            };
-            self.i += 1;
-            match c {
-                b'"' => return String::from_utf8(out).map_err(|e| e.to_string()),
-                b'\\' => {
-                    let e = self.s.get(self.i).copied();
-                    self.i += 1;
-                    out.push(match e {
-                        Some(b'n') => b'\n',
-                        Some(c @ (b'\\' | b'"')) => c,
-                        _ => return self.err("invalid escape in string"),
-                    });
-                }
-                c => out.push(c),
-            }
-        }
-    }
-
-    fn int(&mut self) -> Res<i64> {
-        let neg = self.eat("-")?;
-        self.ws()?;
-        let w = self.word();
-        match w.parse::<i64>() {
-            Ok(n) if w.bytes().all(|c| c.is_ascii_digit()) => {
-                let n = if neg { -n } else { n };
-                if i32::try_from(n).is_err() {
-                    return self.err(&format!("{n} does not fit in 32 bits (clingo's integers)"));
-                }
-                Ok(n)
-            }
-            _ if neg && !w.bytes().next().is_some_and(|c| c.is_ascii_digit()) => {
-                self.err("unary minus is only supported on numbers (write `0-X`)")
-            }
-            _ => self.err(&format!("expected an integer, got `{w}`")),
-        }
-    }
-
+impl P<'_> {
     /// A term with arithmetic: `+ -` bind loosest, then `* / \\`, then `**` (to the right).
     fn term(&mut self) -> Res<Ast> {
+        self.open += 1;
+        if self.open > OPEN {
+            return self.err("this statement goes too deep");
+        }
+        let a = self.sum()?;
+        self.open -= 1;
+        Ok(a)
+    }
+
+    fn operator(&mut self, op: Arith, a: Ast, b: Ast) -> Res<Ast> {
+        self.operators += 1;
+        if self.operators > OPERATORS {
+            return self.err("this statement goes too deep");
+        }
+        Ok(Ast::Arith(op, Box::new(a), Box::new(b)))
+    }
+
+    fn sum(&mut self) -> Res<Ast> {
         let mut a = self.product()?;
         loop {
             self.ws()?;
@@ -123,7 +42,8 @@ impl<'a> P<'a> {
                 _ => break,
             };
             self.i += 1;
-            a = Ast::Arith(op, Box::new(a), Box::new(self.product()?));
+            let b = self.product()?;
+            a = self.operator(op, a, b)?;
         }
         if let Some(c @ (b'&' | b'?' | b'^' | b'|' | b'~')) = self.s.get(self.i) {
             return self.err(&format!("`{}` is not supported", *c as char));
@@ -142,17 +62,21 @@ impl<'a> P<'a> {
                 _ => break,
             };
             self.i += 1;
-            a = Ast::Arith(op, Box::new(a), Box::new(self.power()?));
+            let b = self.power()?;
+            a = self.operator(op, a, b)?;
         }
         Ok(a)
     }
 
     fn power(&mut self) -> Res<Ast> {
-        let a = self.primary()?;
-        if self.eat("**")? {
-            return Ok(Ast::Arith(Arith::Pow, Box::new(a), Box::new(self.power()?)));
+        // Before the rest is read: this one goes deeper to the right.
+        let mut all = vec![self.primary()?];
+        while self.eat("**")? {
+            all.push(self.primary()?);
         }
-        Ok(a)
+        let last = all.pop().map_or_else(|| self.err("expected a term"), Ok)?;
+        let right = |b, a| self.operator(Arith::Pow, a, b);
+        all.into_iter().rev().try_fold(last, right)
     }
 
     fn primary(&mut self) -> Res<Ast> {
@@ -199,8 +123,8 @@ impl<'a> P<'a> {
                 let a = self.int()?;
                 if self.eat("..")? {
                     let b = self.int()?;
-                    if b.saturating_sub(a) > 1000 {
-                        return self.err("interval is too large");
+                    if b.saturating_sub(a) >= 1000 {
+                        return self.err("this interval has more than 1000 numbers");
                     }
                     Ast::Pool((a..=b).map(Ast::Int).collect())
                 } else {
@@ -372,6 +296,7 @@ impl<'a> P<'a> {
             "only a single atom may be derived (no choice, disjunction or constraint)";
         let line = self.line();
         self.seen = (self.i, line);
+        (self.open, self.operators) = (0, 0);
         match self.s.get(self.i) {
             Some(b'#') => return self.err("directives are not allowed (only facts and rules)"),
             Some(b'{' | b':' | b'-' | b'&') => return self.err(ONE),
@@ -406,7 +331,8 @@ pub fn parse(text: &str) -> Res<Vec<Rule>> {
             return Ok(out);
         }
         let r = p.rule()?;
-        expand(r, &mut out)?;
+        let most = out.len() + CHOICES;
+        expand(r, &mut out, most)?;
     }
 }
 
@@ -446,6 +372,10 @@ pub fn ground_term(text: &str, terms: &mut Terms) -> Res<Id> {
 
 fn ground_one(p: &mut P, terms: &mut Terms) -> Res<Id> {
     let bad = |p: &P| format!("not a ground fact: {}", String::from_utf8_lossy(p.s));
+    p.open += 1;
+    if p.open > OPEN {
+        return p.err("this fact goes too deep");
+    }
     let id = match p.s.get(p.i) {
         Some(b'"') => {
             p.i += 1;
@@ -470,6 +400,7 @@ fn ground_one(p: &mut P, terms: &mut Terms) -> Res<Id> {
         }
         _ => return Err(bad(p)),
     };
+    p.open -= 1;
     Ok(id)
 }
 
@@ -496,5 +427,58 @@ fn ground_args(p: &mut P, terms: &mut Terms, out: &mut Vec<Id>) -> Res<()> {
             }
             _ => return Err(bad(p)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nothing but reading it says whether a text is nested too deep.
+    fn check_depth(text: &str) -> Result<(), String> {
+        parse(text).map(drop)
+    }
+
+    #[test]
+    fn a_statement_cannot_use_up_the_stack() {
+        for (open, one, close) in [("(", "1", ")"), ("-", "1", ""), ("1+", "1", "")] {
+            let deep = |n| format!("p_x({}{one}{}).", open.repeat(n), close.repeat(n));
+            assert!(check_depth(&deep(20).repeat(100)).is_ok(), "{open}");
+            let text = format!("% (\n\n{}", deep(100_000));
+            let e = check_depth(&text).expect_err(open);
+            assert!(e.starts_with("line 3: "), "{e}");
+        }
+        let quoted = "(-\\\"".repeat(1000);
+        for text in [format!("p_x(\"{quoted}\")."), format!("%* {quoted}\n *%")] {
+            assert!(check_depth(&text).is_ok());
+        }
+    }
+
+    #[test]
+    fn whatever_nests_is_bounded() {
+        for (open, close) in [
+            ("(", ")"),
+            ("f(1..2,", ")"),
+            ("1+", ""),
+            ("2**", ""),
+            ("2*", ""),
+        ] {
+            let deep = |n| format!("p_x({}1{}).", open.repeat(n), close.repeat(n));
+            assert!(parse(&deep(6).repeat(100)).is_ok(), "{open}");
+            let text = format!("% (\n\n{}", deep(100_000));
+            let e = parse(&text).expect_err(open);
+            assert!(e.starts_with("line 3: "), "{e}");
+        }
+        assert!(parse(&format!("p({}1).", "-".repeat(100_000))).is_err());
+        let signs = |text| format!("{:?}", parse(text).map(|r| r[0].head.args.clone()));
+        assert_eq!(signs("p(--1, - -1, 2--1)."), signs("p(1, 1, 2-(-1))."));
+        let quoted = "(-\\\"".repeat(1000);
+        for text in [format!("p_x(\"{quoted}\")."), format!("%* {quoted}\n *%")] {
+            assert!(parse(&text).is_ok(), "{text}");
+        }
+        let fact = |n: usize| format!("p({}1{})", "f(".repeat(n), ")".repeat(n));
+        let mut terms = Terms::default();
+        assert!(super::fact(&fact(20), &mut terms, &mut vec![]).is_ok());
+        assert!(super::fact(&fact(100_000), &mut terms, &mut vec![]).is_err());
     }
 }

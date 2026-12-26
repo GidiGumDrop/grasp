@@ -65,14 +65,20 @@
     return /^[a-z0-9]/.test(cleaned) ? cleaned : fallback;
   }
 
+  // A rule's fixtures are in a directory with exactly its name.
+  function ruleSlug(raw) {
+    const id = String(raw || "").trim();
+    return /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(id) ? id : slugify(id, "custom-rule");
+  }
+
   function extractRuleId(ruleText) {
     const m = ruleText.match(/^\s*rule\(\s*"([A-Za-z0-9_.-]+)"\s*,/m);
-    return m ? slugify(m[1], "custom-rule") : "custom-rule";
+    return m ? ruleSlug(m[1]) : "custom-rule";
   }
 
   function extractRuleErrorLine(errText) {
     if (!errText) return null;
-    const m = errText.match(/line\s+(\d+)/i);
+    const m = errText.match(/(?:\.lp:|line\s+)(\d+)/i);
     return m ? parseInt(m[1], 10) : null;
   }
 
@@ -414,7 +420,7 @@
 
   async function runFixtureTests(targetEl) {
     const exportId = targetEl === "export" ? dom.exportRuleId.value : "";
-    const ruleId = slugify(exportId || extractRuleId(state.rule), "custom-rule");
+    const ruleId = ruleSlug(exportId || extractRuleId(state.rule));
     const goodSlug = state.goodSlug;
     const badSlug = state.badSlug;
     const filename = dom.filenameInput.value.trim() || DEFAULT_FILENAMES[state.language];
@@ -827,7 +833,7 @@
   }
 
   function getExportBundle() {
-    const ruleId = slugify(dom.exportRuleId.value || extractRuleId(state.rule), "custom-rule");
+    const ruleId = ruleSlug(dom.exportRuleId.value || extractRuleId(state.rule));
     const goodSlug = slugify(dom.exportGoodSlug.value || state.goodSlug, "compliant");
     const badSlug = slugify(dom.exportBadSlug.value || state.badSlug, "violation");
     const filename = dom.filenameInput.value.trim() || DEFAULT_FILENAMES[state.language];
@@ -881,7 +887,7 @@
     const name = dom.filenameInput.value.trim() || DEFAULT_FILENAMES[state.language];
     const parts = name.split("/");
     if (!/^[A-Za-z0-9_][A-Za-z0-9_./-]{0,79}$/.test(name) ||
-        !/\.(py|rs|tsx?|jsx?|mjs|cjs|go)$/i.test(name) ||
+        !/\.(py|rs|tsx?|jsx?|mjs|cjs|go|sh|bash|bats)$/i.test(name) ||
         parts.length > 4 || parts.some(p => !p || p.startsWith("."))) {
       dom.filenameInput.focus();
       showToast("Use a relative source path, for example src/cart.py");

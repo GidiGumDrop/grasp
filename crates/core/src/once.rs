@@ -149,6 +149,7 @@ impl Cache {
 
 /// Check a working tree, against a base revision if one is given.
 pub fn check(rules: &RuleSet, r: &Request) -> Result<Outcome, String> {
+    let once = |rules: &RuleSet, r: &Request| once(rules, r).map_err(|e| rules.told(e));
     let Some(cache) = &r.cache else {
         return once(rules, r);
     };
@@ -165,12 +166,11 @@ pub type Table = Vec<Vec<String>>;
 /// What `rules` derive for each of `preds`.
 pub fn ask(rules: &RuleSet, r: &Request, preds: &[(&str, usize)]) -> Result<Vec<Table>, String> {
     let outputs: Vec<(String, usize)> = preds.iter().map(|(p, n)| (p.to_string(), *n)).collect();
-    let run = evaluate(rules, r, &outputs)?;
+    let run = evaluate(rules, r, &outputs).map_err(|e| rules.told(e))?;
     let tables = preds
         .iter()
         .map(|(p, n)| table(&run.engine, p, *n))
         .collect();
-    std::mem::forget(run.engine);
     Ok(tables)
 }
 
@@ -225,7 +225,6 @@ fn once(rules: &RuleSet, r: &Request) -> Result<Outcome, String> {
         ("rules", run.rules_t),
         ("read", t.elapsed().as_secs_f64()),
     ];
-    std::mem::forget(run.engine);
     Ok(out)
 }
 

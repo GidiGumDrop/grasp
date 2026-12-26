@@ -190,8 +190,17 @@ pub struct Scope<N: Name = String> {
 pub struct Param<N = String> {
     pub name: N,
     pub ann: Option<Expr<N>>,
+    /// `self` or `cls` for the receiver; `*` for one that takes any number of arguments, `**` for
+    /// one that takes those with other names.
     pub role: Option<&'static str>,
     pub has_default: bool,
+}
+
+impl<N> Param<N> {
+    /// Whether it is the receiver, which a caller does not pass among the arguments.
+    pub fn is_receiver(&self) -> bool {
+        matches!(self.role, Some("self" | "cls"))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

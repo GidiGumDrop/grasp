@@ -16,7 +16,8 @@ impl Parser<'_> {
         if self.kind() != T::OpenBrace {
             // Only what it looks like: an overload, or one declared to be elsewhere.
             self.end_of_statement()?;
-            self.close(Kind::Other, open);
+            let kind = if named { Kind::Signature } else { Kind::Other };
+            self.close(kind, open);
             return Ok(());
         }
         self.block()?;
@@ -39,7 +40,8 @@ impl Parser<'_> {
             self.block()?;
             self.field(Field::Body);
         }
-        self.close(if body { Kind::Method } else { Kind::Other }, open);
+        let kind = if body { Kind::Method } else { Kind::Signature };
+        self.close(kind, open);
         Ok(body)
     }
 
@@ -100,11 +102,17 @@ impl Parser<'_> {
     /// `: T`, if it is here.
     pub(super) fn annotation(&mut self) -> Parsed {
         if self.eat(T::Colon) {
-            let open = self.open();
-            self.type_()?;
-            self.close(Kind::Type, open);
-            self.field(Field::Type);
+            self.type_node()?;
         }
+        Ok(())
+    }
+
+    /// A type that is a node.
+    pub(super) fn type_node(&mut self) -> Parsed {
+        let open = self.open();
+        self.type_()?;
+        self.close(Kind::Type, open);
+        self.field(Field::Type);
         Ok(())
     }
 
@@ -117,7 +125,7 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// `a`, `{a, b: c = 1}` or `[a, , ...b]`. Of what is taken apart, only values are kept.
+    /// `a`, `{a, b: c = 1}` or `[a, , ...b]`: a node of the names it binds.
     pub(super) fn binding(&mut self) -> Parsed {
         let open = self.open();
         match self.kind() {
@@ -129,14 +137,13 @@ impl Parser<'_> {
                 self.bump();
                 self.list(T::CloseBrace, |p| {
                     if !p.eat(T::Ellipsis) {
-                        let computed = p.kind() == T::OpenBracket;
-                        let mark = p.b.mark();
-                        p.property()?;
-                        if !computed {
-                            p.b.forget(mark);
-                        }
-                        if !p.eat(T::Colon) {
+                        if p.kind() == T::Name && p.look(1) != T::Colon {
+                            p.leaf(Kind::Identifier);
                             return p.initial();
+                        }
+                        p.property()?;
+                        if !p.eat(T::Colon) {
+                            return Err(Stuck);
                         }
                     }
                     p.part()

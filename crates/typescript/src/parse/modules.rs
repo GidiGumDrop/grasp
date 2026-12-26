@@ -20,9 +20,11 @@ impl Parser<'_> {
             self.leaf(Kind::Identifier);
             if self.eat(T::Assign) {
                 // `import a = require("b")`, `import a = b.c`
+                self.field(Field::Name);
                 self.assign()?;
+                self.field(Field::Value);
                 self.end_of_statement()?;
-                self.close(Kind::Other, open);
+                self.close(Kind::ImportEquals, open);
                 return Ok(());
             }
             self.eat(T::Comma);

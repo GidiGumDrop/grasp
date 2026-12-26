@@ -70,6 +70,11 @@ fn assertion(path: &str, name: &str) -> Option<bool> {
         ];
         return Some(says.iter().any(|s| name.contains(s)));
     }
+    // Those make or log an error.
+    let of = path.split('.').next().unwrap_or("");
+    if matches!(of, "fmt" | "log" | "slog" | "logger" | "errors") {
+        return None;
+    }
     let weak = ["Error", "Errorf", "Fatal", "Fatalf", "True", "False"];
     weak.contains(&name).then_some(false)
 }
@@ -92,75 +97,13 @@ impl Walk {
         self.children(n);
     }
 
-    fn flow_sources(&mut self, n: Node) -> Vec<(String, &'static str)> {
-        match n.kind() {
-            Kind::Identifier => vec![(self.local(n.text()), "copy")],
-            Kind::Call => {
-                let s = self.sites.of(n);
-                vec![(format!("result({})", self.at(n.line(), s)), "copy")]
-            }
-            Kind::Selector => {
-                let mut out = vec![];
-                if let Some(field) = n.get(Field::Field) {
-                    out.push((format!("field(\"any\",{})", quote(field.text())), "copy"));
-                }
-                if let Some(op) = n.get(Field::Value) {
-                    for (src, _) in self.flow_sources(op) {
-                        out.push((src, "derived"));
-                    }
-                }
-                out
-            }
-            Kind::Parenthesized | Kind::TypeAssertion => {
-                n.first().map_or_else(Vec::new, |k| self.flow_sources(k))
-            }
-            Kind::Binary | Kind::NotEqual | Kind::Index => {
-                let mut out = vec![];
-                for k in n.children() {
-                    for (src, _) in self.flow_sources(k) {
-                        out.push((src, "derived"));
-                    }
-                }
-                out
-            }
-            _ => vec![],
-        }
-    }
-
     pub(super) fn ret_stmt(&mut self, n: Node) {
         if self.want.has(Want::PROPAGATES) && has_err_ident(n) {
             self.ir.propagates.push((self.owner, n.line()));
         }
-        if self.want.has(Want::FLOW)
-            && let Some(first) = n.first()
-        {
-            let dst = format!("ret({})", quote(&self.names[self.owner]));
-            let srcs = self.flow_sources(first);
-            grasp_syntax::push_flows(&mut self.ir, &dst, srcs);
-        }
-        self.children(n);
-    }
-
-    pub(super) fn assign(&mut self, n: Node) {
-        if let (Some(l), Some(r)) = (n.get(Field::Left), n.get(Field::Right)) {
-            let pairs = || l.children().zip(r.children());
-            if self.want.has(Want::DISCARDED) {
-                for (lh, rh) in pairs() {
-                    if lh.text() == "_" && rh.kind() == Kind::Call {
-                        let s = self.sites.of(rh);
-                        self.ir.discarded.push((rh.line(), s));
-                    }
-                }
-            }
-            if self.want.has(Want::FLOW) {
-                for (lh, rh) in pairs() {
-                    if lh.kind() == Kind::Identifier && lh.text() != "_" {
-                        let dst = self.local(lh.text());
-                        let srcs = self.flow_sources(rh);
-                        grasp_syntax::push_flows(&mut self.ir, &dst, srcs);
-                    }
-                }
-            }
+        let to = format!("ret({})", quote(&self.names[self.owner]));
+        for value in n.children() {
+            self.flow_to(&to, value);
         }
         self.children(n);
     }
@@ -196,7 +139,12 @@ impl Walk {
         if self.want.has(Want::DYNAMIC) && ft.starts_with("reflect.") {
             self.ir.dynamic.push((line, site, "reflection"));
         }
-        if matches!(name, "Skip" | "Skipf" | "SkipNow") {
+        // `t.Skip()`, or a test library's own `Skip()`.
+        let tester = ft.split_once('.').is_none_or(|(of, _)| {
+            let known = self.testers.iter().any(|t| t == of);
+            known || self.testers.is_empty()
+        });
+        if tester && matches!(name, "Skip" | "Skipf" | "SkipNow") {
             self.skipped = true;
         }
         match assertion(ft, name) {
@@ -218,18 +166,13 @@ impl Walk {
         }
         let need_call = self.want.has(Want::CALLS);
         let need_args = self.want.has(Want::ARGS);
-        let need_flow = self.want.has(Want::FLOW);
         let mut cargs = vec![];
         if let Some(args) = n.get(Field::Arguments) {
             for (i, a) in args.children().enumerate() {
                 if need_args {
                     cargs.push((ArgKey::Pos(i), self.expr(a)));
                 }
-                if need_flow {
-                    let dst = format!("input({},{i})", self.at(line, site));
-                    let srcs = self.flow_sources(a);
-                    grasp_syntax::push_flows(&mut self.ir, &dst, srcs);
-                }
+                self.flow_to(&format!("input({},{i})", self.at(line, site)), a);
                 self.visit(a);
             }
         }
@@ -244,7 +187,7 @@ impl Walk {
                 name: self.names.get(name),
                 func,
                 args: cargs,
-                scope: self.scope,
+                scope: self.look,
             });
         }
     }
@@ -253,6 +196,16 @@ impl Walk {
         let Some(args) = n.get(Field::Arguments) else {
             return;
         };
+        if matches!(ft, "http.NewRequest" | "http.NewRequestWithContext") {
+            let strings = args.children().filter(|a| a.kind() == Kind::Str);
+            let strings: Vec<&str> = strings.map(|s| unquote(s.text())).collect();
+            if let [verb, url] = strings[..] {
+                let verb = verb.to_ascii_lowercase();
+                let request = (line, site, verb, canonical_path(url));
+                self.ir.requests.push(request);
+            }
+            return;
+        }
         let Some(first) = args.first() else {
             return;
         };
@@ -261,10 +214,15 @@ impl Walk {
         }
         let raw = unquote(first.text());
         let owner = || self.names[self.owner].to_string();
+        // `mux.HandleFunc("GET /users/{id}", ..)` says the method too.
+        let (verb, raw) = match raw.split_once(' ') {
+            Some((verb, path)) if verb.bytes().all(|b| b.is_ascii_uppercase()) => {
+                (verb.to_ascii_lowercase(), path.trim_start())
+            }
+            _ => ("get".into(), raw),
+        };
         if (name == "HandleFunc" || name == "Handle") && raw.starts_with('/') {
-            self.ir
-                .routes
-                .push((owner(), "get".into(), canonical_path(raw)));
+            self.ir.routes.push((owner(), verb, canonical_path(raw)));
         } else if matches!(name, "GET" | "POST" | "PUT" | "PATCH" | "DELETE")
             && raw.starts_with('/')
         {

@@ -1,19 +1,21 @@
 //! One file's tree read into the IR. Items first: what each module declares, so paths can be
 //! resolved from the file alone. Then everything, in source order.
 
-use crate::parse::{Kind, Node};
+use crate::parse::{Kind, Node, inline_names};
 use crate::prelude::{ATTRIBUTES, MACROS, prelude};
 use grasp_ir::{
     ArgKey, Body, Call, Compare, Def, Func, Import, Ir, Named, Names, Numbered, Param, PyStr,
     Raise, Ref, ScopeKind, Sym, Test, VarKind, Want,
 };
+use grasp_syntax::Nested;
 use grasp_syntax::tree::{Field, Sites};
+use rustc_hash::FxHashMap;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 
 mod body;
-mod exprs;
-mod functions;
+pub(crate) mod exprs;
+pub(crate) mod functions;
 use functions::FnSpec;
 mod items;
 mod types;
@@ -36,6 +38,14 @@ fn push_children<'t>(todo: &mut Vec<Node<'t>>, n: Node<'t>) {
     todo[from..].reverse();
 }
 
+/// What the walk found out about the nodes of the tree.
+pub(crate) struct Found {
+    /// The number of each call.
+    pub sites: Sites,
+    /// Where a function or a type begins -> its symbol, for an `impl` that of its type.
+    pub symbols: FxHashMap<u32, Sym>,
+}
+
 pub(crate) struct Walk {
     root: Sym,
     ir: Ir<Sym>,
@@ -48,6 +58,8 @@ pub(crate) struct Walk {
     /// What `Self` stands for, inside an `impl` or a trait.
     self_ty: Option<Expr>,
     sites: Sites,
+    nested: Nested,
+    symbols: FxHashMap<u32, Sym>,
     in_tests: bool,
     /// Assertions in the function being read: (strong, weak).
     asserts: (u32, u32),
@@ -58,8 +70,8 @@ pub(crate) struct Walk {
 }
 
 impl Walk {
-    /// Reads the tree into the empty `file`, and gives the number of each call with it.
-    pub fn run(file: Numbered, root: &str, want: Want, tree: Node) -> (Numbered, Sites) {
+    /// Reads the tree into the empty `file`, and gives what it found out about the nodes.
+    pub fn run(file: Numbered, root: &str, want: Want, tree: Node) -> (Numbered, Found) {
         let Numbered { ir, mut names } = file;
         let module = ir.module;
         let in_tests = ir.path.split('/').any(|d| d == "tests") || ir.path.ends_with("/tests.rs");
@@ -75,6 +87,8 @@ impl Walk {
             ctx: "body",
             self_ty: None,
             sites: Sites::default(),
+            nested: Default::default(),
+            symbols: FxHashMap::default(),
             asserts: (0, 0),
             declared: Named::default(),
             used: Named::default(),
@@ -83,7 +97,11 @@ impl Walk {
         w.items(tree);
         w.finish();
         let (ir, names) = (w.ir, w.names);
-        (Numbered { ir, names }, w.sites)
+        let found = Found {
+            sites: w.sites,
+            symbols: w.symbols,
+        };
+        (Numbered { ir, names }, found)
     }
 
     // -- small things -------------------------------------------------------------
