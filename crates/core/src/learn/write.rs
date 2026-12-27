@@ -3,7 +3,9 @@
 
 use super::example::{self, Example};
 use super::{Confined, Ending, Gateway, Layer, Learned};
+use crate::language::globs;
 use crate::style::count;
+use std::collections::BTreeSet;
 use std::fmt::Write;
 
 const LAYERS: &str = include_str!("rules/layers.lp");
@@ -48,6 +50,19 @@ pub struct Written {
 
 fn quoted(s: &str) -> String {
     grasp_link::q(s)
+}
+
+/// `text` with `rule` said to apply to files of these languages, not to all: an agent that reads the
+/// rules for a Go file has no use for what holds in TypeScript.
+fn for_languages<'l>(rule: &str, text: &str, langs: impl Iterator<Item = &'l String>) -> String {
+    let langs: BTreeSet<&String> = langs.collect();
+    let globs = langs.into_iter().flat_map(|l| globs(l));
+    let applies = |glob: &str| format!("applies({}, {}).\n", quoted(rule), quoted(glob));
+    text.replacen(
+        &applies("*"),
+        &globs.map(|g| applies(g)).collect::<String>(),
+        1,
+    )
 }
 
 /// `a, b and 3 more`.
@@ -124,6 +139,7 @@ impl Written {
             })
             .collect::<Vec<_>>()
             .join("; ");
+        let text = for_languages(rule, text, found.iter().map(|c| &c.lang));
         self.add(rule, says, &facts, &format!("{text}\n{rest}"), guide);
     }
 }
@@ -161,7 +177,8 @@ impl Written {
                 )
             })
             .collect::<Vec<_>>();
-        self.add("layers", says, &facts, LAYERS, paths.join(". "));
+        let text = for_languages("layers", LAYERS, layers.iter().map(|x| &x.lang));
+        self.add("layers", says, &facts, &text, paths.join(". "));
         self.examples.extend(example::layer(first));
     }
 
@@ -180,11 +197,12 @@ impl Written {
             names.push(format!("{} only in {}", x.package, x.through));
         }
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let text = for_languages("gateways", GATEWAYS, gateways.iter().map(|x| &x.lang));
         self.add(
             "gateways",
             some(&names),
             &facts,
-            GATEWAYS,
+            &text,
             format!("import {}", names.join(", ")),
         );
         self.examples.extend(example::gateway(first));
@@ -215,13 +233,8 @@ impl Written {
                 )
             })
             .collect::<Vec<_>>();
-        self.add(
-            "class-names",
-            some(&names),
-            &facts,
-            CLASS_NAMES,
-            guide.join("; "),
-        );
+        let text = for_languages("class-names", CLASS_NAMES, endings.iter().map(|x| &x.lang));
+        self.add("class-names", some(&names), &facts, &text, guide.join("; "));
         self.examples.extend(example::ending(first));
     }
 }

@@ -150,3 +150,103 @@ fn a_word_that_names_of_classes_end_in_is_said_once() {
     let said = init(&t);
     assert!(said.contains("class-names   ...Handler\n"), "{said}");
 }
+
+/// A Go module whose packages in `internal/` its programs import, `money` only by way of the others.
+fn go_programs(module: &str) -> TmpDir {
+    let t = TmpDir::new("first-go");
+    t.write("go.mod", &format!("module {module}\n"));
+    t.write("internal/money/money.go", "package money\n\nconst X = 1\n");
+    for name in ["orders", "bills"] {
+        let text =
+            format!("package {name}\n\nimport \"{module}/internal/money\"\n\nconst X = money.X\n");
+        t.write(&format!("internal/{name}/{name}.go"), &text);
+    }
+    for dir in ["cmd/a", "cmd/b", "cmd/c", "tools/d", "tools/e", "tools/f"] {
+        let text = format!(
+            "package main\n\nimport (\n\t\"{module}/internal/bills\"\n\t\"{module}/internal/orders\"\n)\n\n\
+             func main() {{ _, _ = orders.X, bills.X }}\n"
+        );
+        t.write(&format!("{dir}/main.go"), &text);
+    }
+    t
+}
+
+#[test]
+fn packages_of_the_go_module_itself_have_no_gateway() {
+    for module in ["shop", "github.com/acme/shop", "example.com/internal"] {
+        let t = go_programs(module);
+        init(&t);
+        assert!(!learned(&t).contains("gateway("), "{}", learned(&t));
+    }
+    // One from outside still has.
+    let t = go_programs("github.com/acme/shop");
+    let text = "package redis\n\nimport \"github.com/redis/go-redis/v9\"\n\nvar X = redis.Nil\n";
+    t.write("internal/redis/redis.go", text);
+    for dir in ["cmd/a", "cmd/b", "tools/d"] {
+        let text =
+            "package main\n\nimport \"github.com/acme/shop/internal/redis\"\n\nvar Y = redis.X\n";
+        t.write(&format!("{dir}/more.go"), text);
+    }
+    init(&t);
+    let gateway =
+        "gateway(\"github.com/redis/go-redis/v9\", \"github.com/acme/shop/internal/redis\")";
+    assert!(learned(&t).contains(gateway), "{}", learned(&t));
+}
+
+/// The files below `dir` with this extension.
+fn below(dir: &Path, extension: &str) -> Vec<std::path::PathBuf> {
+    let mut out = vec![];
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(below(&path, extension));
+        } else if path.extension().is_some_and(|e| e == extension) {
+            out.push(path);
+        }
+    }
+    out
+}
+
+#[test]
+fn examples_end_as_formatters_have_it() {
+    let t = TmpDir::new("first-format");
+    t.write("go.mod", "module shop\n");
+    t.write("audit/audit.go", "package audit\n\nconst X = 1\n");
+    for i in 0..30 {
+        let text = format!("package p{i}\n\nimport \"shop/audit\"\n\nconst X = audit.X\n");
+        t.write(&format!("p{i}/x.go"), &text);
+    }
+    init(&t);
+    assert!(learned(&t).contains("foundation(\"shop/audit\")"));
+    let examples = below(&t.path().join(".grasp/fixtures/layers"), "go");
+    assert!(!examples.is_empty());
+    for path in examples {
+        let text = std::fs::read_to_string(&path).unwrap();
+        let ends_well = text.ends_with('\n') && !text.ends_with("\n\n");
+        assert!(ends_well && !text.contains("\n\n\n"), "{path:?}\n{text:?}");
+    }
+}
+
+#[test]
+fn what_was_learned_of_one_language_is_not_said_of_another() {
+    let t = modules(
+        "first-languages",
+        1,
+        "export const mode = process.env.MODE;\n",
+    );
+    t.write("go.mod", "module shop\n");
+    t.write("money/money.go", "package money\n\nconst X = 1\n");
+    init(&t);
+    let spec = |path: &str| {
+        let out = run_grasp(t.path(), &["spec", "--compact", "--path", path]);
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    for rule in ["] processes", "] env-access", "] prints"] {
+        let (go, ts) = (spec("money/money.go"), spec("src/new.tsx"));
+        assert!(
+            !go.contains(rule) && ts.contains(rule),
+            "{rule}\n{go}\n{ts}"
+        );
+    }
+    assert!(spec("money/money.go").contains("] no-deleted-tests"));
+}

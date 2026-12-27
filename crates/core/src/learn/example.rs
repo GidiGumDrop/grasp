@@ -51,8 +51,13 @@ impl Tree {
 
     /// Add `module` with this code in it.
     pub fn module(&mut self, module: &str, code: &str) {
+        // Formatters allow no blank line at the end of a file.
+        let body = match code {
+            "" => String::new(),
+            code => format!("{code}\n"),
+        };
         match &*self.lang {
-            "typescript" => self.put(&format!("{module}.ts"), format!("{code}\n")),
+            "typescript" => self.put(&format!("{module}.ts"), body),
             "go" => {
                 // Without a go.mod, a package is named for its directory.
                 let rest = match module.split_once('/') {
@@ -65,24 +70,22 @@ impl Tree {
                 let name = module.rsplit('/').next().unwrap_or(module);
                 let name = name.replace(|c: char| !c.is_alphanumeric(), "");
                 let path = format!("{rest}/{name}.go");
+                let gap = if code.is_empty() { "" } else { "\n" };
                 self.put(
                     path.trim_start_matches('/'),
-                    format!("package {name}\n\n{code}\n"),
+                    format!("package {name}\n{gap}{body}"),
                 );
             }
-            "bash" if module.ends_with(".sh") => self.put(module, format!("{code}\n")),
-            "bash" => self.put(module, format!("#!/bin/bash\n{code}\n")),
+            "bash" if module.ends_with(".sh") => self.put(module, body),
+            "bash" => self.put(module, format!("#!/bin/bash\n{body}")),
             "rust" => {
                 let (krate, rest) = module.split_once('.').unwrap_or((module, "lib"));
                 let manifest = format!("[package]\nname = \"{krate}\"\n");
                 self.put(&format!("{krate}/Cargo.toml"), manifest);
                 let path = format!("{krate}/src/{}.rs", rest.replace('.', "/"));
-                self.put(&path, format!("{code}\n"));
+                self.put(&path, body);
             }
-            _ => self.put(
-                &format!("{}.py", module.replace('.', "/")),
-                format!("{code}\n"),
-            ),
+            _ => self.put(&format!("{}.py", module.replace('.', "/")), body),
         }
     }
 

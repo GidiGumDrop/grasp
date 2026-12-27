@@ -146,9 +146,8 @@ fn areas<'t>(modules: &BTreeSet<&'t str>, sep: char) -> BTreeMap<&'t str, String
             let Some(rest) = m.strip_prefix(&prefix) else {
                 continue;
             };
-            let first = rest.split(sep).next().unwrap_or(rest);
             groups
-                .entry(format!("{prefix}{first}"))
+                .entry(format!("{prefix}{}", first(rest, sep)))
                 .or_default()
                 .push(m);
         }
@@ -196,6 +195,11 @@ fn named_for(package: &str, importers: &BTreeSet<&str>, sep: char) -> Option<Str
     let named = |part: &&str| words(part).iter().any(|w| wanted.contains(w));
     let last = common.iter().rposition(named)?;
     Some(common[..=last].join(&sep.to_string()))
+}
+
+/// The first part of a name.
+fn first(name: &str, sep: char) -> &str {
+    name.split(sep).next().unwrap_or(name)
 }
 
 fn sorted(set: Set) -> Vec<String> {
@@ -269,22 +273,31 @@ impl<'t> Code<'t> {
         out
     }
 
+    /// Whether `package` is a module here or has some below it.
+    fn is_within(&self, package: &str, sep: char) -> bool {
+        let below = format!("{package}{sep}");
+        let mut from = self.lang.range(&*below..);
+        let next = from.next().is_some_and(|(m, _)| m.starts_with(&below));
+        next || self.lang.contains_key(package)
+    }
+
     /// Packages that are imported only by a part named for them, which others go through.
     fn gateways(&self, outside: &'t Table) -> Vec<Gateway> {
-        let first = |(m, l): (&&'t str, &&str)| m.split(separator(l)).next().unwrap_or(m);
-        let own: BTreeSet<&str> = self.lang.iter().map(first).collect();
         let mut by: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
-        for r in outside
-            .iter()
-            .filter(|r| !own.contains(&*r[1]) && !r[1].starts_with('_'))
-        {
+        for r in outside.iter().filter(|r| !r[1].starts_with('_')) {
             if let Some(lang) = self.lang.get(&*r[0]) {
                 by.entry((lang, &r[1])).or_default().insert(&r[0]);
             }
         }
+        // A Go module's packages begin with its name, unless that is a host that others are on too.
+        let own = self.lang.iter().map(|(m, l)| first(m, separator(l)));
+        let own: BTreeSet<&str> = own.filter(|name| !name.contains('.')).collect();
         let mut out = vec![];
         for ((lang, package), importers) in by {
             let sep = separator(lang);
+            if own.contains(first(package, sep)) || self.is_within(package, sep) {
+                continue;
+            }
             let Some(through) = named_for(package, &importers, sep) else {
                 continue;
             };

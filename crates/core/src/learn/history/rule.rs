@@ -2,6 +2,7 @@
 
 use super::{Habit, Instead, Suggestion};
 use crate::history::Commit;
+use crate::language::globs;
 use crate::style::{count, listed};
 use grasp_link::q;
 use std::collections::BTreeSet;
@@ -86,20 +87,6 @@ fn fix(s: &Suggestion) -> String {
             "Do without it, as the code that was corrected does now.".into()
         }
         (_, None) => format!("Go through {places}, and add there what is missing."),
-    }
-}
-
-/// Globs for the files of a language.
-fn globs(lang: &str) -> &'static [&'static str] {
-    match lang {
-        "python" => &["*.py"],
-        "rust" => &["*.rs"],
-        "go" => &["*.go"],
-        "bash" => &["*.sh", "*.bash", "*.bats"],
-        "typescript" => &[
-            "*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs",
-        ],
-        _ => &["*"],
     }
 }
 
