@@ -300,10 +300,10 @@ fn add_hooks(text: &str) -> Option<String> {
 /// The settings with the commands that grasp 0.8.0 and older wrote as they are now: those fail for
 /// everyone who has not installed it.
 fn renew_hooks(text: &str) -> String {
-    HOOKS.iter().fold(text.to_string(), |text, (_, name)| {
-        let old = Value::Str(format!("grasp hook {name}"));
-        let new = Value::Str(hook_command(name));
-        text.replace(&old.pretty(), &new.pretty())
+    HOOKS.iter().fold(text.to_string(), |text, (event, name)| {
+        let path = ["hooks", event, "*", "hooks", "*", "command"];
+        let old = format!("grasp hook {name}");
+        json_edit::replace(&text, &path, &old, &hook_command(name))
     })
 }
 
@@ -432,6 +432,7 @@ fn gitlab(a: &Args, root: &Path) -> Result<Done, Failure> {
         return Ok(Done::Already);
     }
     let (branch, within) = (merged_into(a, root)?, top(root).1);
+    let quote = if branch.contains('"') { '\'' } else { '"' };
     let base = "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-HEAD}";
     let check = "/tmp/grasp/$name/grasp check --no-cache --base";
     let mut check = format!("{check} \"{base}\"{}", argument(&within));
@@ -445,7 +446,7 @@ grasp:
   image: buildpack-deps:bookworm-scm
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH == "{branch}"
+    - if: $CI_COMMIT_BRANCH == {quote}{branch}{quote}
   variables:
     GIT_DEPTH: "0"
     GRASP_VERSION: v{}

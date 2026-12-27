@@ -1,7 +1,7 @@
 //! Adds to a JSON file that people write too: every line that has nothing to do with it stays as it
 //! is.
 
-use crate::json_parse::{Value, span};
+use crate::json_parse::{Value, parse, span, spans};
 
 /// How a file is laid out: what one level is indented by, and how its lines end.
 struct Layout<'t> {
@@ -112,10 +112,21 @@ pub fn add(text: &str, path: &[&str], new: Vec<Value>) -> Option<String> {
         .then(|| append(text, at, &items))
 }
 
+/// `text` with `new` wherever `path` leads to the text `old`. In `path`, `*` is every item of a list.
+pub fn replace(text: &str, path: &[&str], old: &str, new: &str) -> String {
+    let mut out = text.to_string();
+    // From the end, as what is before a change stays in its place.
+    for (start, end) in spans(text, path).into_iter().rev() {
+        if parse(&text[start..end]).is_ok_and(|v| v.as_str() == Some(old)) {
+            out.replace_range(start..end, &Value::Str(new.into()).pretty());
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::json_parse::parse;
 
     fn put(text: &str, path: &[&str], new: &str) -> Option<String> {
         add(text, path, vec![parse(new).unwrap()])
@@ -174,5 +185,18 @@ mod tests {
             assert_eq!(put(text, &["a"], "1"), None, "{text}");
         }
         assert_eq!(put("{\"a\": [1]}", &["a", "b"], "1"), None);
+    }
+
+    #[test]
+    fn a_text_is_replaced_only_where_the_path_leads() {
+        let put = |text: &str| replace(text, &["a", "*", "b"], "old", "a longer one");
+        let text = r#"{"b": "old", "a": [{"b": "old"}, "old", {"c": "old"}, {"b":"\u006fld"}, {"b": "older"}]}"#;
+        assert_eq!(
+            put(text),
+            r#"{"b": "old", "a": [{"b": "a longer one"}, "old", {"c": "old"}, {"b":"a longer one"}, {"b": "older"}]}"#
+        );
+        // What is not JSON stays as it is.
+        let commented = "{\n  // \"b\": \"old\"\n  \"a\": [{\"b\": \"old\"}]\n}\n";
+        assert_eq!(put(commented), commented);
     }
 }

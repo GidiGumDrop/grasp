@@ -883,6 +883,9 @@ fn a_job_for_gitlab_is_printed() {
         below.contains("\\\"${CI_MERGE_REQUEST_DIFF_BASE_SHA:-HEAD}\\\" './a: b'\"\n"),
         "{below}"
     );
+    t.write("quoted/.grasp/settings.lp", "base_branch(\"a\\\"b\").\n");
+    let quoted = run_in(&t.path().join("quoted"), &["connect", "gitlab"], "", 0);
+    assert!(quoted.contains("== 'a\"b'\n"), "{quoted}");
     let job = said.split_once(".gitlab-ci.yml\n").unwrap().1;
     t.write(".gitlab-ci.yml", job);
     let said = run_in(t.path(), &["connect", "gitlab"], "", 0);
