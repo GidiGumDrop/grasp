@@ -2,11 +2,12 @@
 //! unknown. Output goes to a writer, so a server can run commands for its clients.
 
 use crate::baseline::{self, Counter};
-use crate::check::{Outcome, Session};
+use crate::check::{Finding, Outcome, Session};
 use crate::guard::{self, BaselineMode, Profile};
 use crate::once::{self, Cache, Request};
 pub use crate::options::{Args, parse};
 use crate::outcome::Texts;
+use crate::reads::finding_change;
 use crate::report::{self, Verdict};
 use crate::rules::{self, RuleSet};
 use crate::show;
@@ -281,21 +282,29 @@ fn verdict(
         BaselineMode::Ignore => Default::default(),
         _ => baseline::load(&baseline_file(a, dir), a.baseline.is_some())?,
     };
-    let (new, accepted, fixed) = match mode {
+    // A test removed on purpose stays removed: hearing of it after each edit elsewhere helps nobody.
+    let elsewhere = match &a.edited {
+        Some(_) => finding_change(&load(dir)?.parsed),
+        None => Default::default(),
+    };
+    let here = |f: &Finding| a.edited.as_ref() == Some(&f.path) || !elsewhere.contains(&f.rule);
+    let (mut new, accepted, fixed) = match mode {
         BaselineMode::Error | BaselineMode::Ignore => (res.violations.clone(), 0, 0),
         BaselineMode::Warn | BaselineMode::Ratchet => baseline::ratchet(&res.violations, &known),
     };
-    let new = match a.base.as_deref().filter(|_| a.accept_base) {
-        Some(rev) if !report::errors(res, &new).is_empty() => {
-            let known = baseline::either(known, &found_at(a, dir, rev)?);
-            baseline::ratchet(&res.violations, &known).0
-        }
-        _ => new,
-    };
+    new.retain(here);
+    if let Some(rev) = a.base.as_deref().filter(|_| a.accept_base)
+        && !report::errors(res, &new).is_empty()
+    {
+        let known = baseline::either(known, &found_at(a, dir, rev)?);
+        new = baseline::ratchet(&res.violations, &known).0;
+        new.retain(here);
+    }
     res.unknowns = match mode {
         BaselineMode::Error | BaselineMode::Ignore => res.unknowns.clone(),
         _ => baseline::ratchet(&res.unknowns, &known_unknown).0,
     };
+    res.unknowns.retain(here);
     let mut vacuous = res.vacuous();
     // Nothing to compare is not a rule that matches nothing: a first test cannot be deleted.
     vacuous.retain(|r| !res.about_change.contains(r));

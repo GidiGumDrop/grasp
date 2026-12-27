@@ -6,6 +6,7 @@ use crate::connect::main_branch;
 use crate::json::Json;
 use crate::json_parse::{self, Value};
 use crate::options::Args;
+use crate::project;
 use crate::source;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -17,15 +18,20 @@ const ASK: &str = "grasp: this breaks a rule. Fix the code, not the rules or the
     If you did not change that code, leave it and tell the user.\n\n";
 
 /// Where the branch left the main one, so that rules about change see all of it.
-pub fn base(root: &Path) -> Option<String> {
+pub fn base(root: &Path, rules: Option<&Path>) -> Option<String> {
     let git = |args: &[&str]| {
         let out = source::git(root, args).ok()?;
         let out = String::from_utf8_lossy(&out).trim().to_string();
         (!out.is_empty()).then_some(out)
     };
-    let main = main_branch(root);
-    git(&["merge-base", "HEAD", &format!("origin/{main}")])
-        .or_else(|| git(&["merge-base", "HEAD", &main]))
+    // Rules that are not valid say so when they are checked.
+    let rules = rules.map(Path::to_path_buf);
+    let rules = rules.or_else(|| cli::find_rules(root));
+    let set = rules.and_then(|dir| cli::load(&dir).ok());
+    let main = main_branch(root, set.and_then(|r| r.base_branch));
+    // In full, as a tag of the same name would come first.
+    git(&["merge-base", "HEAD", &format!("refs/remotes/origin/{main}")])
+        .or_else(|| git(&["merge-base", "HEAD", &format!("refs/heads/{main}")]))
         .or_else(|| git(&["rev-parse", "--verify", "HEAD"]))
 }
 
@@ -72,15 +78,19 @@ pub fn run(
     if edit && file.is_some_and(|f| !concerns(Path::new(f), root, &rules)) {
         return Ok(0);
     }
+    let edited = file.filter(|_| edit);
+    let edited = edited.and_then(|f| project::within(root, f, true).ok());
     let check = Args {
         cmd: "check".into(),
         root: root.to_path_buf(),
         rules: Some(rules.clone()),
-        base: base(root),
+        base: base(root, Some(&rules)),
         // What was there before is not for the agent to fix, nor a reason to interrupt it.
         accept_base: true,
         // Warnings can wait until the agent is done.
         errors_only: edit,
+        edited,
+        errors_first: true,
         color: Some(false),
         ..Args::default()
     };

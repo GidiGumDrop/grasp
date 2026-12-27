@@ -78,7 +78,7 @@ Values `V`: `ref(S)`, `attr(Name)`, `str(S)`, `int(N)` (booleans are 0 and 1), `
 `rule(Id, error|warn)`, `title/2`, `why/2`, `fix/2`, `applies(Id, PathGlob)`, `scope(Id, X)` (what it
 inspects; empty means the rule is broken) and `violation(Id, Subject, At)`.
 
-Optional: `advice(Id)` (with `title`/`why`/`fix`/`applies`, shown only by `grasp spec`), `external(Pred, Arity)` (facts loaded from JSONL via `--facts FILE`), `unknown(Id, Subject, At)`, `on_unknown(Id, block)`, `exemplar(Id, Symbol)` (compliant code to show agents) `exclude("glob")` (paths that are not part of the codebase, such as generated code) and `off(Id)` (do not check this rule).
+Optional: `advice(Id)` (with `title`/`why`/`fix`/`applies`, shown only by `grasp spec`), `external(Pred, Arity)` (facts loaded from JSONL via `--facts FILE`), `unknown(Id, Subject, At)`, `on_unknown(Id, block)`, `exemplar(Id, Symbol)` (compliant code to show agents) `exclude("glob")` (paths that are not part of the codebase, such as generated code), `off(Id)` (do not check this rule) and `base_branch("dev")` (the branch that `--base auto` and the hooks compare with).
 
 Only facts and stratified rules with a single head atom are accepted: no choice, disjunction,
 constraints, optimization, `#script` or `#include`. Tuples `(a, b)`, `(a,)`, `()`, pools under `not`

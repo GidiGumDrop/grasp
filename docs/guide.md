@@ -129,13 +129,19 @@ entries. The full spec includes explanations and available examples. Use the ful
 when deciding whether a change complies. Budget limits never limit enforcement.
 
 `grasp check --base auto` compares with the merge base of HEAD and the default branch
-(remote first, then local), falling back to HEAD. Without a commit it runs only the
+(remote first, then local), falling back to HEAD. The default branch is the one `origin/HEAD`
+names. Where work is merged into another one, say so once for everyone, in
+`.grasp/settings.lp`: `base_branch("dev").` The hooks and `grasp connect` read it too. Without a commit it runs only the
 current-tree rules. Pass `--base REV` to choose another revision. Plain `grasp check`
 still checks the working tree alone. New agent instructions use auto, as does the MCP
 check tool by default. Existing customized instructions are left alone. To update one,
 change its check command to `grasp check --base auto`.
 
-Findings are grouped by rule, errors last, with the verdict at the end:
+The hooks of Claude Code compare in the same way. After an edit, rules about change, such as
+`no-deleted-tests`, report only the file that was edited; before Claude finishes, all files. The
+errors come first there.
+
+At a terminal, findings are grouped by rule, errors last, with the verdict at the end:
 
 ```
 error[no-session-commit]: Never call session.commit()

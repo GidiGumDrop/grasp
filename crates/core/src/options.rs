@@ -17,6 +17,10 @@ pub struct Args {
     pub base: Option<String>,
     /// Also accept what `base` breaks. For the hooks: an agent answers for its own work.
     pub accept_base: bool,
+    /// The file just edited: rules about change report only what they find there. For the hooks.
+    pub edited: Option<String>,
+    /// What fails the check comes first, not last as on a terminal. For the hooks.
+    pub errors_first: bool,
     pub baseline: Option<PathBuf>,
     pub json: bool,
     pub format: Option<String>,

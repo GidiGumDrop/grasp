@@ -1,7 +1,7 @@
 //! `grasp connect`: have a coding agent, git and CI run grasp. Adds to what is there, and says
 //! what it did.
 
-use crate::cli::{Failure, find_rules, rules_dir};
+use crate::cli::{Failure, find_rules, load, rules_dir};
 use crate::json_parse::{self, Value};
 use crate::options::Args;
 use crate::source;
@@ -104,7 +104,7 @@ pub fn run(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
             "claude" => claude(root)?,
             "agents" => agents(agents_file(root))?,
             "git" => git(root)?,
-            _ => github(root)?,
+            _ => github(a, root)?,
         };
         match done {
             Done::Already => writeln!(out, "{} is connected already", s.place(t))?,
@@ -150,7 +150,10 @@ fn word(text: &str) -> String {
 fn yaml(text: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
     let begins = text.starts_with(|c: char| c.is_ascii_alphabetic());
-    match begins && text.chars().all(plain) {
+    // Words that stand for no text.
+    let words = ["null", "true", "false", "yes", "no", "on", "off", "y", "n"];
+    let word = words.contains(&&*text.to_lowercase());
+    match begins && !word && text.chars().all(plain) {
         true => text.into(),
         false => Value::Str(text.into()).pretty(),
     }
@@ -356,30 +359,42 @@ fn git(root: &Path) -> Result<Done, Failure> {
     Ok(Done::Wrote(vec![file]))
 }
 
-/// The branch that work is merged into, as far as git knows.
-pub fn main_branch(root: &Path) -> String {
-    let head = source::git(root, &["rev-parse", "--abbrev-ref", "origin/HEAD"]);
-    let head = head.map(|b| String::from_utf8_lossy(&b).trim().to_string());
-    if let Some(name) = head.ok().as_deref().and_then(|h| h.strip_prefix("origin/")) {
-        return name.into();
+/// The branch that work is merged into: the one that the rules name, or else as far as git knows.
+pub fn main_branch(root: &Path, named: Option<String>) -> String {
+    if let Some(name) = named {
+        return name;
     }
-    let there = |b: &&str| source::git(root, &["rev-parse", "--verify", "--quiet", b]).is_ok();
+    let there = |name: &str| source::git(root, &["rev-parse", "--verify", "--quiet", name]).is_ok();
+    let head = source::git(root, &["symbolic-ref", "refs/remotes/origin/HEAD"]);
+    let head = head.map(|b| String::from_utf8_lossy(&b).trim().to_string());
+    // It can name a branch that is gone.
+    let head = head.ok().filter(|h| there(h));
+    if let Some(name) = head.and_then(|h| Some(h.strip_prefix("refs/remotes/origin/")?.into())) {
+        return name;
+    }
     ["main", "master"]
         .iter()
-        .find(|b| there(b))
+        .find(|b| there(&format!("refs/heads/{b}")))
         .unwrap_or(&"main")
         .to_string()
 }
 
-fn github(root: &Path) -> Result<Done, Failure> {
+fn github(a: &Args, root: &Path) -> Result<Done, Failure> {
     if connected(root, "github") {
         return Ok(Done::Already);
     }
     let (top, within) = top(root);
     let file = top.join(".github/workflows/grasp.yml");
+    // Written once and then left alone, so not before the rules can say which branch it is.
+    let rules = a.rules.clone().or_else(|| find_rules(root));
+    let rules = rules.map(|dir| load(&dir)).transpose()?;
+    let branch = main_branch(root, rules.and_then(|r| r.base_branch));
+    // What a branch name can have in it that is more than a character in a pattern.
+    let branch = branch.replace('!', "\\!").replace('+', "\\+");
+    // The branch last: its name may have anything in it.
     let mut text = WORKFLOW
-        .replace("BRANCH", &yaml(&main_branch(root)))
-        .replace("VERSION", env!("CARGO_PKG_VERSION"));
+        .replace("VERSION", env!("CARGO_PKG_VERSION"))
+        .replace("BRANCH", &yaml(&branch));
     if !within.is_empty() {
         let (dir, rules) = (yaml(&within), yaml(&format!("{within}/.grasp")));
         text += &format!("          root: {dir}\n          rules: {rules}\n");
@@ -399,6 +414,7 @@ mod tests {
         assert_eq!(yaml("release/1.x"), "release/1.x");
         assert_eq!(yaml("a: b"), "\"a: b\"");
         assert_eq!(yaml("1.0"), "\"1.0\"");
+        assert_eq!(yaml("Null"), "\"Null\"");
     }
 
     #[test]

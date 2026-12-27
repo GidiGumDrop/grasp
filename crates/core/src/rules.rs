@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Predicates rules define for grasp to read. was/1 wraps any fact from the base revision.
-pub(crate) const INTERFACE: [(&str, usize); 14] = [
+pub(crate) const INTERFACE: [(&str, usize); 15] = [
     ("rule", 2),
     ("advice", 1),
     ("external", 2),
@@ -25,6 +25,7 @@ pub(crate) const INTERFACE: [(&str, usize); 14] = [
     ("exemplar", 2),
     ("exclude", 1),
     ("off", 1),
+    ("base_branch", 1),
 ];
 const META: [&str; 4] = ["title", "why", "fix", "applies"];
 
@@ -43,6 +44,8 @@ pub struct RuleSet {
     pub exclude: Vec<String>,
     /// Rules that `off(Rule).` turns off. `parsed` is without them.
     pub off: BTreeSet<String>,
+    /// The branch that work is merged into, where `base_branch(Name).` says it.
+    pub base_branch: Option<String>,
     /// External predicates declared with `external(Pred, Arity).`
     pub external: BTreeMap<String, usize>,
     /// External predicates actually read by a rule body.
@@ -299,6 +302,7 @@ pub fn validate(sources: Vec<(String, String)>) -> Result<RuleSet, String> {
     for r in &parsed {
         declared.check(r, &place(&files, &sizes, r.line), &mut prog.errors);
     }
+    let base_branch = declared.base_branch.map(str::to_string);
     parsed.retain(|r| !turned_off(&prog.off, r));
     let [used, used_base] = reads(&parsed, &prog.external);
     check_meta(&mut prog);
@@ -325,6 +329,7 @@ pub fn validate(sources: Vec<(String, String)>) -> Result<RuleSet, String> {
         used_base,
         exclude: prog.exclude,
         off: prog.off,
+        base_branch,
         external: prog.external,
         external_used: prog.external_used,
         sizes,
@@ -341,7 +346,7 @@ pub fn rule_id(r: &Rule) -> Option<&str> {
 
 /// Whether `r` says something about a rule that is turned off.
 fn turned_off(off: &BTreeSet<String>, r: &Rule) -> bool {
-    const NOT_ABOUT_RULES: [&str; 3] = ["external", "exclude", "off"];
+    const NOT_ABOUT_RULES: [&str; 4] = ["external", "exclude", "off", "base_branch"];
     let mut about = INTERFACE
         .iter()
         .filter(|(p, _)| !NOT_ABOUT_RULES.contains(p));
