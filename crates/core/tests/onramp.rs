@@ -649,6 +649,12 @@ fn edit_of(t: &TmpDir, file: &str) -> String {
 fn a_test_removed_on_purpose_is_told_of_where_it_was() {
     let t = project("removed");
     run_in(t.path(), &["init"], "", 0);
+    t.write(
+        ".grasp/unsure.lp",
+        "rule(\"unsure\", error). applies(\"unsure\", \"*\"). title(\"unsure\", \"T\"). why(\"unsure\", \"W\").
+fix(\"unsure\", \"F\"). scope(\"unsure\", M) :- module(M,_,_). on_unknown(\"unsure\", block).
+unknown(\"unsure\", T, was(At)) :- was(test(T)), was(def(T,_,_,At)), not test(T).\n",
+    );
     commit(&t, "Rules");
     run_git(t.path(), &["checkout", "-qb", "feature"]);
     t.write("tests/test_app.py", "# Nothing\n");
@@ -671,6 +677,9 @@ fn a_test_removed_on_purpose_is_told_of_where_it_was() {
         said.contains("error[no-eval]") && !said.contains("no-deleted-tests"),
         "{said}"
     );
+    assert!(!said.contains("[unsure]"), "{said}");
+    let said = hook("stop", "{}", 2);
+    assert!(said.contains("undecided[unsure]"), "{said}");
 }
 
 #[test]
@@ -726,6 +735,14 @@ fn the_rules_can_name_the_branch_that_work_is_merged_into() {
     let said = run_in(t.path(), &auto, "", 1);
     assert!(said.contains("error[no-deleted-tests]"), "{said}");
     run_in(t.path(), &["hook", "stop"], "{}", 2);
+    // A clone can still have the name of a main branch that was there once.
+    let gone = [
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/master",
+    ];
+    run_git(t.path(), &gone);
+    run_in(t.path(), &auto, "", 1);
 
     let settings = t.path().join(".grasp/settings.lp");
     let old = std::fs::read_to_string(&settings).unwrap();
@@ -757,6 +774,11 @@ fn the_rules_can_name_the_branch_that_work_is_merged_into() {
     run_in(t.path(), &["connect", "github"], "", 0);
     let workflow = std::fs::read_to_string(workflow).unwrap();
     assert!(workflow.contains("branches: [dev]"), "{workflow}");
+    std::fs::remove_file(t.path().join(".github/workflows/grasp.yml")).unwrap();
+    t.write(".grasp/settings.lp", "base_branch(\"VERSION/1\").\n");
+    run_in(t.path(), &["connect", "github"], "", 0);
+    let workflow = std::fs::read_to_string(t.path().join(".github/workflows/grasp.yml")).unwrap();
+    assert!(workflow.contains("branches: [VERSION/1]"), "{workflow}");
 
     for (more, says) in [
         (
@@ -768,7 +790,7 @@ fn the_rules_can_name_the_branch_that_work_is_merged_into() {
             "base_branch takes one quoted branch name",
         ),
         (
-            "base_branch(\"--all\").",
+            "base_branch(\"dev~1\").",
             "base_branch takes one quoted branch name",
         ),
     ] {

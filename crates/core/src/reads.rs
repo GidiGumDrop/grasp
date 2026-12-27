@@ -30,18 +30,22 @@ pub fn literals(body: &[Lit]) -> BTreeSet<(&str, usize)> {
 /// The rules about change: what they check or find depends on a base revision. Without one, all
 /// code is new to them, or none is.
 pub fn about_change(parsed: &[Rule]) -> BTreeSet<String> {
-    // What says who concludes it: a rule's id for these two, else the predicate alone.
-    fn concludes(r: &Rule) -> (&str, Option<&str>) {
-        match (&*r.head.name, r.head.args.first()) {
-            (name @ ("scope" | "violation"), Some(Ast::Str(id))) => (name, Some(id)),
-            (name, _) => (name, None),
+    // A predicate and its arity. For these three a rule's id says who concludes it as well.
+    type Concluded<'r> = (&'r str, usize, Option<&'r str>);
+    fn concludes(r: &Rule) -> Concluded<'_> {
+        let args = &r.head.args;
+        match (&*r.head.name, args.first()) {
+            (name @ ("scope" | "violation" | "unknown"), Some(Ast::Str(id))) => {
+                (name, args.len(), Some(id))
+            }
+            (name, _) => (name, args.len(), None),
         }
     }
     // Whether a body reads the base revision. An aggregate does if all that it is over does.
-    fn reads_old(body: &[Lit], old: &BTreeSet<(&str, Option<&str>)>) -> bool {
+    fn reads_old(body: &[Lit], old: &BTreeSet<Concluded>) -> bool {
         body.iter().any(|l| match l {
             Lit::Atom { atom, .. } => {
-                atom.name.starts_with("was ") || old.contains(&(&*atom.name, None))
+                atom.name.starts_with("was ") || old.contains(&(&*atom.name, atom.args.len(), None))
             }
             Lit::Agg { elems, .. } => {
                 !elems.is_empty() && elems.iter().all(|e| reads_old(&e.cond, old))
@@ -49,7 +53,7 @@ pub fn about_change(parsed: &[Rule]) -> BTreeSet<String> {
             Lit::Cmp(..) => false,
         })
     }
-    let mut old: BTreeSet<(&str, Option<&str>)> = BTreeSet::new();
+    let mut old: BTreeSet<Concluded> = BTreeSet::new();
     loop {
         // Whether every way to conclude something needs the base revision.
         let mut needs = BTreeMap::new();
@@ -66,8 +70,12 @@ pub fn about_change(parsed: &[Rule]) -> BTreeSet<String> {
         }
         old = now;
     }
+    // What a rule cannot tell says what it is about only if it finds nothing for sure.
+    let finds: BTreeSet<_> = parsed.iter().map(concludes).collect();
+    let finds = |id| finds.iter().any(|f| f.0 == "violation" && f.2 == id);
     old.into_iter()
-        .filter_map(|(_, id)| id.map(str::to_string))
+        .filter(|(name, _, id)| *name != "unknown" || !finds(*id))
+        .filter_map(|(.., id)| id.map(str::to_string))
         .collect()
 }
 
@@ -269,10 +277,13 @@ mod tests {
              violation(\"fewer\",M,M) :- module(M,_), #count{ T : was(def(T,_,M,_)) } > 0.\n\
              violation(\"gone\",M,M) :- module(M,_), #count{ T : gone(T) } > 2.\n\
              violation(\"both\",M,M) :- module(M,_), #count{ T : gone(T); T : test(T) } > 2.\n\
-             violation(\"now\",M,M) :- module(M,_), #count{ T : test(T) } > 2.",
+             violation(\"now\",M,M) :- module(M,_), #count{ T : test(T) } > 2.\n\
+             test(T,M) :- was(test(T)), was(def(T,_,M,_)).\n\
+             unknown(\"now\",T,T) :- gone(T).\n\
+             unknown(\"unsure\",T,T) :- gone(T).",
         );
         let found = about_change(&rules.expect("the rules parse"));
-        assert_eq!(found, ["fewer", "gone"].map(String::from).into());
+        assert_eq!(found, ["fewer", "gone", "unsure"].map(String::from).into());
     }
 
     #[test]

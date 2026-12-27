@@ -27,6 +27,18 @@ fn quoted(t: Option<&Ast>) -> Option<&str> {
     }
 }
 
+/// Whether git takes `name` for a branch (see `git check-ref-format`): any other would be read as
+/// an option, or as a commit near one.
+fn is_branch(name: &str) -> bool {
+    let bad = |c: char| c.is_ascii_control() || " ~^:?*[\\".contains(c);
+    let part = |p: &str| !p.is_empty() && !p.starts_with('.') && !p.ends_with(".lock");
+    let whole = !["@", "HEAD"].contains(&name) && !name.starts_with('-') && !name.ends_with('.');
+    whole
+        && !["..", "@{"].iter().any(|s| name.contains(s))
+        && !name.contains(bad)
+        && name.split('/').all(part)
+}
+
 impl<'r> Declared<'r> {
     /// Take note of `r`, which is at `place`.
     pub fn note(&mut self, r: &'r Rule, place: &str, errors: &mut Vec<String>) {
@@ -45,10 +57,7 @@ impl<'r> Declared<'r> {
             },
             ("advice", [Ast::Str(id)]) if r.body.is_empty() => self.advice.push(id),
             ("advice", [_]) => self.open = true,
-            // What begins with `-` would be an option to git, and is no branch.
-            ("base_branch", [Ast::Str(name)])
-                if r.body.is_empty() && !name.is_empty() && !name.starts_with('-') =>
-            {
+            ("base_branch", [Ast::Str(name)]) if r.body.is_empty() && is_branch(name) => {
                 let first = *self.base_branch.get_or_insert(name);
                 if first != name {
                     let e = format!("{place}: base_branch is `{first}` already, not `{name}`");
@@ -85,5 +94,24 @@ impl<'r> Declared<'r> {
             true => format!("{place}: \"{id}\" is advice, which has no {name}"),
             false => format!("{place}: {name} is about \"{id}\", which no rule(..) declares"),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_branch_is_what_git_takes_for_one() {
+        for name in ["dev", "release/1.x", "a-b", "@a", "a@b", "a.b", "a,b", "é"] {
+            assert!(is_branch(name), "{name}");
+        }
+        for name in [
+            "", "-a", "--all", "@", "HEAD", "dev~1", "dev^", "a..b", "a@{1}", "a b", "a:b", "a?",
+            "a*", "a[b", "a\\b", "a\u{7f}", "/a", "a/", "a//b", "a.", ".a", "a/.b", "a.lock",
+            "a.lock/b",
+        ] {
+            assert!(!is_branch(name), "{name}");
+        }
     }
 }

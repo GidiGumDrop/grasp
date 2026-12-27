@@ -302,6 +302,7 @@ fn verdict(
         BaselineMode::Error | BaselineMode::Ignore => res.unknowns.clone(),
         _ => baseline::ratchet(&res.unknowns, &known_unknown).0,
     };
+    res.unknowns.retain(here);
     let mut vacuous = res.vacuous();
     // Nothing to compare is not a rule that matches nothing: a first test cannot be deleted.
     vacuous.retain(|r| !res.about_change.contains(r));

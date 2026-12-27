@@ -361,19 +361,17 @@ pub fn main_branch(root: &Path, named: Option<String>) -> String {
     if let Some(name) = named {
         return name;
     }
+    let there = |name: &str| source::git(root, &["rev-parse", "--verify", "--quiet", name]).is_ok();
     let head = source::git(root, &["symbolic-ref", "refs/remotes/origin/HEAD"]);
     let head = head.map(|b| String::from_utf8_lossy(&b).trim().to_string());
-    let head = head.ok();
+    // It can name a branch that is gone.
+    let head = head.ok().filter(|h| there(h));
     if let Some(name) = head.and_then(|h| Some(h.strip_prefix("refs/remotes/origin/")?.into())) {
         return name;
     }
-    let there = |b: &&str| {
-        let branch = format!("refs/heads/{b}");
-        source::git(root, &["rev-parse", "--verify", "--quiet", &branch]).is_ok()
-    };
     ["main", "master"]
         .iter()
-        .find(|b| there(b))
+        .find(|b| there(&format!("refs/heads/{b}")))
         .unwrap_or(&"main")
         .to_string()
 }
@@ -388,9 +386,10 @@ fn github(a: &Args, root: &Path) -> Result<Done, Failure> {
     let rules = a.rules.clone().or_else(|| find_rules(root));
     let rules = rules.map(|dir| load(&dir)).transpose()?;
     let branch = main_branch(root, rules.and_then(|r| r.base_branch));
+    // The branch last: its name may have anything in it.
     let mut text = WORKFLOW
-        .replace("BRANCH", &yaml(&branch))
-        .replace("VERSION", env!("CARGO_PKG_VERSION"));
+        .replace("VERSION", env!("CARGO_PKG_VERSION"))
+        .replace("BRANCH", &yaml(&branch));
     if !within.is_empty() {
         let (dir, rules) = (yaml(&within), yaml(&format!("{within}/.grasp")));
         text += &format!("          root: {dir}\n          rules: {rules}\n");
