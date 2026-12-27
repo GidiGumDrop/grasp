@@ -341,3 +341,16 @@ fn a_history_without_a_cache_leaves_none() {
     expect(t.path(), &["history"], 0, "return eval(x)");
     assert!(saved.exists());
 }
+
+#[test]
+fn asking_for_elements_does_not_number_calls_anew() {
+    let new = "violation(\"no-eval\", F, At) :- call(At, F, C, _), not was(call(At, F, C, _)).\n";
+    let elements = "violation(\"no-eval\", F, At) :- element(At, F, \"select\").\n";
+    let t = project(&format!("{RULE}{new}{elements}"));
+    let page = "export const A = () => (\n  <div>\n    <b c={x().y()}>{z()}</b>\n  </div>\n);\n";
+    t.write("src/page.tsx", page);
+    run_git(t.path(), &["init", "-q"]);
+    run_git(t.path(), &["add", "-A"]);
+    run_git(t.path(), &["commit", "-qm", "Start"]);
+    expect(t.path(), &["check", "--base", "HEAD"], 0, "Passed");
+}

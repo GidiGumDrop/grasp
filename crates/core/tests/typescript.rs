@@ -305,6 +305,33 @@ fn elements_of_a_page_and_their_attributes_are_seen() {
 }
 
 #[test]
+fn an_element_is_no_definition_of_what_it_uses() {
+    let facts = link_all(&[
+        (
+            "web/app.tsx",
+            "function App() { return 1; }\nexport default <App />;\n",
+        ),
+        (
+            "web/use.tsx",
+            "import app from './app';\nexport const it = () => app();\n",
+        ),
+    ]);
+    assert!(facts.contains("visibility(\"web/app.App\",private)"));
+    let calls = |f: &&String| f.starts_with("target(") && f.contains("App");
+    assert_eq!(facts.iter().find(calls), None);
+}
+
+#[test]
+fn braces_with_nothing_in_them_say_nothing() {
+    let text = "export const A = () => <a {/* c */} b={/* c */} c />;\n";
+    let facts = link_all(&[("web/page.tsx", text)]);
+    assert_eq!(
+        on_page(&facts, "attribute"),
+        [r#"1 "b",other"#, r#"1 "c",int(1)"#]
+    );
+}
+
+#[test]
 fn typescript_incremental_matches_fresh() {
     let paths = ["src/a.ts", "src/b.ts", "src/c/index.ts"];
     let bodies = [
