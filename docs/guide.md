@@ -257,9 +257,9 @@ The [GitHub action](github.md) can also write SARIF. Use a published tag for bot
 the action and the binary.
 
 ```yaml
-- uses: GidiGumDrop/grasp@v0.8.0
+- uses: GidiGumDrop/grasp@v0.8.1
   with:
-    version: v0.8.0
+    version: v0.8.1
     base: origin/main
     sarif-file: grasp.sarif
 ```
