@@ -103,7 +103,8 @@ grasp check --base auto            # include changes such as a deleted test
 
 Review the generated files before committing them. Edit any rule, or disable one with `off("rule-id").`
 in `.grasp/settings.lp`. Then `grasp connect claude git github` checks edits in Claude Code, commits and pull
-requests, and `grasp connect agents` tells other agents about the rules. [How each one works](docs/guide.md#agents-git-and-ci).
+requests, `grasp connect gitlab` prints a job for merge requests, and `grasp connect agents` tells other
+agents about the rules. [How each one works](docs/guide.md#agents-git-and-ci).
 
 The [Claude Code plugin](plugin/) sets this up from inside a session:
 

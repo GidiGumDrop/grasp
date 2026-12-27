@@ -315,7 +315,7 @@ fn connecting_adds_to_what_is_there() {
     let off = run_in(t.path(), &["connect"], "", 0);
     assert_eq!(
         off.lines().filter(|l| l.starts_with("off")).count(),
-        4,
+        5,
         "{off}"
     );
 
@@ -807,4 +807,84 @@ fn the_rules_can_name_the_branch_that_work_is_merged_into() {
         let said = run_in(t.path(), &["check"], "", 2);
         assert!(said.contains(says), "{said}");
     }
+}
+
+#[test]
+fn connected_hooks_leave_the_settings_as_they_are_written() {
+    let t = project("settings");
+    run_in(t.path(), &["init"], "", 0);
+    let old = "{\n    \"enabledMcpjsonServers\": [\"gitlab\"],\n    \"hooks\": {\"Stop\": []},\n    \"n\": 1.0\n}\n";
+    t.write(".claude/settings.json", old);
+    run_in(t.path(), &["connect", "claude"], "", 0);
+    let new = std::fs::read_to_string(t.path().join(".claude/settings.json")).unwrap();
+    for line in old.lines().filter(|l| !l.contains("hooks") && l.len() > 1) {
+        assert!(new.contains(line), "{line} is not in\n{new}");
+    }
+    // Both events and what is denied.
+    let count = |what: &str| new.matches(what).count();
+    assert_eq!((count("grasp hook"), count("baseline.lp")), (2, 2), "{new}");
+}
+
+#[test]
+fn a_connected_hook_does_nothing_where_grasp_is_not_installed() {
+    let t = project("not-installed");
+    run_in(t.path(), &["init"], "", 0);
+    run_in(t.path(), &["connect", "claude"], "", 0);
+    let broken = feature("list_bills").replace("    run(\"list_bills\")", "    eval(\"bills\")");
+    t.write("app/list_bills.py", &broken);
+    let settings = std::fs::read_to_string(t.path().join(".claude/settings.json")).unwrap();
+    let command = settings
+        .lines()
+        .find(|l| l.contains("grasp hook edit"))
+        .unwrap();
+    let command = command.split('"').nth(3).unwrap();
+    let home = t.path().join("home");
+    let bin = home.join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let hook = || {
+        let mut run = Command::new("/bin/sh");
+        run.args(["-c", command])
+            .current_dir(t.path())
+            .stdin(Stdio::null());
+        run.env("HOME", &home).env("PATH", "/usr/bin:/bin");
+        run.env("GRASP_CACHE_DIR", env!("CARGO_TARGET_TMPDIR"));
+        let out = run.output().unwrap();
+        (out.status.code(), text(&out))
+    };
+    assert_eq!(hook(), (Some(0), String::new()));
+    std::os::unix::fs::symlink(grasp_bin(), bin.join("grasp")).unwrap();
+    let (code, said) = hook();
+    assert!(
+        code == Some(2) && said.contains("error[no-eval]"),
+        "{code:?} {said}"
+    );
+}
+
+#[test]
+fn a_job_for_gitlab_is_printed() {
+    let t = project("gitlab");
+    run_in(t.path(), &["init"], "", 0);
+    let said = run_in(t.path(), &["connect", "gitlab"], "", 0);
+    let version = format!("GRASP_VERSION: v{}", env!("CARGO_PKG_VERSION"));
+    for part in [
+        "add this job to .gitlab-ci.yml",
+        &version,
+        "- if: $CI_COMMIT_BRANCH == \"main\"",
+        "grasp check --no-cache --base \"${CI_MERGE_REQUEST_DIFF_BASE_SHA:-HEAD}\"\n",
+    ] {
+        assert!(said.contains(part), "no `{part}` in\n{said}");
+    }
+    assert!(!t.path().join(".gitlab-ci.yml").exists());
+    // The project can be a directory of the repository, and have any name.
+    t.write("a: b/.grasp/settings.lp", "base_branch(\"{check}\").\n");
+    let below = run_in(&t.path().join("a: b"), &["connect", "gitlab"], "", 0);
+    assert!(below.contains("== \"{check}\"\n"), "{below}");
+    assert!(
+        below.contains("\\\"${CI_MERGE_REQUEST_DIFF_BASE_SHA:-HEAD}\\\" './a: b'\"\n"),
+        "{below}"
+    );
+    let job = said.split_once(".gitlab-ci.yml\n").unwrap().1;
+    t.write(".gitlab-ci.yml", job);
+    let said = run_in(t.path(), &["connect", "gitlab"], "", 0);
+    assert!(said.contains("connected already"), "{said}");
 }

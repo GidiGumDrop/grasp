@@ -21,6 +21,7 @@ pub mod history;
 pub mod hook;
 pub mod init;
 pub mod json;
+mod json_edit;
 pub mod json_parse;
 pub mod language;
 pub mod learn;

@@ -2,6 +2,7 @@
 //! what it did.
 
 use crate::cli::{Failure, find_rules, load, rules_dir};
+use crate::json_edit;
 use crate::json_parse::{self, Value};
 use crate::options::Args;
 use crate::source;
@@ -10,7 +11,7 @@ use crate::text::short;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub const TARGETS: [&str; 4] = ["claude", "agents", "git", "github"];
+pub const TARGETS: [&str; 5] = ["claude", "agents", "git", "github", "gitlab"];
 
 /// What each target does once connected.
 fn does(target: &str) -> &'static str {
@@ -18,7 +19,8 @@ fn does(target: &str) -> &'static str {
         "claude" => "Claude Code hears of a broken rule after each edit, and cannot finish on one",
         "agents" => "AGENTS.md tells every agent where the rules are",
         "git" => "no commit that breaks a rule",
-        _ => "no pull request that breaks a rule",
+        "github" => "no pull request that breaks a rule",
+        _ => "no merge request that breaks a rule",
     }
 }
 
@@ -104,7 +106,8 @@ pub fn run(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
             "claude" => claude(root)?,
             "agents" => agents(agents_file(root))?,
             "git" => git(root)?,
-            _ => github(a, root)?,
+            "github" => github(a, root)?,
+            _ => gitlab(a, root)?,
         };
         match done {
             Done::Already => writeln!(out, "{} is connected already", s.place(t))?,
@@ -224,6 +227,7 @@ fn connected(root: &Path, target: &str) -> bool {
             let mut files = ways.chain(hook_file(root));
             files.any(|f| read(&f).contains("grasp check"))
         }
+        "gitlab" => read(&top(root).0.join(".gitlab-ci.yml")).contains("grasp check"),
         _ => std::fs::read_dir(top(root).0.join(".github/workflows"))
             .into_iter()
             .flatten()
@@ -247,29 +251,20 @@ fn agents(file: PathBuf) -> Result<Done, Failure> {
     Ok(Done::Wrote(vec![file]))
 }
 
-/// The value of `key` in an object, added if it is not there.
-fn entry<'v>(v: &'v mut Value, key: &str, new: Value) -> Option<&'v mut Value> {
-    let Value::Obj(entries) = v else {
-        return None;
-    };
-    let at = match entries.iter().position(|(k, _)| k == key) {
-        Some(at) => at,
-        None => {
-            entries.push((key.into(), new));
-            entries.len() - 1
-        }
-    };
-    Some(&mut entries[at].1)
-}
-
 fn object(items: Vec<(&str, Value)>) -> Value {
     Value::Obj(items.into_iter().map(|(k, v)| (k.into(), v)).collect())
+}
+
+/// What runs grasp where it is installed. The settings are shared, so elsewhere it does nothing.
+fn hook_command(event: &str) -> String {
+    let there = "command -v grasp >/dev/null";
+    format!("PATH=$PATH:~/.local/bin; if {there}; then grasp hook {event}; fi")
 }
 
 fn hook(event: &str) -> Value {
     let command = object(vec![
         ("type", Value::Str("command".into())),
-        ("command", Value::Str(format!("grasp hook {event}"))),
+        ("command", Value::Str(hook_command(event))),
     ]);
     let mut items = vec![("hooks", Value::Arr(vec![command]))];
     if event == "edit" {
@@ -278,26 +273,38 @@ fn hook(event: &str) -> Value {
     object(items)
 }
 
+const HOOKS: [(&str, &str); 2] = [("PostToolUse", "edit"), ("Stop", "stop")];
+
 /// Add grasp's hooks to the settings of Claude Code, whatever else is in them.
 fn add_hooks(text: &str) -> Option<String> {
-    let mut all = match text.trim() {
-        "" => object(vec![]),
-        text => json_parse::parse(text).ok()?,
+    let mut out = match text.trim() {
+        "" => "{}\n".to_string(),
+        _ => text.to_string(),
     };
-    let hooks = entry(&mut all, "hooks", object(vec![]))?;
-    for (event, name) in [("PostToolUse", "edit"), ("Stop", "stop")] {
-        match entry(hooks, event, Value::Arr(vec![]))? {
-            Value::Arr(list) => list.push(hook(name)),
-            _ => return None,
-        }
+    for (event, name) in HOOKS {
+        out = json_edit::add(&out, &["hooks", event], vec![hook(name)])?;
     }
-    let permissions = entry(&mut all, "permissions", object(vec![]))?;
-    match entry(permissions, "deny", Value::Arr(vec![]))? {
-        Value::Arr(list) => list
-            .extend(["Edit", "Write"].map(|t| Value::Str(format!("{t}(**/.grasp/baseline.lp)")))),
-        _ => return None,
+    let all = json_parse::parse(&out).ok()?;
+    let denied = all.get("permissions").and_then(|p| p.get("deny"));
+    let denied = denied.and_then(Value::as_arr).unwrap_or_default();
+    let mut new: Vec<Value> = ["Edit", "Write"]
+        .map(|t| Value::Str(format!("{t}(**/.grasp/baseline.lp)")))
+        .into();
+    new.retain(|rule| !denied.contains(rule));
+    match new.is_empty() {
+        true => Some(out),
+        false => json_edit::add(&out, &["permissions", "deny"], new),
     }
-    Some(all.pretty() + "\n")
+}
+
+/// The settings with the commands that grasp 0.8.0 and older wrote as they are now: those fail for
+/// everyone who has not installed it.
+fn renew_hooks(text: &str) -> String {
+    HOOKS.iter().fold(text.to_string(), |text, (_, name)| {
+        let old = Value::Str(format!("grasp hook {name}"));
+        let new = Value::Str(hook_command(name));
+        text.replace(&old.pretty(), &new.pretty())
+    })
 }
 
 fn claude(root: &Path) -> Result<Done, Failure> {
@@ -312,6 +319,13 @@ fn claude(root: &Path) -> Result<Done, Failure> {
         };
         write(&file, &text)?;
         wrote.push(file);
+    } else {
+        let old = text_of(&file)?;
+        let new = renew_hooks(&old);
+        if new != old {
+            write(&file, &new)?;
+            wrote.push(file);
+        }
     }
     // The hooks say when a rule is broken; this says where to read them before.
     if let Done::Wrote(files) = agents(claude_file(root))? {
@@ -331,11 +345,7 @@ fn git(root: &Path) -> Result<Done, Failure> {
         return Ok(Done::Already);
     }
     let (top, within) = top(root);
-    let command = match &*within {
-        "" => "grasp check --base HEAD".to_string(),
-        // Of a relative path, one that begins with `-` is no option.
-        dir => format!("grasp check --base HEAD {}", word(&format!("./{dir}"))),
-    };
+    let command = format!("grasp check --base HEAD{}", argument(&within));
     if top.join(".pre-commit-config.yaml").is_file() {
         return Ok(Done::ByHand(PRE_COMMIT.replace("COMMAND", &command)));
     }
@@ -379,17 +389,22 @@ pub fn main_branch(root: &Path, named: Option<String>) -> String {
         .to_string()
 }
 
+/// The branch for a job of CI. It is written once and then left alone, so not before the rules can
+/// say which it is.
+fn merged_into(a: &Args, root: &Path) -> Result<String, Failure> {
+    let rules = a.rules.clone().or_else(|| find_rules(root));
+    let rules = rules.map(|dir| load(&dir)).transpose()?;
+    Ok(main_branch(root, rules.and_then(|r| r.base_branch)))
+}
+
 fn github(a: &Args, root: &Path) -> Result<Done, Failure> {
     if connected(root, "github") {
         return Ok(Done::Already);
     }
     let (top, within) = top(root);
     let file = top.join(".github/workflows/grasp.yml");
-    // Written once and then left alone, so not before the rules can say which branch it is.
-    let rules = a.rules.clone().or_else(|| find_rules(root));
-    let rules = rules.map(|dir| load(&dir)).transpose()?;
-    let branch = main_branch(root, rules.and_then(|r| r.base_branch));
     // What a branch name can have in it that is more than a character in a pattern.
+    let branch = merged_into(a, root)?;
     let branch = branch.replace('!', "\\!").replace('+', "\\+");
     // The branch last: its name may have anything in it.
     let mut text = WORKFLOW
@@ -401,6 +416,50 @@ fn github(a: &Args, root: &Path) -> Result<Done, Failure> {
     }
     write(&file, &text)?;
     Ok(Done::Wrote(vec![file]))
+}
+
+/// `dir` as an argument of a command: of a relative path, one that begins with `-` is no option.
+fn argument(dir: &str) -> String {
+    match dir {
+        "" => String::new(),
+        dir => format!(" {}", word(&format!("./{dir}"))),
+    }
+}
+
+/// Prints a job, as `.gitlab-ci.yml` has other jobs that it would have to fit in with.
+fn gitlab(a: &Args, root: &Path) -> Result<Done, Failure> {
+    if connected(root, "gitlab") {
+        return Ok(Done::Already);
+    }
+    let (branch, within) = (merged_into(a, root)?, top(root).1);
+    let base = "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-HEAD}";
+    let check = "/tmp/grasp/$name/grasp check --no-cache --base";
+    let mut check = format!("{check} \"{base}\"{}", argument(&within));
+    if word(&within) != within {
+        check = yaml(&check);
+    }
+    // The names in it are those that the release workflow gives.
+    Ok(Done::ByHand(format!(
+        r#"add this job to .gitlab-ci.yml
+grasp:
+  image: buildpack-deps:bookworm-scm
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "{branch}"
+  variables:
+    GIT_DEPTH: "0"
+    GRASP_VERSION: v{}
+  script:
+    - name=grasp-$GRASP_VERSION-$(uname -m)-unknown-linux-gnu
+    - url=https://github.com/GidiGumDrop/grasp/releases/download/$GRASP_VERSION
+    - mkdir -p /tmp/grasp && cd /tmp/grasp
+    - curl -fsSL -O "$url/$name.tar.gz" -O "$url/SHA256SUMS.txt"
+    - sha256sum --ignore-missing -c SHA256SUMS.txt
+    - tar -xzf "$name.tar.gz"
+    - cd "$CI_PROJECT_DIR"
+    - {check}"#,
+        env!("CARGO_PKG_VERSION")
+    )))
 }
 
 #[cfg(test)]
@@ -426,7 +485,14 @@ mod tests {
         assert_eq!(v.get("n").and_then(Value::as_int), Some(3));
         let stop = v.get("hooks").and_then(|h| h.get("Stop"));
         assert_eq!(stop.and_then(Value::as_arr).map(<[Value]>::len), Some(2));
-        assert!(new.contains("\"command\": \"grasp hook edit\"") && new.contains("\"n\": 3"));
+        assert!(new.contains("grasp hook edit; fi\"") && new.contains("\"n\": 3"));
+        assert_eq!(renew_hooks(&new), new);
+        // What older versions wrote becomes the same.
+        let plain = |name: &str| (hook_command(name), format!("grasp hook {name}"));
+        let [edit, stop] = ["edit", "stop"].map(plain);
+        let before = new.replace(&edit.0, &edit.1).replace(&stop.0, &stop.1);
+        assert_ne!(before, new);
+        assert_eq!(renew_hooks(&before), new);
         assert_eq!(add_hooks("[1]"), None);
         assert_eq!(add_hooks("{\"hooks\": 1}"), None);
     }

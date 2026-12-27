@@ -62,6 +62,21 @@ impl Value {
         out
     }
 
+    /// All in one line.
+    pub fn inline(&self) -> String {
+        let all = |xs: Vec<String>| xs.join(", ");
+        match self {
+            Value::Arr(xs) => format!("[{}]", all(xs.iter().map(Value::inline).collect())),
+            Value::Obj(xs) => {
+                let entry = |(k, v): &(String, Value)| {
+                    format!("{}: {}", Value::Str(k.clone()).pretty(), v.inline())
+                };
+                format!("{{{}}}", all(xs.iter().map(entry).collect()))
+            }
+            one => one.pretty(),
+        }
+    }
+
     fn write(&self, out: &mut String, depth: usize) {
         let mut list = |ends: [char; 2], n: usize, item: &mut dyn FnMut(&mut String, usize)| {
             out.push(ends[0]);
@@ -306,6 +321,39 @@ impl<'a> Parser<'a> {
         self.depth -= 1;
         out
     }
+}
+
+/// Where in `input` the value is that the keys in `path` lead to: its first byte, and the one
+/// after its last.
+pub fn span(input: &str, path: &[&str]) -> Option<(usize, usize)> {
+    parse(input).ok()?;
+    let mark = input.len() - input.trim_start_matches('\u{feff}').len();
+    span_from(input.as_bytes(), mark, path)
+}
+
+fn span_from(b: &[u8], i: usize, path: &[&str]) -> Option<(usize, usize)> {
+    let mut p = Parser { b, i, depth: 0 };
+    let first = p.peek()?;
+    let Some((key, below)) = path.split_first() else {
+        let start = p.i;
+        p.value().ok()?;
+        return Some((start, p.i));
+    };
+    let mut found = None;
+    if first == b'{' {
+        let entry = &mut |p: &mut Parser| {
+            p.ws();
+            let k = p.string()?;
+            p.ws();
+            p.expect(b":")?;
+            if k == *key {
+                found = span_from(b, p.i, below);
+            }
+            p.value().map(|_| ())
+        };
+        p.list(b'}', entry).ok()?;
+    }
+    found
 }
 
 pub fn parse(input: &str) -> Result<Value, String> {
