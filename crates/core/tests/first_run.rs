@@ -190,7 +190,7 @@ fn packages_of_the_go_module_itself_have_no_gateway() {
 
     // Another language may have modules of the same names.
     for name in ["orders", "bills"] {
-        t.write(&format!("internal/{name}.ts"), "export const x = 1;\n");
+        t.write(&format!("shop/internal/{name}.ts"), "export const x = 1;\n");
     }
     std::fs::remove_dir_all(t.path().join(".grasp")).unwrap();
     init(&t);
@@ -228,6 +228,8 @@ fn a_package_from_outside_has_a_gateway_whatever_the_go_module_is_called() {
     ] {
         let t = go_programs(module);
         wrap(&t, module, part, package);
+        // A module of the same name in another language says nothing of it.
+        t.write(&format!("{package}.ts"), "export const x = 1;\n");
         init(&t);
         let gateway = format!("gateway(\"{package}\", \"{module}/internal/{part}\")");
         assert!(learned(&t).contains(&gateway), "{gateway}\n{}", learned(&t));
