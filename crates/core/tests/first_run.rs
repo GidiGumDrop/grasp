@@ -173,24 +173,34 @@ fn go_programs(module: &str) -> TmpDir {
 
 #[test]
 fn packages_of_the_go_module_itself_have_no_gateway() {
-    for module in ["shop", "github.com/acme/shop", "example.com/internal"] {
-        let t = go_programs(module);
-        init(&t);
-        assert!(!learned(&t).contains("gateway("), "{}", learned(&t));
-    }
-    // One from outside still has.
-    let t = go_programs("github.com/acme/shop");
-    let text = "package redis\n\nimport \"github.com/redis/go-redis/v9\"\n\nvar X = redis.Nil\n";
-    t.write("internal/redis/redis.go", text);
-    for dir in ["cmd/a", "cmd/b", "tools/d"] {
-        let text =
-            "package main\n\nimport \"github.com/acme/shop/internal/redis\"\n\nvar Y = redis.X\n";
-        t.write(&format!("{dir}/more.go"), text);
-    }
+    let t = go_programs("shop");
     init(&t);
-    let gateway =
-        "gateway(\"github.com/redis/go-redis/v9\", \"github.com/acme/shop/internal/redis\")";
-    assert!(learned(&t).contains(gateway), "{}", learned(&t));
+    assert!(!learned(&t).contains("gateway("), "{}", learned(&t));
+}
+
+#[test]
+fn a_package_from_outside_has_a_gateway_whatever_is_called_alike() {
+    // Neither Python's `net` nor the version of the module before this one is part of it.
+    for (package, part) in [
+        ("net/http", "http_client"),
+        ("github.com/redis/go-redis/v9", "redis"),
+        ("github.com/acme/shop", "shop_adapter"),
+    ] {
+        let module = "github.com/acme/shop/v2";
+        let t = go_programs(module);
+        t.write("net/util.py", "X = 1\n");
+        let text = format!("package {part}\n\nimport p \"{package}\"\n\nvar X = p.X\n");
+        t.write(&format!("internal/{part}/{part}.go"), &text);
+        for dir in ["cmd/a", "cmd/b", "tools/d"] {
+            let text = format!(
+                "package main\n\nimport \"{module}/internal/{part}\"\n\nvar Y = {part}.X\n"
+            );
+            t.write(&format!("{dir}/more.go"), &text);
+        }
+        init(&t);
+        let gateway = format!("gateway(\"{package}\", \"{module}/internal/{part}\")");
+        assert!(learned(&t).contains(&gateway), "{gateway}\n{}", learned(&t));
+    }
 }
 
 /// The files below `dir` with this extension.
@@ -227,6 +237,12 @@ fn examples_end_as_formatters_have_it() {
     }
 }
 
+/// What `spec` says of a file.
+fn spec(t: &TmpDir, path: &str) -> String {
+    let out = run_grasp(t.path(), &["spec", "--compact", "--path", path]);
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
 #[test]
 fn what_was_learned_of_one_language_is_not_said_of_another() {
     let t = modules(
@@ -237,16 +253,55 @@ fn what_was_learned_of_one_language_is_not_said_of_another() {
     t.write("go.mod", "module shop\n");
     t.write("money/money.go", "package money\n\nconst X = 1\n");
     init(&t);
-    let spec = |path: &str| {
-        let out = run_grasp(t.path(), &["spec", "--compact", "--path", path]);
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    };
     for rule in ["] processes", "] env-access", "] prints"] {
-        let (go, ts) = (spec("money/money.go"), spec("src/new.tsx"));
+        let (go, ts) = (spec(&t, "money/money.go"), spec(&t, "src/new.tsx"));
         assert!(
             !go.contains(rule) && ts.contains(rule),
             "{rule}\n{go}\n{ts}"
         );
     }
-    assert!(spec("money/money.go").contains("] no-deleted-tests"));
+    assert!(spec(&t, "money/money.go").contains("] no-deleted-tests"));
+}
+
+#[test]
+fn a_rule_is_shown_for_each_language_in_which_it_finds_something() {
+    let t = TmpDir::new("first-shared");
+    // Layers: Python has a part of the same name.
+    t.write("shared/thing.ts", "export const it = 1;\n");
+    t.write("shared/helpers.py", "X = 1\n");
+    for i in 0..10 {
+        let text = "import { it } from '../shared/thing';\nexport const x = it;\n";
+        t.write(&format!("part{i}/x.ts"), text);
+    }
+    // Names of classes: both have such a base.
+    t.write("base.py", "class BaseHandler: ...\n");
+    t.write("base.ts", "export class BaseHandler {}\n");
+    for i in 0..8 {
+        let text = format!("from base import BaseHandler\nclass A{i}Handler(BaseHandler): ...\n");
+        t.write(&format!("py{i}/a.py"), &text);
+        let text = format!(
+            "import {{ BaseHandler }} from '../base';\nexport class B{i}Handler extends BaseHandler {{}}\n"
+        );
+        t.write(&format!("ts{i}/b.ts"), &text);
+    }
+    // A gateway: its rule asks for no language.
+    t.write("app/redis_store.py", "import redis\nX = redis.X\n");
+    for i in 0..4 {
+        t.write(
+            &format!("use{i}/u.py"),
+            "from app.redis_store import X\nY = X\n",
+        );
+    }
+    init(&t);
+    for (rule, id) in [
+        ("foundation(\"shared\")", "layers"),
+        ("ends_with(", "class-names"),
+        ("gateway(\"redis\"", "gateways"),
+    ] {
+        assert!(learned(&t).contains(rule), "{rule}\n{}", learned(&t));
+        for path in ["shared/new.py", "shared/thing.ts"] {
+            let said = spec(&t, path);
+            assert!(said.contains(&format!("] {id} ")), "{id} {path}\n{said}");
+        }
+    }
 }

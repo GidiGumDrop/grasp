@@ -58,7 +58,7 @@ rule("gateways", error).
 title("gateways", "A package with a part of its own is used only through that part").
 why("gateways", "Used from several places, the package's errors, settings and upgrades have to be dealt with in all of them.").
 fix("gateways", "Here, import redis only in app.redis_store. Call the part that wraps the package, and add there what is missing.").
-applies("gateways", "*.py").
+applies("gateways", "*").
 
 scope("gateways", M) :- app(M, _).
 wraps(M, Pkg) :- gateway(Pkg, A), within(M, A).

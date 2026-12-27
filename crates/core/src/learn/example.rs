@@ -107,12 +107,13 @@ impl Tree {
 }
 
 pub(super) fn layer(l: &Layer) -> Vec<Example> {
-    let other = beside(&l.area, &l.lang);
-    let mut good = Tree::new("layers", "good", &l.lang);
+    let lang = &l.langs[0];
+    let other = beside(&l.area, lang);
+    let mut good = Tree::new("layers", "good", lang);
     good.module(&l.area, "");
     let up = good.import(&other, &l.area, false);
     good.module(&other, &up);
-    let mut bad = Tree::new("layers", "bad", &l.lang);
+    let mut bad = Tree::new("layers", "bad", lang);
     let down = bad.import(&l.area, &other, false);
     bad.module(&l.area, &down);
     bad.module(&other, "");
@@ -131,10 +132,11 @@ pub(super) fn gateway(g: &Gateway) -> Vec<Example> {
 }
 
 pub(super) fn ending(e: &Ending) -> Vec<Example> {
-    let sep = if e.lang == "typescript" {
+    let lang = &e.langs[0];
+    let sep = if lang == "typescript" {
         '.'
     } else {
-        separator(&e.lang)
+        separator(lang)
     };
     let (module, base) = e.base.rsplit_once(sep).unwrap_or(("base", &e.base));
     let both = [
@@ -142,9 +144,9 @@ pub(super) fn ending(e: &Ending) -> Vec<Example> {
         ("bad", "SomeThing".into()),
     ];
     let both = both.map(|(case, name)| {
-        let mut t = Tree::new("class-names", case, &e.lang);
-        let user = beside(module, &e.lang);
-        if e.lang == "typescript" {
+        let mut t = Tree::new("class-names", case, lang);
+        let user = beside(module, lang);
+        if lang == "typescript" {
             t.module(module, &format!("export class {base} {{}}"));
             let import = t.import(&user, module, false).replace("it", base);
             let class = format!("export class {name} extends {base} {{}}");

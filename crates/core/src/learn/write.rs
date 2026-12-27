@@ -177,7 +177,7 @@ impl Written {
                 )
             })
             .collect::<Vec<_>>();
-        let text = for_languages("layers", LAYERS, layers.iter().map(|x| &x.lang));
+        let text = for_languages("layers", LAYERS, layers.iter().flat_map(|x| &x.langs));
         self.add("layers", says, &facts, &text, paths.join(". "));
         self.examples.extend(example::layer(first));
     }
@@ -197,12 +197,11 @@ impl Written {
             names.push(format!("{} only in {}", x.package, x.through));
         }
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let text = for_languages("gateways", GATEWAYS, gateways.iter().map(|x| &x.lang));
         self.add(
             "gateways",
             some(&names),
             &facts,
-            &text,
+            GATEWAYS,
             format!("import {}", names.join(", ")),
         );
         self.examples.extend(example::gateway(first));
@@ -233,7 +232,11 @@ impl Written {
                 )
             })
             .collect::<Vec<_>>();
-        let text = for_languages("class-names", CLASS_NAMES, endings.iter().map(|x| &x.lang));
+        let text = for_languages(
+            "class-names",
+            CLASS_NAMES,
+            endings.iter().flat_map(|x| &x.langs),
+        );
         self.add("class-names", some(&names), &facts, &text, guide.join("; "));
         self.examples.extend(example::ending(first));
     }
@@ -271,7 +274,7 @@ mod tests {
         let lang = "python".to_owned();
         let learned = Learned {
             layers: vec![Layer {
-                lang: lang.clone(),
+                langs: vec![lang.clone()],
                 area: "domain".into(),
                 may: vec!["model".into()],
                 used_by: 5,
@@ -283,7 +286,7 @@ mod tests {
                 used_by: 3,
             }],
             endings: vec![Ending {
-                lang: lang.clone(),
+                langs: vec![lang.clone()],
                 base: "app.BaseEvent".into(),
                 word: "event".into(),
                 classes: 10,
