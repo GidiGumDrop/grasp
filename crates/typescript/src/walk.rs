@@ -1,8 +1,8 @@
 //! TypeScript/JavaScript tree -> grasp IR.
 
 use grasp_ir::{
-    Access, ArgKey, Binding, Body, Call, Catch, Compare, Def, Func, Import, Ir, Names, Numbered,
-    Param, Raise, Ref, ScopeKind, Sym, Test, VarKind, Want, canonical_path, is_generated,
+    Access, ArgKey, Binding, Body, Call, Catch, Compare, Def, Element, Func, Import, Ir, Names,
+    Numbered, Param, Raise, Ref, ScopeKind, Sym, Test, VarKind, Want, canonical_path, is_generated,
 };
 use grasp_syntax::tree::{Field, Sites};
 use grasp_syntax::{Nested, hex8, quote, unescape};
@@ -12,6 +12,7 @@ use crate::parse::{Kind, Node};
 
 mod calls;
 mod classes;
+mod elements;
 mod flows;
 mod imports;
 mod scopes;
@@ -350,6 +351,7 @@ impl Walk {
             }
             Kind::Compare => self.comparison(n),
             Kind::Object => self.object(n),
+            Kind::Element => self.element(n),
             Kind::Return => self.ret_stmt(n),
             Kind::Any if self.want.has(Want::DYNAMIC) => {
                 self.ir.dynamic.push((n.line(), 0, "any"));

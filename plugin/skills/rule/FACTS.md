@@ -45,6 +45,8 @@ module is a function like any other, and Node's own modules have one name, with 
 | `arg(At, Key, V)` | argument by index or keyword. Bash: options are keywords too, `"-r"` and `"-f"` for `-rf` |
 | `unquoted(At, I)` | Bash: the I-th argument has a `$x` or `$(..)` in it that is not in quotes |
 | `redirect(At, Op, V)` | Bash: the command reads from or writes to V: `">"`, `">>"`, `"2>"`, `"<"`, `"<<<"` |
+| `element(At, Owner, S)` | JSX: Owner has an element here. S is a text for the page's own, `"a"` or `"my-tag"`, and the symbol for a component |
+| `attribute(At, Name, V)` | JSX: what the element there sets an attribute to. `<a hidden>` sets it to 1. For `<a {...b}>` the name is `"**"`: nobody can say which are in it. Text is as it is written, `&amp;` and all |
 | `value(Var, V)` | what a module or class variable is set to |
 | `optional(F, P)` | parameter P has a default |
 | `raises(F, E, At, plain\|handler)` | F raises E, inside an `except` block or not. Rust: `panic!`, `todo!`, `unimplemented!`, `unreachable!`, `.unwrap()` and `.expect()` raise `std.panic` |

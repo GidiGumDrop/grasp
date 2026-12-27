@@ -60,9 +60,10 @@ impl Want {
     pub const PARAMS: u32 = 1 << 25;
     pub const LINK: u32 = 1 << 26;
     pub const ASYNC: u32 = 1 << 27;
+    pub const ELEMENTS: u32 = 1 << 28;
     pub const SEMANTIC_MASK: u32 = ((1 << 12) - 1) | Self::ASYNC;
-    pub const AST_MASK: u32 = ((1 << 28) - 1) & !Self::GENERATED;
-    pub const ALL: Want = Want((1 << 28) - 1);
+    pub const AST_MASK: u32 = ((1 << 29) - 1) & !Self::GENERATED;
+    pub const ALL: Want = Want((1 << 29) - 1);
 
     pub fn has(self, flag: u32) -> bool {
         self.0 & flag != 0
@@ -97,6 +98,7 @@ impl Want {
                     Self::CALLS | Self::LINK
                 }
                 "arg" | "redirect" => Self::CALLS | Self::ARGS | Self::LINK,
+                "element" | "attribute" => Self::ELEMENTS | Self::LINK,
                 "raises" => Self::RAISES | Self::LINK,
                 "compares" => Self::COMPARES | Self::LINK,
                 "access" => Self::ACCESS,
@@ -237,6 +239,19 @@ pub struct Call<N = String> {
     pub name: N,
     pub func: Expr<N>,
     pub args: Vec<(ArgKey<N>, Expr<N>)>,
+    pub scope: N,
+}
+
+/// `<a b="c">` in JSX.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Element<N = String> {
+    pub site: u32,
+    pub line: u32,
+    pub owner: N,
+    /// A text for one of the page's own, else what names the component.
+    pub what: Expr<N>,
+    /// Each attribute with its value; `**` for `{...a}`.
+    pub attributes: Vec<(N, Expr<N>)>,
     pub scope: N,
 }
 
@@ -406,6 +421,7 @@ pub struct Ir<N: Name = String> {
     pub redirects: Vec<(u32, u32, N, Expr<N>)>,
     /// Shell: (line, site, argument) with something in it that is split into words.
     pub unquoted: Vec<(u32, u32, u32)>,
+    pub elements: Vec<Element<N>>,
 }
 
 impl<N: Name<Set: Default>> Ir<N> {

@@ -14,6 +14,7 @@ impl Parser<'_> {
         self.expect(T::Less)?;
         if self.kind() != T::Greater {
             self.element_name()?;
+            self.field(Field::Name);
             if self.kind() == T::Less {
                 self.type_arguments()?;
             }
@@ -32,7 +33,7 @@ impl Parser<'_> {
         } else {
             self.bump();
         }
-        self.close(Kind::Other, open);
+        self.close(Kind::Element, open);
         Ok(())
     }
 
@@ -90,6 +91,7 @@ impl Parser<'_> {
         }
         if self.eat(T::Colon) {
             self.jsx_name(Kind::Property)?;
+            self.close(Kind::Other, open);
         }
         Ok(())
     }
@@ -105,29 +107,42 @@ impl Parser<'_> {
 
     /// `a`, `a="b"`, `a={b}`, `a=<b />` or `{...a}`.
     fn attribute(&mut self) -> Parsed {
-        if self.eat(T::OpenBrace) {
-            self.braces()?;
-            self.bump();
-            return Ok(());
-        }
-        let mark = self.b.mark();
-        self.jsx_name(Kind::Property)?;
-        if self.eat(T::Colon) {
+        let open = self.open();
+        if self.kind() == T::OpenBrace {
+            self.attribute_value()?;
+        } else {
             self.jsx_name(Kind::Property)?;
+            if self.eat(T::Colon) {
+                self.jsx_name(Kind::Property)?;
+                self.close(Kind::Property, open);
+            }
+            self.field(Field::Name);
+            if self.eat(T::Assign) {
+                self.attribute_value()?;
+            }
         }
-        self.b.forget(mark);
-        if !self.eat(T::Assign) {
-            return Ok(());
-        }
+        self.close(Kind::Attribute, open);
+        Ok(())
+    }
+
+    fn attribute_value(&mut self) -> Parsed {
+        let mark = self.b.mark();
         if self.starts_with("\"") || self.starts_with("'") {
             self.reread(tokens::jsx_string);
-            return self.expect(T::Str);
-        }
-        if self.eat(T::OpenBrace) {
+            if self.kind() != T::Str {
+                return Err(Stuck);
+            }
+            self.leaf(Kind::Quoted);
+        } else if self.eat(T::OpenBrace) {
             self.braces()?;
             self.bump();
-            return Ok(());
+        } else {
+            self.element(false)?;
         }
-        self.element(false)
+        // Between braces there may be only a comment.
+        if self.b.mark() > mark {
+            self.field(Field::Value);
+        }
+        Ok(())
     }
 }

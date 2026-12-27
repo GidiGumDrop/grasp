@@ -1,0 +1,46 @@
+//! JSX elements, and what their attributes are set to.
+
+use super::*;
+
+impl Walk {
+    pub(super) fn element(&mut self, n: Node) {
+        if self.want.has(Want::ELEMENTS)
+            && let Some(name) = n.get(Field::Name)
+        {
+            let given = n.children().filter(|k| k.kind() == Kind::Attribute);
+            let element = Element {
+                site: self.sites.of(n),
+                line: n.line(),
+                owner: self.at.owner,
+                what: self.tag(name),
+                attributes: given.map(|a| self.attribute(a)).collect(),
+                scope: self.at.look,
+            };
+            self.ir.elements.push(element);
+        }
+        self.children(n);
+    }
+
+    /// What an element is: `<a>` and `<my-a>` are the page's own and as a text, any other is
+    /// something here.
+    fn tag(&mut self, name: Node) -> Expr {
+        let own = name.kind() != Kind::Access
+            && (name.text().starts_with(|c: char| c.is_ascii_lowercase())
+                || name.text().contains(['-', ':']));
+        match own {
+            true => Expr::Str(name.text().into()),
+            false => self.expr(name),
+        }
+    }
+
+    fn attribute(&mut self, a: Node) -> (Sym, Expr) {
+        let name = a.get(Field::Name).map_or("**", Node::text);
+        let value = match a.get(Field::Value) {
+            Some(v) if v.kind() == Kind::Quoted => Expr::Str(unquote(v.text()).into()),
+            Some(v) => self.expr(v),
+            // `<a hidden>` is `<a hidden={true}>`.
+            None => Expr::Int(1),
+        };
+        (self.names.get(name), value)
+    }
+}

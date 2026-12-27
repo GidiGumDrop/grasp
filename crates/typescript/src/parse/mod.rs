@@ -102,6 +102,12 @@ pub enum Kind {
     /// `a === b`, `a < b` and the like.
     Compare,
     Binary,
+    /// `<a b="c">d</a>`; what it is has the field `Name`, but `<>` has none.
+    Element,
+    /// `a`, `a="b"`, `a={b}` or `{...b}` in one: a name, a value, or both.
+    Attribute,
+    /// The `"b"` of `a="b"` there, where a backslash is one.
+    Quoted,
     /// `a ? b : c`
     Choice,
 }

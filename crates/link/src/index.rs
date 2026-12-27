@@ -168,7 +168,7 @@ pub(crate) struct Index {
 
 /// True when any predicate in `wanted` requires cross-file name/type resolution.
 pub fn needs_link(wanted: &FxHashSet<&str>) -> bool {
-    const LINK_PREDS: [&str; 23] = [
+    const LINK_PREDS: [&str; 25] = [
         "var_type",
         "value",
         "implements",
@@ -192,6 +192,8 @@ pub fn needs_link(wanted: &FxHashSet<&str>) -> bool {
         "dispatch",
         "flow",
         "redirect",
+        "element",
+        "attribute",
     ];
     LINK_PREDS.iter().any(|p| wanted.contains(p))
 }
