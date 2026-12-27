@@ -37,17 +37,24 @@ pub fn about_change(parsed: &[Rule]) -> BTreeSet<String> {
             (name, _) => (name, None),
         }
     }
+    // Whether a body reads the base revision. An aggregate does if all that it is over does.
+    fn reads_old(body: &[Lit], old: &BTreeSet<(&str, Option<&str>)>) -> bool {
+        body.iter().any(|l| match l {
+            Lit::Atom { atom, .. } => {
+                atom.name.starts_with("was ") || old.contains(&(&*atom.name, None))
+            }
+            Lit::Agg { elems, .. } => {
+                !elems.is_empty() && elems.iter().all(|e| reads_old(&e.cond, old))
+            }
+            Lit::Cmp(..) => false,
+        })
+    }
     let mut old: BTreeSet<(&str, Option<&str>)> = BTreeSet::new();
     loop {
         // Whether every way to conclude something needs the base revision.
         let mut needs = BTreeMap::new();
         for r in parsed {
-            let mut read = r.body.iter().filter_map(|l| match l {
-                Lit::Atom { atom, .. } => Some(&*atom.name),
-                _ => None,
-            });
-            let old = read.any(|p| p.starts_with("was ") || old.contains(&(p, None)));
-            *needs.entry(concludes(r)).or_insert(true) &= old;
+            *needs.entry(concludes(r)).or_insert(true) &= reads_old(&r.body, &old);
         }
         let now: BTreeSet<_> = needs
             .into_iter()
@@ -253,6 +260,19 @@ mod tests {
             ]
         );
         assert_eq!(was, [fact("word", &["_", "\"x\"|\"y\""])]);
+    }
+
+    #[test]
+    fn a_rule_about_change_may_count_what_was_there() {
+        let rules = parse(
+            "gone(T) :- was(test(T)), not test(T).\n\
+             violation(\"fewer\",M,M) :- module(M,_), #count{ T : was(def(T,_,M,_)) } > 0.\n\
+             violation(\"gone\",M,M) :- module(M,_), #count{ T : gone(T) } > 2.\n\
+             violation(\"both\",M,M) :- module(M,_), #count{ T : gone(T); T : test(T) } > 2.\n\
+             violation(\"now\",M,M) :- module(M,_), #count{ T : test(T) } > 2.",
+        );
+        let found = about_change(&rules.expect("the rules parse"));
+        assert_eq!(found, ["fewer", "gone"].map(String::from).into());
     }
 
     #[test]

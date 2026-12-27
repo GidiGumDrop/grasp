@@ -90,10 +90,12 @@ pub fn within(root: &Path, path: &str, of_root: bool) -> Result<String, String> 
     // An absolute path stays as it is.
     let named = from.map(|dir| plain(&dir.join(path)));
     let inside = |p: &PathBuf| {
-        let real = real(p);
-        let both = [Some(p.as_path()), real.as_deref()];
-        let mut found = both
-            .into_iter()
+        // A link to a file is read by its own name, and a link to a directory is not followed.
+        let dir = p.parent().filter(|_| p.is_file()).and_then(real);
+        let read = dir.zip(p.file_name()).map(|(dir, name)| dir.join(name));
+        let all = [read, real(p), Some(p.clone())];
+        let mut found = all
+            .iter()
             .flatten()
             .filter_map(|p| p.strip_prefix(&top).ok());
         found.next().map(|p| p.to_string_lossy().into_owned())
@@ -124,6 +126,16 @@ mod tests {
             assert_eq!(name(&path.to_string_lossy()).as_deref(), Ok("src/a.py"));
             let new = dir.join("src/new/b.py");
             assert_eq!(name(&new.to_string_lossy()).as_deref(), Ok("src/new/b.py"));
+        }
+        std::os::unix::fs::symlink(root.join("src"), root.join("alias")).unwrap();
+        std::os::unix::fs::symlink(root.join("src/a.py"), root.join("src/b.py")).unwrap();
+        for (path, is) in [
+            ("alias/a.py", "src/a.py"),
+            ("alias/b.py", "src/b.py"),
+            ("alias/new.py", "src/new.py"),
+            ("alias", "src"),
+        ] {
+            assert_eq!(name(path).as_deref(), Ok(is), "{path}");
         }
         assert_eq!(name("new.py").as_deref(), Ok("new.py"));
         assert!(name("/etc/hosts").is_err());

@@ -699,6 +699,10 @@ fn an_agent_reads_errors_first_and_a_terminal_ends_with_them() {
 #[test]
 fn the_rules_can_name_the_branch_that_work_is_merged_into() {
     let t = project("merged-into");
+    t.write(
+        "tests/test_more.py",
+        "def test_kept():\n    assert 1 == 1\n",
+    );
     run_in(t.path(), &["init"], "", 0);
     commit(&t, "Rules");
     // `origin/HEAD` is on main, and dev is ahead of it by a test less.
@@ -731,8 +735,27 @@ fn the_rules_can_name_the_branch_that_work_is_merged_into() {
     );
     run_in(t.path(), &auto, "", 0);
     assert_eq!(run_in(t.path(), &["hook", "stop"], "{}", 0), "");
+    // What went on this branch alone is found, though it is committed, and whatever tags there are.
+    std::fs::remove_file(t.path().join("tests/test_more.py")).unwrap();
+    commit(&t, "Remove another test");
+    for name in ["dev", "origin/dev"] {
+        run_git(t.path(), &["tag", name]);
+    }
+    for (args, code) in [(&auto[..], 1), (&["hook", "stop"], 2)] {
+        let said = run_in(t.path(), args, "{}", code);
+        assert!(said.contains("test_kept"), "{said}");
+        assert!(!said.contains("test_list_ads"), "{said}");
+    }
+
+    // The workflow is written once, so not while nobody can tell for which branch.
+    let named = std::fs::read_to_string(&settings).unwrap();
+    t.write(".grasp/settings.lp", &format!("{named}\nbroken(\n"));
+    run_in(t.path(), &["connect", "github"], "", 2);
+    let workflow = t.path().join(".github/workflows/grasp.yml");
+    assert!(!workflow.exists());
+    t.write(".grasp/settings.lp", &named);
     run_in(t.path(), &["connect", "github"], "", 0);
-    let workflow = std::fs::read_to_string(t.path().join(".github/workflows/grasp.yml")).unwrap();
+    let workflow = std::fs::read_to_string(workflow).unwrap();
     assert!(workflow.contains("branches: [dev]"), "{workflow}");
 
     for (more, says) in [

@@ -356,20 +356,21 @@ fn git(root: &Path) -> Result<Done, Failure> {
     Ok(Done::Wrote(vec![file]))
 }
 
-/// The branch that work is merged into: the one that `rules` name, or else as far as git knows.
-pub fn main_branch(root: &Path, rules: Option<&Path>) -> String {
-    let rules = rules.map(Path::to_path_buf).or_else(|| find_rules(root));
-    // Rules that are not valid say so when they are checked.
-    let set = rules.and_then(|dir| load(&dir).ok());
-    if let Some(name) = set.and_then(|r| r.base_branch) {
+/// The branch that work is merged into: the one that the rules name, or else as far as git knows.
+pub fn main_branch(root: &Path, named: Option<String>) -> String {
+    if let Some(name) = named {
         return name;
     }
-    let head = source::git(root, &["rev-parse", "--abbrev-ref", "origin/HEAD"]);
+    let head = source::git(root, &["symbolic-ref", "refs/remotes/origin/HEAD"]);
     let head = head.map(|b| String::from_utf8_lossy(&b).trim().to_string());
-    if let Some(name) = head.ok().as_deref().and_then(|h| h.strip_prefix("origin/")) {
-        return name.into();
+    let head = head.ok();
+    if let Some(name) = head.and_then(|h| Some(h.strip_prefix("refs/remotes/origin/")?.into())) {
+        return name;
     }
-    let there = |b: &&str| source::git(root, &["rev-parse", "--verify", "--quiet", b]).is_ok();
+    let there = |b: &&str| {
+        let branch = format!("refs/heads/{b}");
+        source::git(root, &["rev-parse", "--verify", "--quiet", &branch]).is_ok()
+    };
     ["main", "master"]
         .iter()
         .find(|b| there(b))
@@ -383,8 +384,12 @@ fn github(a: &Args, root: &Path) -> Result<Done, Failure> {
     }
     let (top, within) = top(root);
     let file = top.join(".github/workflows/grasp.yml");
+    // Written once and then left alone, so not before the rules can say which branch it is.
+    let rules = a.rules.clone().or_else(|| find_rules(root));
+    let rules = rules.map(|dir| load(&dir)).transpose()?;
+    let branch = main_branch(root, rules.and_then(|r| r.base_branch));
     let mut text = WORKFLOW
-        .replace("BRANCH", &yaml(&main_branch(root, a.rules.as_deref())))
+        .replace("BRANCH", &yaml(&branch))
         .replace("VERSION", env!("CARGO_PKG_VERSION"));
     if !within.is_empty() {
         let (dir, rules) = (yaml(&within), yaml(&format!("{within}/.grasp")));

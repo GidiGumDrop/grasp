@@ -24,9 +24,14 @@ pub fn base(root: &Path, rules: Option<&Path>) -> Option<String> {
         let out = String::from_utf8_lossy(&out).trim().to_string();
         (!out.is_empty()).then_some(out)
     };
-    let main = main_branch(root, rules);
-    git(&["merge-base", "HEAD", &format!("origin/{main}")])
-        .or_else(|| git(&["merge-base", "HEAD", &main]))
+    // Rules that are not valid say so when they are checked.
+    let rules = rules.map(Path::to_path_buf);
+    let rules = rules.or_else(|| cli::find_rules(root));
+    let set = rules.and_then(|dir| cli::load(&dir).ok());
+    let main = main_branch(root, set.and_then(|r| r.base_branch));
+    // In full, as a tag of the same name would come first.
+    git(&["merge-base", "HEAD", &format!("refs/remotes/origin/{main}")])
+        .or_else(|| git(&["merge-base", "HEAD", &format!("refs/heads/{main}")]))
         .or_else(|| git(&["rev-parse", "--verify", "HEAD"]))
 }
 
