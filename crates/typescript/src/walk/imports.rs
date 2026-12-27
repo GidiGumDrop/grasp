@@ -164,7 +164,9 @@ impl Walk {
             Kind::ClassExpression => return self.class_as(k, "default", "class"),
             Kind::Identifier => self.also("default", k.text()),
             _ => {
-                if let Some(name) = k.get(Field::Name).filter(|_| k.kind() != Kind::Access) {
+                // The name in `<a />` is of what it uses.
+                let named = !matches!(k.kind(), Kind::Access | Kind::Element);
+                if let Some(name) = k.get(Field::Name).filter(|_| named) {
                     let short = self.names.get(name.text());
                     self.ir.mentioned.insert(short);
                     self.also("default", name.text());

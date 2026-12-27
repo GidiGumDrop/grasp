@@ -126,6 +126,7 @@ pub(crate) fn file_facts_filtered(
     }
     crate::relations::emit(lk, &mut o, ir);
     crate::shell::emit(lk, &mut o, ir);
+    crate::elements::emit(lk, &mut o, ir);
     if o.any(&CALL_FACTS) {
         call_facts(lk, &mut o, ir);
     }

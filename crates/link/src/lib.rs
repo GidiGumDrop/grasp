@@ -9,6 +9,7 @@
 //! `unresolved/1`, never dropped.
 
 mod annotations;
+mod elements;
 mod emit;
 mod emit_calls;
 mod fact;

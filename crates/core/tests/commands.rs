@@ -341,3 +341,39 @@ fn a_history_without_a_cache_leaves_none() {
     expect(t.path(), &["history"], 0, "return eval(x)");
     assert!(saved.exists());
 }
+
+/// Calls and elements in places where some rules read more of them than others.
+const PAGE: &str = "export function Page(ok: boolean) {
+    render(ok ? <App /> : fallback(), x().y(), z());
+    const x = <div a={foo().bar()} />;
+    if ((<div /> || check()) === true) {
+        throw ok ? <Err /> : makeErr(new A(b()));
+    }
+    return <span {...c()}>{bar()}<b on={() => d(<i />)} /></span>;
+}
+";
+
+#[test]
+fn what_did_not_change_is_not_new_whatever_the_rules_ask_of_one_revision() {
+    let t = project("");
+    t.write("src/page.tsx", PAGE);
+    run_git(t.path(), &["init", "-q"]);
+    run_git(t.path(), &["add", "-A"]);
+    run_git(t.path(), &["commit", "-qm", "Start"]);
+    for fact in ["call(At, F, C, N)", "element(At, F, S)"] {
+        for asked in [
+            "arg(At, _, str(\"none\")), call(At, F, _, _)",
+            "flow(input(\"none\", _), _, _), def(F, _, _, At)",
+            "compares(F, \"none\", _, At)",
+            "raises(F, \"none\", At, _)",
+            "element(At, F, \"none\")",
+        ] {
+            let rules = format!(
+                "{RULE}violation(\"no-eval\", F, At) :- {fact}, not was({fact}).
+violation(\"no-eval\", F, At) :- {asked}.\n"
+            );
+            t.write(".grasp/r.lp", &rules);
+            expect(t.path(), &["check", "--base", "HEAD"], 0, "Passed");
+        }
+    }
+}

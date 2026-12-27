@@ -25,6 +25,7 @@ structs! {
     Func { params, scope, cls, ret, prop }
     Def { sym, kind, line, scope }
     Call { site, line, owner, ctx, param, name, func, args, scope }
+    Element { site, line, owner, what, attributes, scope }
     Ref { owner, line, ctx, param, expr, scope }
     Import { target, line, nested, local, source, module }
     Test { sym, collected, strong, weak }
@@ -38,7 +39,7 @@ structs! {
         implements, visibility, generated, field_types, reexports, dynamic, discarded,
         asyncs, awaited, catches,
         propagates, skipped, flows, routes, requests, bindings, shebang, chains, redirects,
-        unquoted,
+        unquoted, elements,
     }
 }
 
@@ -409,7 +410,15 @@ mod tests {
                 param: None,
                 name: s("f"),
                 func: e.clone(),
-                args: vec![(ArgKey::Pos(0), e.clone()), (ArgKey::Kw(s("k")), e)],
+                args: vec![(ArgKey::Pos(0), e.clone()), (ArgKey::Kw(s("k")), e.clone())],
+                scope: s("a"),
+            }],
+            elements: vec![Element {
+                site: 2,
+                line: 3,
+                owner: s("a"),
+                what: Expr::Str("b".into()),
+                attributes: vec![(s("c"), e)],
                 scope: s("a"),
             }],
             ..Default::default()

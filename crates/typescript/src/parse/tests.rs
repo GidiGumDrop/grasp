@@ -311,7 +311,7 @@ fn types_leave_only_what_is_looked_for() {
 fn jsx() {
     assert_eq!(
         tsx("<a b=\"it's\" c={d} {...e} f-g h:i>don't {j} <k.l.m /> {/* n */}</a>"),
-        "Do((a d e j (Access(Access(k l) m))))"
+        "Do(Element(a Attribute(b \"it's\") Attribute(c d) Attribute(e) Attribute(f-g) Attribute(Property(h i)) j Element(Access(Access(k l) m))))"
     );
     assert_eq!(
         tsx("x = <></>; <T,>(a) => b; <T extends U>(a: T) => b"),
@@ -319,7 +319,7 @@ fn jsx() {
     );
     assert_eq!(
         tsx("a < b; f(<a>{b ? <c /> : `d${e}`}</a>)"),
-        "Do(Compare(a b)) Do(Call(f Arguments((a Choice(b (c) Template(e))))))"
+        "Do(Compare(a b)) Do(Call(f Arguments(Element(a Choice(b Element(c) Template(e))))))"
     );
     assert_eq!(tsx("<a>{</a>"), "error on line 1");
     assert_eq!(tsx("<a>"), "error on line 1");

@@ -216,6 +216,121 @@ test.only('focused', () => {
     );
 }
 
+const PAGE: &[(&str, &str)] = &[
+    (
+        "web/ui.tsx",
+        "export const Select = (p: any) => <select {...p} multiple />;\n",
+    ),
+    (
+        "web/page.tsx",
+        "import * as ui from './ui';
+import { Select } from './ui';
+import { motion } from 'framer-motion';
+
+const HOME = 'https://x.example';
+
+export function Links({ to }: any) {
+    return (
+        <>
+            <a href=\"a\\b\" target=\"_blank\">x</a>
+            <a href={HOME} rel='noopener' target={to ? \"_blank\" : undefined}>y</a>
+            <Select value={pick()} onChange={() => {}} data-id=\"3\" />
+            <ui.Select><motion.div /></ui.Select>
+            <my-box style={{ color: 1 }} xlink:href=\"#i\" icon=<b /> />
+        </>
+    );
+}
+",
+    ),
+];
+
+/// The facts called `name` about `web/page.tsx`, without the path and without the number that
+/// tells apart what is on one line.
+fn on_page(facts: &std::collections::BTreeSet<String>, name: &str) -> Vec<String> {
+    let start = format!("{name}(at(\"web/page.tsx\",");
+    let short = |f: &String| {
+        let (line, rest) = f.strip_prefix(&start)?.split_once(',')?;
+        Some(format!(
+            "{line} {}",
+            rest.split_once("),")?.1.strip_suffix(')')?
+        ))
+    };
+    let mut out: Vec<String> = facts.iter().filter_map(short).collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn elements_of_a_page_and_their_attributes_are_seen() {
+    let facts = link_all(PAGE);
+    let by = "\"web/page.Links\"";
+    let elements = [
+        ("10", "\"a\""),
+        ("11", "\"a\""),
+        ("12", "\"web/ui.Select\""),
+        ("13", "\"framer-motion.motion.div\""),
+        ("13", "\"web/ui.Select\""),
+        ("14", "\"b\""),
+        ("14", "\"my-box\""),
+    ];
+    let elements = elements.map(|(line, what)| format!("{line} {by},{what}"));
+    assert_eq!(on_page(&facts, "element"), elements);
+    assert_eq!(
+        on_page(&facts, "attribute"),
+        [
+            r#"10 "href",str("a\\b")"#,
+            r#"10 "target",str("_blank")"#,
+            r#"11 "href",ref("web/page.HOME")"#,
+            r#"11 "rel",str("noopener")"#,
+            r#"11 "target",none"#,
+            r#"11 "target",str("_blank")"#,
+            r#"12 "data-id",str("3")"#,
+            r#"12 "onChange",other"#,
+            r#"12 "value",result(at("web/page.tsx",12,1))"#,
+            r#"14 "icon",other"#,
+            r#"14 "style",int(1)"#,
+            r#"14 "style",key(str("color"))"#,
+            r##"14 "xlink:href",str("#i")"##,
+        ]
+    );
+    let spread = facts
+        .iter()
+        .filter(|f| f.starts_with("attribute(at(\"web/ui.tsx\","));
+    let mut spread: Vec<&str> = spread
+        .filter_map(|f| f.split_once("),"))
+        .map(|f| f.1)
+        .collect();
+    spread.sort_unstable();
+    assert_eq!(spread, [r#""**",unknown)"#, r#""multiple",int(1))"#]);
+}
+
+#[test]
+fn an_element_is_no_definition_of_what_it_uses() {
+    let facts = link_all(&[
+        (
+            "web/app.tsx",
+            "function App() { return 1; }\nexport default <App />;\n",
+        ),
+        (
+            "web/use.tsx",
+            "import app from './app';\nexport const it = () => app();\n",
+        ),
+    ]);
+    assert!(facts.contains("visibility(\"web/app.App\",private)"));
+    let calls = |f: &&String| f.starts_with("target(") && f.contains("App");
+    assert_eq!(facts.iter().find(calls), None);
+}
+
+#[test]
+fn braces_with_nothing_in_them_say_nothing() {
+    let text = "export const A = () => <a {/* c */} b={/* c */} c />;\n";
+    let facts = link_all(&[("web/page.tsx", text)]);
+    assert_eq!(
+        on_page(&facts, "attribute"),
+        [r#"1 "b",other"#, r#"1 "c",int(1)"#]
+    );
+}
+
 #[test]
 fn typescript_incremental_matches_fresh() {
     let paths = ["src/a.ts", "src/b.ts", "src/c/index.ts"];

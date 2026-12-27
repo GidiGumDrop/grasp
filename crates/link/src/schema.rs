@@ -7,7 +7,7 @@ use grasp_ir::{Ir, NameSet, Numbered, Sym};
 use std::borrow::Cow;
 
 /// Name and arity of every fact predicate grasp emits.
-pub const SCHEMA: [(&str, usize); 61] = [
+pub const SCHEMA: [(&str, usize); 63] = [
     ("module", 3),
     ("within", 2),
     ("segment", 2),
@@ -69,6 +69,8 @@ pub const SCHEMA: [(&str, usize); 61] = [
     ("shebang", 2),
     ("redirect", 3),
     ("unquoted", 2),
+    ("element", 3),
+    ("attribute", 3),
 ];
 
 /// Predicates produced from call sites.
@@ -87,7 +89,7 @@ pub const CALL_FACTS: [&str; 9] = [
 /// What each argument of a fact says about the file it came from, for facts that say anything.
 /// Every `at(..)` is a position in the file whose fact it is. A file's facts call their subject
 /// by the name `owners` gives for it, be it a definition, its container or a module.
-const LOCATED: [(&str, &[Kind]); 59] = {
+const LOCATED: [(&str, &[Kind]); 61] = {
     use Kind::{At, Free, Name, Owner, Path, Value};
     [
         ("module", &[Owner, Path, Free]),
@@ -149,6 +151,8 @@ const LOCATED: [(&str, &[Kind]); 59] = {
         ("shebang", &[Owner, Free]),
         ("redirect", &[At, Free, Value]),
         ("unquoted", &[At, Free]),
+        ("element", &[At, Owner, Free]),
+        ("attribute", &[At, Free, Value]),
     ]
 };
 
@@ -194,6 +198,7 @@ fn owned(ir: &Ir<Sym>) -> NameSet {
     all.extend(ir.funcs.keys());
     all.extend(ir.decorators.iter().map(|d| d.0));
     all.extend(ir.calls.iter().map(|c| c.owner));
+    all.extend(ir.elements.iter().map(|e| e.owner));
     all.extend(ir.refs.iter().map(|r| r.owner));
     all.extend(ir.imports.iter().filter_map(|i| i.module));
     all.extend(ir.tests.iter().map(|t| t.sym));
