@@ -239,6 +239,10 @@ files that are there and lists what it changed:
 | `agents` | a section in `AGENTS.md` that tells every agent to read the rules before an edit and check after it |
 | `git` | a pre-commit hook, or the lines to add where Husky, pre-commit or a hook of your own is there already |
 | `github` | a workflow that checks each pull request against its base |
+| `gitlab` | prints a job for you to add to `.gitlab-ci.yml`, which checks each merge request against its base |
+
+`.claude/settings.json` is shared, so the hooks do nothing for someone who has not installed grasp. If
+grasp 0.8.0 or older wrote yours, run `grasp connect claude` once more to replace them.
 
 Run `grasp mcp` as a stdio server in an MCP client. Each tool accepts a JSON object.
 
