@@ -66,6 +66,20 @@ pub fn known_as(path: &str, head: &[u8]) -> Vec<String> {
     out
 }
 
+/// Globs for the files of a language, for a rule's `applies`.
+pub fn globs(lang: &str) -> &'static [&'static str] {
+    match lang {
+        "python" => &["*.py"],
+        "rust" => &["*.rs"],
+        "go" => &["*.go"],
+        "bash" => &["*.sh", "*.bash", "*.bats"],
+        "typescript" => &[
+            "*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs",
+        ],
+        _ => &["*"],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

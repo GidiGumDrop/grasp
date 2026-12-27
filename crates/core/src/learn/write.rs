@@ -3,6 +3,7 @@
 
 use super::example::{self, Example};
 use super::{Confined, Ending, Gateway, Layer, Learned};
+use crate::language::globs;
 use crate::style::count;
 use std::fmt::Write;
 
@@ -124,6 +125,11 @@ impl Written {
             })
             .collect::<Vec<_>>()
             .join("; ");
+        // It finds nothing in other languages, so an agent that edits those need not read it.
+        let applies = |glob: &str| format!("applies({}, {}).\n", quoted(rule), quoted(glob));
+        let files = found.iter().flat_map(|c| globs(&c.lang));
+        let files: String = files.map(|glob| applies(glob)).collect();
+        let text = text.replacen(&applies("*"), &files, 1);
         self.add(rule, says, &facts, &format!("{text}\n{rest}"), guide);
     }
 }
