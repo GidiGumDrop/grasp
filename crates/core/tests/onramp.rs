@@ -775,10 +775,11 @@ fn the_rules_can_name_the_branch_that_work_is_merged_into() {
     let workflow = std::fs::read_to_string(workflow).unwrap();
     assert!(workflow.contains("branches: [dev]"), "{workflow}");
     std::fs::remove_file(t.path().join(".github/workflows/grasp.yml")).unwrap();
-    t.write(".grasp/settings.lp", "base_branch(\"VERSION/1\").\n");
+    t.write(".grasp/settings.lp", "base_branch(\"!VERSION/c++\").\n");
     run_in(t.path(), &["connect", "github"], "", 0);
     let workflow = std::fs::read_to_string(t.path().join(".github/workflows/grasp.yml")).unwrap();
-    assert!(workflow.contains("branches: [VERSION/1]"), "{workflow}");
+    let literal = r#"branches: ["\\!VERSION/c\\+\\+"]"#;
+    assert!(workflow.contains(literal), "{workflow}");
 
     for (more, says) in [
         (

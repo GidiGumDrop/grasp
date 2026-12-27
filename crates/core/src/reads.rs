@@ -30,14 +30,12 @@ pub fn literals(body: &[Lit]) -> BTreeSet<(&str, usize)> {
 /// The rules about change: what they check or find depends on a base revision. Without one, all
 /// code is new to them, or none is.
 pub fn about_change(parsed: &[Rule]) -> BTreeSet<String> {
-    // A predicate and its arity. For these three a rule's id says who concludes it as well.
+    // A predicate and its arity. For these two a rule's id says who concludes it as well.
     type Concluded<'r> = (&'r str, usize, Option<&'r str>);
     fn concludes(r: &Rule) -> Concluded<'_> {
         let args = &r.head.args;
         match (&*r.head.name, args.first()) {
-            (name @ ("scope" | "violation" | "unknown"), Some(Ast::Str(id))) => {
-                (name, args.len(), Some(id))
-            }
+            (name @ ("scope" | "violation"), Some(Ast::Str(id))) => (name, args.len(), Some(id)),
             (name, _) => (name, args.len(), None),
         }
     }
@@ -70,12 +68,24 @@ pub fn about_change(parsed: &[Rule]) -> BTreeSet<String> {
         }
         old = now;
     }
-    // What a rule cannot tell says what it is about only if it finds nothing for sure.
-    let finds: BTreeSet<_> = parsed.iter().map(concludes).collect();
-    let finds = |id| finds.iter().any(|f| f.0 == "violation" && f.2 == id);
-    old.into_iter()
-        .filter(|(name, _, id)| *name != "unknown" || !finds(*id))
-        .filter_map(|(.., id)| id.map(str::to_string))
+    // A rule that finds nothing for sure is about what it cannot tell.
+    let mut unsure: BTreeMap<&str, bool> = BTreeMap::new();
+    let mut finds: BTreeSet<&str> = BTreeSet::new();
+    for r in parsed {
+        match (&*r.head.name, r.head.args.first()) {
+            ("unknown", Some(Ast::Str(id))) => {
+                *unsure.entry(id).or_insert(true) &= reads_old(&r.body, &old);
+            }
+            ("violation", Some(Ast::Str(id))) => drop(finds.insert(id)),
+            _ => {}
+        }
+    }
+    let unsure = unsure
+        .into_iter()
+        .filter(|(id, old)| *old && !finds.contains(id));
+    let ids = old.iter().filter_map(|(.., id)| *id);
+    ids.chain(unsure.map(|(id, _)| id))
+        .map(str::to_string)
         .collect()
 }
 
@@ -284,6 +294,14 @@ mod tests {
         );
         let found = about_change(&rules.expect("the rules parse"));
         assert_eq!(found, ["fewer", "gone", "unsure"].map(String::from).into());
+
+        // What cannot be told can be read as any other fact.
+        let rules = parse(
+            "unknown(\"skip\",T,T) :- test(T), was(test(T)).\n\
+             violation(\"skip\",T,T) :- test(T), not unknown(\"skip\",T,T).",
+        );
+        let found = about_change(&rules.expect("the rules parse"));
+        assert_eq!(found, ["skip"].map(String::from).into());
     }
 
     #[test]

@@ -150,7 +150,10 @@ fn word(text: &str) -> String {
 fn yaml(text: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
     let begins = text.starts_with(|c: char| c.is_ascii_alphabetic());
-    match begins && text.chars().all(plain) {
+    // Words that stand for no text.
+    let words = ["null", "true", "false", "yes", "no", "on", "off", "y", "n"];
+    let word = words.contains(&&*text.to_lowercase());
+    match begins && !word && text.chars().all(plain) {
         true => text.into(),
         false => Value::Str(text.into()).pretty(),
     }
@@ -386,6 +389,8 @@ fn github(a: &Args, root: &Path) -> Result<Done, Failure> {
     let rules = a.rules.clone().or_else(|| find_rules(root));
     let rules = rules.map(|dir| load(&dir)).transpose()?;
     let branch = main_branch(root, rules.and_then(|r| r.base_branch));
+    // What a branch name can have in it that is more than a character in a pattern.
+    let branch = branch.replace('!', "\\!").replace('+', "\\+");
     // The branch last: its name may have anything in it.
     let mut text = WORKFLOW
         .replace("VERSION", env!("CARGO_PKG_VERSION"))
@@ -409,6 +414,7 @@ mod tests {
         assert_eq!(yaml("release/1.x"), "release/1.x");
         assert_eq!(yaml("a: b"), "\"a: b\"");
         assert_eq!(yaml("1.0"), "\"1.0\"");
+        assert_eq!(yaml("Null"), "\"Null\"");
     }
 
     #[test]
