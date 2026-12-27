@@ -32,7 +32,7 @@ fn quoted(t: Option<&Ast>) -> Option<&str> {
 fn is_branch(name: &str) -> bool {
     let bad = |c: char| c.is_ascii_control() || " ~^:?*[\\".contains(c);
     let part = |p: &str| !p.is_empty() && !p.starts_with('.') && !p.ends_with(".lock");
-    let whole = !["@", "HEAD"].contains(&name) && !name.starts_with('-') && !name.ends_with('.');
+    let whole = name != "HEAD" && !name.starts_with('-') && !name.ends_with('.');
     whole
         && !["..", "@{"].iter().any(|s| name.contains(s))
         && !name.contains(bad)
@@ -103,13 +103,22 @@ mod tests {
 
     #[test]
     fn a_branch_is_what_git_takes_for_one() {
-        for name in ["dev", "release/1.x", "a-b", "@a", "a@b", "a.b", "a,b", "é"] {
+        for name in [
+            "dev",
+            "release/1.x",
+            "a-b",
+            "@",
+            "@a",
+            "a@b",
+            "a.b",
+            "a,b",
+            "é",
+        ] {
             assert!(is_branch(name), "{name}");
         }
         for name in [
-            "", "-a", "--all", "@", "HEAD", "dev~1", "dev^", "a..b", "a@{1}", "a b", "a:b", "a?",
-            "a*", "a[b", "a\\b", "a\u{7f}", "/a", "a/", "a//b", "a.", ".a", "a/.b", "a.lock",
-            "a.lock/b",
+            "", "-a", "--all", "HEAD", "dev~1", "dev^", "a..b", "a@{1}", "a b", "a:b", "a?", "a*",
+            "a[b", "a\\b", "a\u{7f}", "/a", "a/", "a//b", "a.", ".a", "a/.b", "a.lock", "a.lock/b",
         ] {
             assert!(!is_branch(name), "{name}");
         }

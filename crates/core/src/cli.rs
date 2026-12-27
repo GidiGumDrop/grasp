@@ -7,6 +7,7 @@ use crate::guard::{self, BaselineMode, Profile};
 use crate::once::{self, Cache, Request};
 pub use crate::options::{Args, parse};
 use crate::outcome::Texts;
+use crate::reads::finding_change;
 use crate::report::{self, Verdict};
 use crate::rules::{self, RuleSet};
 use crate::show;
@@ -282,10 +283,11 @@ fn verdict(
         _ => baseline::load(&baseline_file(a, dir), a.baseline.is_some())?,
     };
     // A test removed on purpose stays removed: hearing of it after each edit elsewhere helps nobody.
-    let here = |f: &Finding| match &a.edited {
-        Some(path) => f.path == *path || !res.about_change.contains(&f.rule),
-        None => true,
+    let elsewhere = match &a.edited {
+        Some(_) => finding_change(&load(dir)?.parsed),
+        None => Default::default(),
     };
+    let here = |f: &Finding| a.edited.as_ref() == Some(&f.path) || !elsewhere.contains(&f.rule);
     let (mut new, accepted, fixed) = match mode {
         BaselineMode::Error | BaselineMode::Ignore => (res.violations.clone(), 0, 0),
         BaselineMode::Warn | BaselineMode::Ratchet => baseline::ratchet(&res.violations, &known),

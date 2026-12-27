@@ -743,6 +743,11 @@ fn the_rules_can_name_the_branch_that_work_is_merged_into() {
     ];
     run_git(t.path(), &gone);
     run_in(t.path(), &auto, "", 1);
+    let main = "refs/remotes/origin/main";
+    run_git(
+        t.path(),
+        &["symbolic-ref", "refs/remotes/origin/HEAD", main],
+    );
 
     let settings = t.path().join(".grasp/settings.lp");
     let old = std::fs::read_to_string(&settings).unwrap();
