@@ -193,7 +193,7 @@ fn command(base_args: &Args, name: &str, args: Option<&Value>) -> Result<Args, S
     } else if name == "grasp_check" {
         a.json = true;
         a.base = match get_str("base") {
-            Some("auto") | None => crate::hook::base(&base_args.root),
+            Some("auto") | None => crate::hook::base(&base_args.root, base_args.rules.as_deref()),
             Some(rev) => Some(rev.into()),
         };
         a.errors_only = get_bool("errors_only");

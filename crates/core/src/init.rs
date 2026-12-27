@@ -31,6 +31,7 @@ const SETTINGS: &str = "\
 % What grasp leaves out here. Paths are globs, in which * also matches /.
 %   exclude(\"legacy/*\").        do not look at these files
 %   off(\"file-size\").           do not check this rule
+%   base_branch(\"dev\").         work is merged into dev, not into the default branch
 ";
 
 /// Output that may close, as that of `grasp init | head` does: the rules are made all the same.

@@ -1,7 +1,7 @@
 //! `grasp connect`: have a coding agent, git and CI run grasp. Adds to what is there, and says
 //! what it did.
 
-use crate::cli::{Failure, find_rules, rules_dir};
+use crate::cli::{Failure, find_rules, load, rules_dir};
 use crate::json_parse::{self, Value};
 use crate::options::Args;
 use crate::source;
@@ -104,7 +104,7 @@ pub fn run(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
             "claude" => claude(root)?,
             "agents" => agents(agents_file(root))?,
             "git" => git(root)?,
-            _ => github(root)?,
+            _ => github(a, root)?,
         };
         match done {
             Done::Already => writeln!(out, "{} is connected already", s.place(t))?,
@@ -356,8 +356,14 @@ fn git(root: &Path) -> Result<Done, Failure> {
     Ok(Done::Wrote(vec![file]))
 }
 
-/// The branch that work is merged into, as far as git knows.
-pub fn main_branch(root: &Path) -> String {
+/// The branch that work is merged into: the one that `rules` name, or else as far as git knows.
+pub fn main_branch(root: &Path, rules: Option<&Path>) -> String {
+    let rules = rules.map(Path::to_path_buf).or_else(|| find_rules(root));
+    // Rules that are not valid say so when they are checked.
+    let set = rules.and_then(|dir| load(&dir).ok());
+    if let Some(name) = set.and_then(|r| r.base_branch) {
+        return name;
+    }
     let head = source::git(root, &["rev-parse", "--abbrev-ref", "origin/HEAD"]);
     let head = head.map(|b| String::from_utf8_lossy(&b).trim().to_string());
     if let Some(name) = head.ok().as_deref().and_then(|h| h.strip_prefix("origin/")) {
@@ -371,14 +377,14 @@ pub fn main_branch(root: &Path) -> String {
         .to_string()
 }
 
-fn github(root: &Path) -> Result<Done, Failure> {
+fn github(a: &Args, root: &Path) -> Result<Done, Failure> {
     if connected(root, "github") {
         return Ok(Done::Already);
     }
     let (top, within) = top(root);
     let file = top.join(".github/workflows/grasp.yml");
     let mut text = WORKFLOW
-        .replace("BRANCH", &yaml(&main_branch(root)))
+        .replace("BRANCH", &yaml(&main_branch(root, a.rules.as_deref())))
         .replace("VERSION", env!("CARGO_PKG_VERSION"));
     if !within.is_empty() {
         let (dir, rules) = (yaml(&within), yaml(&format!("{within}/.grasp")));

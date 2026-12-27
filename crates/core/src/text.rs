@@ -147,6 +147,11 @@ impl Page<'_> {
         Ok(())
     }
 
+    fn errors(&mut self, by_rule: &[Vec<&Finding>]) -> Result<(), Failure> {
+        let label = self.style.severity("error");
+        by_rule.iter().try_for_each(|g| self.group(&label, g, None))
+    }
+
     fn line(&mut self, label: &str, text: &str) -> Result<(), Failure> {
         writeln!(self.out, "{label}: {text}")?;
         Ok(())
@@ -262,7 +267,7 @@ impl Page<'_> {
 }
 
 /// Warnings, then errors, then the verdict: what matters most is where reading starts, at the
-/// end.
+/// end. An agent that is handed all of it reads from the top.
 pub fn write_text(
     out: &mut dyn Write,
     a: &Args,
@@ -278,16 +283,19 @@ pub fn write_text(
         more: false,
         res,
     };
-    let blocked = blocking(res, block_all);
+    let errors = by_rule(&errors(res, &v.new));
+    if a.errors_first {
+        page.errors(&errors)?;
+        page.problems(v)?;
+    }
     let unknowns = match a.verbose {
         true => res.unknowns.iter().collect(),
-        false => blocked,
+        false => blocking(res, block_all),
     };
     for g in by_rule(&unknowns) {
         let note = "grasp cannot tell whether these break the rule";
         page.group(&style.unsure("undecided"), &g, Some(note))?;
     }
-    let errors = errors(res, &v.new);
     if !a.errors_only {
         let is_error = |f: &&Finding| res.meta(&f.rule).severity != "error";
         let warnings: Vec<&Finding> = v.new.iter().filter(is_error).collect();
@@ -295,10 +303,10 @@ pub fn write_text(
             page.group(&style.severity(&res.meta(&g[0].rule).severity), &g, None)?;
         }
     }
-    for g in by_rule(&errors) {
-        page.group(&style.severity("error"), &g, None)?;
+    if !a.errors_first {
+        page.errors(&errors)?;
+        page.problems(v)?;
     }
-    page.problems(v)?;
     page.verdict(v, res.unknowns.len())
 }
 

@@ -41,7 +41,7 @@ pub fn settle(a: &mut Args) -> Result<(), Failure> {
         }
     }
     a.base = match a.base.take() {
-        Some(rev) if rev == "auto" => hook::base(&a.root),
+        Some(rev) if rev == "auto" => hook::base(&a.root, a.rules.as_deref()),
         // Before the first commit there is nothing to compare with.
         Some(rev) if rev == "HEAD" && unborn(&a.root) => None,
         rev => rev,

@@ -638,3 +638,122 @@ fn library_clients_can_preview_then_adopt_without_changing_directories() {
     assert!(spec.starts_with("[error] gateways"));
     assert_eq!(run(&["test", "--rule", "gateways"]).0, 0);
 }
+
+/// What Claude Code tells the hook of an edit of `file`.
+fn edit_of(t: &TmpDir, file: &str) -> String {
+    let root = t.path().display();
+    format!("{{\"cwd\": \"{root}\", \"tool_input\": {{\"file_path\": \"{root}/{file}\"}}}}")
+}
+
+#[test]
+fn a_test_removed_on_purpose_is_told_of_where_it_was() {
+    let t = project("removed");
+    run_in(t.path(), &["init"], "", 0);
+    commit(&t, "Rules");
+    run_git(t.path(), &["checkout", "-qb", "feature"]);
+    t.write("tests/test_app.py", "# Nothing\n");
+    commit(&t, "Remove a test");
+    let hook =
+        |event: &str, input: &str, code: i32| run_in(t.path(), &["hook", event], input, code);
+    assert_eq!(hook("edit", &edit_of(&t, "app/list_ads.py"), 0), "");
+    for (event, input) in [
+        ("edit", edit_of(&t, "tests/test_app.py")),
+        ("stop", "{}".into()),
+    ] {
+        let said = hook(event, &input, 2);
+        assert!(said.contains("error[no-deleted-tests]"), "{event}: {said}");
+    }
+    // What is wrong with the code itself is told of wherever it is.
+    let broken = feature("list_bills").replace("    run(\"list_bills\")", "    eval(\"bills\")");
+    t.write("app/list_bills.py", &broken);
+    let said = hook("edit", &edit_of(&t, "app/list_ads.py"), 2);
+    assert!(
+        said.contains("error[no-eval]") && !said.contains("no-deleted-tests"),
+        "{said}"
+    );
+}
+
+#[test]
+fn an_agent_reads_errors_first_and_a_terminal_ends_with_them() {
+    let t = project("order");
+    run_in(t.path(), &["init"], "", 0);
+    commit(&t, "Rules");
+    let broken = feature("list_bills").replace("    run(\"list_bills\")", "    eval(\"bills\")");
+    t.write("app/list_bills.py", &format!("{broken}\n\ndef nobody_calls_this(x: int) -> int:\n    y = x + 1\n    print(y)\n    return y * x\n"));
+    let order = |said: &str| {
+        let at = |what: &str| {
+            said.find(what)
+                .unwrap_or_else(|| panic!("no {what} in\n{said}"))
+        };
+        at("error[no-eval]") < at("warning[")
+    };
+    assert!(order(&run_in(t.path(), &["hook", "stop"], "{}", 2)));
+    assert!(!order(&run_in(
+        t.path(),
+        &["check", "--base", "auto"],
+        "",
+        1
+    )));
+}
+
+#[test]
+fn the_rules_can_name_the_branch_that_work_is_merged_into() {
+    let t = project("merged-into");
+    run_in(t.path(), &["init"], "", 0);
+    commit(&t, "Rules");
+    // `origin/HEAD` is on main, and dev is ahead of it by a test less.
+    run_git(
+        t.path(),
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    );
+    run_git(
+        t.path(),
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    run_git(t.path(), &["checkout", "-qb", "feature"]);
+    t.write("tests/test_app.py", "# Nothing\n");
+    commit(&t, "Remove a test");
+    run_git(t.path(), &["update-ref", "refs/remotes/origin/dev", "HEAD"]);
+    let auto = ["check", "--base", "auto"];
+    let said = run_in(t.path(), &auto, "", 1);
+    assert!(said.contains("error[no-deleted-tests]"), "{said}");
+    run_in(t.path(), &["hook", "stop"], "{}", 2);
+
+    let settings = t.path().join(".grasp/settings.lp");
+    let old = std::fs::read_to_string(&settings).unwrap();
+    t.write(
+        ".grasp/settings.lp",
+        &format!("{old}\nbase_branch(\"dev\").\n"),
+    );
+    run_in(t.path(), &auto, "", 0);
+    assert_eq!(run_in(t.path(), &["hook", "stop"], "{}", 0), "");
+    run_in(t.path(), &["connect", "github"], "", 0);
+    let workflow = std::fs::read_to_string(t.path().join(".github/workflows/grasp.yml")).unwrap();
+    assert!(workflow.contains("branches: [dev]"), "{workflow}");
+
+    for (more, says) in [
+        (
+            "base_branch(\"main\").",
+            "base_branch is `dev` already, not `main`",
+        ),
+        (
+            "base_branch(dev).",
+            "base_branch takes one quoted branch name",
+        ),
+        (
+            "base_branch(\"--all\").",
+            "base_branch takes one quoted branch name",
+        ),
+    ] {
+        t.write(
+            ".grasp/settings.lp",
+            &format!("base_branch(\"dev\").\n{more}\n"),
+        );
+        let said = run_in(t.path(), &["check"], "", 2);
+        assert!(said.contains(says), "{said}");
+    }
+}

@@ -16,6 +16,8 @@ pub struct Declared<'r> {
     advice: Vec<&'r str>,
     /// Some rule is made up by a statement: which there are is known only later.
     open: bool,
+    /// The branch that work is merged into.
+    pub base_branch: Option<&'r str>,
 }
 
 fn quoted(t: Option<&Ast>) -> Option<&str> {
@@ -43,6 +45,19 @@ impl<'r> Declared<'r> {
             },
             ("advice", [Ast::Str(id)]) if r.body.is_empty() => self.advice.push(id),
             ("advice", [_]) => self.open = true,
+            // What begins with `-` would be an option to git, and is no branch.
+            ("base_branch", [Ast::Str(name)])
+                if r.body.is_empty() && !name.is_empty() && !name.starts_with('-') =>
+            {
+                let first = *self.base_branch.get_or_insert(name);
+                if first != name {
+                    let e = format!("{place}: base_branch is `{first}` already, not `{name}`");
+                    errors.push(e);
+                }
+            }
+            ("base_branch", [_]) => errors.push(format!(
+                "{place}: base_branch takes one quoted branch name and no body"
+            )),
             ("on_unknown", [_, Ast::Const(says) | Ast::Str(says)])
                 if !["block", "report"].contains(&&**says) =>
             {
