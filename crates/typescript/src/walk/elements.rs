@@ -4,17 +4,12 @@ use super::*;
 
 impl Walk {
     pub(super) fn element(&mut self, n: Node) {
-        let Some(name) = n.get(Field::Name) else {
-            return self.children(n);
-        };
-        // This and the calls in it have the same numbers whether or not a rule asks for elements:
-        // `--base` compares them with a revision of which it may not.
-        let site = self.sites.of(n);
-        self.children(n);
-        if self.want.has(Want::ELEMENTS) {
+        if self.want.has(Want::ELEMENTS)
+            && let Some(name) = n.get(Field::Name)
+        {
             let given = n.children().filter(|k| k.kind() == Kind::Attribute);
             let element = Element {
-                site,
+                site: self.sites.of(n),
                 line: n.line(),
                 owner: self.at.owner,
                 what: self.tag(name),
@@ -23,6 +18,7 @@ impl Walk {
             };
             self.ir.elements.push(element);
         }
+        self.children(n);
     }
 
     /// What an element is: `<a>` and `<my-a>` are the page's own and as a text, any other is

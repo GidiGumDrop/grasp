@@ -165,6 +165,22 @@ impl<'t, K: Copy + PartialEq> Node<'t, K> {
         }
     }
 
+    /// The node and all that is in it, each before what it holds.
+    pub fn all(self) -> impl Iterator<Item = Self> {
+        let (mut next, mut open) = (Some(self), vec![]);
+        std::iter::from_fn(move || {
+            let n = next?;
+            open.push(n.children());
+            next = loop {
+                match open.last_mut().map(Iterator::next) {
+                    Some(None) => open.pop(),
+                    found => break found.flatten(),
+                };
+            };
+            Some(n)
+        })
+    }
+
     pub fn first(self) -> Option<Self> {
         self.children().next()
     }
