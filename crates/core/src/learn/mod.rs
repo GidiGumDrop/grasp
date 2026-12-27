@@ -4,7 +4,6 @@
 
 pub(crate) mod example;
 pub mod history;
-mod names;
 mod write;
 
 use crate::once::{Request, Table, ask};
@@ -13,9 +12,6 @@ use crate::rules;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use names::{areas, first, named_for, words};
-
-pub(crate) use names::separator;
 pub use write::{Written, write};
 
 const ASK: &str = include_str!("ask.lp");
@@ -29,8 +25,7 @@ type Set = BTreeSet<String>;
 #[derive(Debug, PartialEq)]
 pub struct Layer {
     pub area: String,
-    /// The languages that have modules in it, first that of imports which show it.
-    pub langs: Vec<String>,
+    pub lang: String,
     /// The areas it imports from.
     pub may: Vec<String>,
     /// How many areas import it.
@@ -52,7 +47,7 @@ pub struct Gateway {
 pub struct Ending {
     pub base: String,
     pub word: String,
-    pub langs: Vec<String>,
+    pub lang: String,
     pub classes: usize,
 }
 
@@ -126,13 +121,81 @@ pub fn learn(root: &Path, exclude: &[String]) -> Result<Learned, String> {
 
 /// Which modules there are and which import which.
 struct Code<'t> {
-    /// Each module and a language it is in: in two languages there can be one of a name.
-    named: BTreeSet<(&'t str, &'t str)>,
     /// Each module's language.
     lang: BTreeMap<&'t str, &'t str>,
     /// Each module's area.
     area: BTreeMap<&'t str, String>,
     inside: Vec<(&'t str, &'t str)>,
+}
+
+pub(crate) fn separator(lang: &str) -> char {
+    match lang {
+        "typescript" | "go" | "bash" => '/',
+        _ => '.',
+    }
+}
+
+/// The parts one would name when asked what a codebase consists of: its modules by their first
+/// name, or by more of it as long as most have that in common.
+fn areas<'t>(modules: &BTreeSet<&'t str>, sep: char) -> BTreeMap<&'t str, String> {
+    let mut out: BTreeMap<&str, String> = BTreeMap::new();
+    let mut prefix = String::new();
+    loop {
+        let mut groups: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+        for m in modules {
+            let Some(rest) = m.strip_prefix(&prefix) else {
+                continue;
+            };
+            let first = rest.split(sep).next().unwrap_or(rest);
+            groups
+                .entry(format!("{prefix}{first}"))
+                .or_default()
+                .push(m);
+        }
+        let largest = groups.iter().max_by_key(|(_, ms)| ms.len());
+        let largest = largest.map(|(g, ms)| (format!("{g}{sep}"), ms.len()));
+        for (group, ms) in groups {
+            for m in ms {
+                out.insert(m, group.clone());
+            }
+        }
+        match largest {
+            Some((g, n)) if n * 10 >= modules.len() * 6 && n > 1 => prefix = g,
+            _ => return out,
+        }
+    }
+}
+
+/// The words of a name, as the `word` fact has them, numbers aside.
+fn words(name: &str) -> Vec<String> {
+    let mut out = grasp_link::words(name);
+    out.retain(|w| !w.starts_with(|c: char| c.is_ascii_digit()));
+    out
+}
+
+/// The part of the codebase that all of `importers` are in and that is named for `package`.
+fn named_for(package: &str, importers: &BTreeSet<&str>, sep: char) -> Option<String> {
+    // Too many packages and modules have these in their names for them to mean anything.
+    const VAGUE: [&str; 14] = [
+        "api", "client", "com", "core", "github", "go", "io", "js", "lib", "node", "py", "python",
+        "sdk", "utils",
+    ];
+    const SETTINGS: [&str; 5] = ["settings", "config", "dotenv", "env", "configuration"];
+    let mut wanted = words(package);
+    wanted.retain(|w| !VAGUE.contains(&w.as_str()));
+    if wanted.iter().any(|w| SETTINGS.contains(&w.as_str())) {
+        wanted.extend(SETTINGS.map(str::to_string));
+    }
+    let mut all = importers.iter().map(|m| m.split(sep));
+    let mut common: Vec<&str> = all.next()?.collect();
+    for parts in all {
+        let same = common.iter().zip(parts).take_while(|(a, b)| *a == b);
+        let n = same.count();
+        common.truncate(n);
+    }
+    let named = |part: &&str| words(part).iter().any(|w| wanted.contains(w));
+    let last = common.iter().rposition(named)?;
+    Some(common[..=last].join(&sep.to_string()))
 }
 
 fn sorted(set: Set) -> Vec<String> {
@@ -148,7 +211,6 @@ impl<'t> Code<'t> {
         }
         let area = by_lang.iter().flat_map(|(l, ms)| areas(ms, separator(l)));
         Code {
-            named: modules.iter().map(|r| (&*r[0], &*r[1])).collect(),
             area: area.collect(),
             inside: inside.iter().map(|r| (&*r[0], &*r[1])).collect(),
             lang,
@@ -167,20 +229,9 @@ impl<'t> Code<'t> {
         own >= has
     }
 
-    /// `first`, and the other languages of the modules that are `of` something.
-    fn languages(&self, first: &str, of: impl Fn(&str, char) -> bool) -> Vec<String> {
-        let mut out = vec![first.to_string()];
-        for (m, lang) in &self.named {
-            if out.iter().all(|l| l != lang) && of(m, separator(lang)) {
-                out.push(lang.to_string());
-            }
-        }
-        out
-    }
-
     /// Areas that many others import and that import next to none.
     fn layers(&self) -> Vec<Layer> {
-        let mut to: BTreeMap<&str, (Set, usize, &str)> = BTreeMap::new();
+        let mut to: BTreeMap<&str, (Set, usize)> = BTreeMap::new();
         let mut from: BTreeMap<&str, Set> = BTreeMap::new();
         for (m, n) in &self.inside {
             let (Some(a), Some(b)) = (self.area.get(m), self.area.get(n)) else {
@@ -190,13 +241,14 @@ impl<'t> Code<'t> {
                 let users = to.entry(b).or_default();
                 users.0.insert(a.clone());
                 users.1 += 1;
-                users.2 = self.lang[n];
                 from.entry(a).or_default().insert(b.clone());
             }
         }
         let mut out = vec![];
-        for (area, (users, imports, lang)) in to {
+        for (area, (users, imports)) in to {
             let may = from.get(area).cloned().unwrap_or_default();
+            let lang = self.area.iter().find(|(_, a)| *a == area);
+            let lang = lang.map_or("", |(m, _)| self.lang[m]);
             // Few imports, all from what is as basic: it may not import what imports it.
             let basic = users.len() >= 4 && may.len() * 4 <= users.len() && imports >= 8;
             let parts = || {
@@ -207,10 +259,7 @@ impl<'t> Code<'t> {
             if basic && may.is_disjoint(&users) && parts() {
                 out.push(Layer {
                     area: area.into(),
-                    langs: self.languages(lang, |m, sep| {
-                        let below = m.strip_prefix(area);
-                        below.is_some_and(|b| b.is_empty() || b.starts_with(sep))
-                    }),
+                    lang: lang.into(),
                     may: sorted(may),
                     used_by: users.len(),
                 });
@@ -222,27 +271,20 @@ impl<'t> Code<'t> {
 
     /// Packages that are imported only by a part named for them, which others go through.
     fn gateways(&self, outside: &'t Table) -> Vec<Gateway> {
+        let first = |(m, l): (&&'t str, &&str)| m.split(separator(l)).next().unwrap_or(m);
+        let own: BTreeSet<&str> = self.lang.iter().map(first).collect();
         let mut by: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
-        for r in outside.iter().filter(|r| !r[1].starts_with('_')) {
+        for r in outside
+            .iter()
+            .filter(|r| !own.contains(&*r[1]) && !r[1].starts_with('_'))
+        {
             if let Some(lang) = self.lang.get(&*r[0]) {
                 by.entry((lang, &r[1])).or_default().insert(&r[0]);
             }
         }
-        let own = self.lang.iter().map(|(m, l)| (*l, first(m, separator(l))));
-        let own: BTreeSet<(&str, &str)> = own.collect();
         let mut out = vec![];
         for ((lang, package), importers) in by {
             let sep = separator(lang);
-            // An import in Go names all of the path. What begins with a host is a whole module by
-            // now, and one that is this one cannot go through a part of itself.
-            let top = first(package, sep);
-            let name = match lang == "go" && !top.contains('.') {
-                true => top,
-                false => package,
-            };
-            if own.contains(&(lang, name)) {
-                continue;
-            }
             let Some(through) = named_for(package, &importers, sep) else {
                 continue;
             };
@@ -268,11 +310,11 @@ impl<'t> Code<'t> {
     /// Base classes with a word in their name that ends the name of every class made from them.
     fn endings(&self, derived: &'t Table) -> Vec<Ending> {
         let mut by_base: BTreeMap<&str, BTreeMap<&str, BTreeSet<&str>>> = BTreeMap::new();
-        let mut within: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut langs: BTreeMap<&str, &str> = BTreeMap::new();
         for r in derived {
             let words = by_base.entry(&r[1]).or_default();
             words.entry(&r[2]).or_default().insert(&r[0]);
-            within.entry(&r[1]).or_default().insert(&r[3]);
+            langs.insert(&r[1], self.lang.get(&*r[3]).copied().unwrap_or_default());
         }
         let mut found = vec![];
         for (base, by_word) in by_base {
@@ -294,13 +336,10 @@ impl<'t> Code<'t> {
         let mut out = vec![];
         for (base, word, cs) in found {
             if cs.intersection(&named).count() * 2 < cs.len() && out.len() < MOST {
-                let modules = &within[base];
-                let lang = modules.iter().find_map(|m| self.lang.get(m));
-                let lang = lang.copied().unwrap_or_default();
                 out.push(Ending {
                     base: base.into(),
                     word: word.into(),
-                    langs: self.languages(lang, |m, _| modules.contains(m)),
+                    lang: langs[base].into(),
                     classes: cs.len(),
                 });
                 named.extend(cs);
@@ -348,6 +387,41 @@ mod tests {
     fn table(rows: &[&[&str]]) -> Table {
         let row = |r: &&[&str]| r.iter().map(|s| s.to_string()).collect();
         rows.iter().map(row).collect()
+    }
+
+    #[test]
+    fn words_are_split_as_facts_have_them() {
+        assert_eq!(words("RedisStore_v2"), ["redis", "store", "v"]);
+        assert_eq!(words("next-auth"), ["next", "auth"]);
+        assert_eq!(words("HTTPClient"), ["http", "client"]);
+    }
+
+    #[test]
+    fn areas_start_where_modules_differ() {
+        let modules = BTreeSet::from(["app.a.x", "app.a.y", "app.b", "app.c.z", "setup"]);
+        let areas = areas(&modules, '.');
+        let of = |m: &str| areas[m].as_str();
+        assert_eq!(
+            [of("app.a.x"), of("app.b"), of("setup")],
+            ["app.a", "app.b", "setup"]
+        );
+    }
+
+    #[test]
+    fn a_gateway_is_named_for_its_package() {
+        let of = |package: &str, importers: &[&str]| {
+            named_for(package, &importers.iter().copied().collect(), '.')
+        };
+        assert_eq!(
+            of("redis", &["app.redis.a", "app.redis.b"]),
+            Some("app.redis".into())
+        );
+        assert_eq!(of("redis", &["app.redis.a", "app.jobs"]), None);
+        assert_eq!(
+            of("pydantic_settings", &["app.config"]),
+            Some("app.config".into())
+        );
+        assert_eq!(of("api_client", &["app.client"]), None);
     }
 
     #[test]

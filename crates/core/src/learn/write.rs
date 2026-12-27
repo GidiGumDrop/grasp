@@ -5,7 +5,6 @@ use super::example::{self, Example};
 use super::{Confined, Ending, Gateway, Layer, Learned};
 use crate::language::globs;
 use crate::style::count;
-use std::collections::BTreeSet;
 use std::fmt::Write;
 
 const LAYERS: &str = include_str!("rules/layers.lp");
@@ -50,19 +49,6 @@ pub struct Written {
 
 fn quoted(s: &str) -> String {
     grasp_link::q(s)
-}
-
-/// `text` with `rule` said to apply to files of these languages, not to all: an agent that reads the
-/// rules for a Go file has no use for what holds in TypeScript.
-fn for_languages<'l>(rule: &str, text: &str, langs: impl Iterator<Item = &'l String>) -> String {
-    let langs: BTreeSet<&String> = langs.collect();
-    let globs = langs.into_iter().flat_map(|l| globs(l));
-    let applies = |glob: &str| format!("applies({}, {}).\n", quoted(rule), quoted(glob));
-    text.replacen(
-        &applies("*"),
-        &globs.map(|g| applies(g)).collect::<String>(),
-        1,
-    )
 }
 
 /// `a, b and 3 more`.
@@ -139,7 +125,11 @@ impl Written {
             })
             .collect::<Vec<_>>()
             .join("; ");
-        let text = for_languages(rule, text, found.iter().map(|c| &c.lang));
+        // It finds nothing in other languages, so an agent that edits those need not read it.
+        let applies = |glob: &str| format!("applies({}, {}).\n", quoted(rule), quoted(glob));
+        let files = found.iter().flat_map(|c| globs(&c.lang));
+        let files: String = files.map(|glob| applies(glob)).collect();
+        let text = text.replacen(&applies("*"), &files, 1);
         self.add(rule, says, &facts, &format!("{text}\n{rest}"), guide);
     }
 }
@@ -177,8 +167,7 @@ impl Written {
                 )
             })
             .collect::<Vec<_>>();
-        let text = for_languages("layers", LAYERS, layers.iter().flat_map(|x| &x.langs));
-        self.add("layers", says, &facts, &text, paths.join(". "));
+        self.add("layers", says, &facts, LAYERS, paths.join(". "));
         self.examples.extend(example::layer(first));
     }
 
@@ -232,12 +221,13 @@ impl Written {
                 )
             })
             .collect::<Vec<_>>();
-        let text = for_languages(
+        self.add(
             "class-names",
+            some(&names),
+            &facts,
             CLASS_NAMES,
-            endings.iter().flat_map(|x| &x.langs),
+            guide.join("; "),
         );
-        self.add("class-names", some(&names), &facts, &text, guide.join("; "));
         self.examples.extend(example::ending(first));
     }
 }
@@ -274,7 +264,7 @@ mod tests {
         let lang = "python".to_owned();
         let learned = Learned {
             layers: vec![Layer {
-                langs: vec![lang.clone()],
+                lang: lang.clone(),
                 area: "domain".into(),
                 may: vec!["model".into()],
                 used_by: 5,
@@ -286,7 +276,7 @@ mod tests {
                 used_by: 3,
             }],
             endings: vec![Ending {
-                langs: vec![lang.clone()],
+                lang: lang.clone(),
                 base: "app.BaseEvent".into(),
                 word: "event".into(),
                 classes: 10,
