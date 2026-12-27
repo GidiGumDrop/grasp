@@ -273,6 +273,35 @@ fn what_is_only_called_like_a_package_does_not_take_its_gateway() {
         learned(&t)
     );
 
+    // One of several modules of a host, where all of them have one package's name.
+    let platform = "git.example.com/platform";
+    let t = go_programs(&format!("{platform}/shop"));
+    wrap(
+        &t,
+        &format!("{platform}/shop"),
+        "platform_client",
+        &format!("{platform}/sdk"),
+    );
+    init(&t);
+    assert!(!learned(&t).contains("gateway("), "{}", learned(&t));
+    let t = go_programs("shop");
+    wrap(&t, "shop", "platform_client", &format!("{platform}/sdk"));
+    t.write(
+        "telemetry/go.mod",
+        &format!("module {platform}/telemetry\n"),
+    );
+    t.write("telemetry/x.go", "package telemetry\n\nconst X = 1\n");
+    let text = format!(
+        "package platform_client\n\nimport \"{platform}/telemetry\"\n\nvar Z = telemetry.X\n"
+    );
+    t.write("internal/platform_client/more.go", &text);
+    init(&t);
+    assert!(
+        learned(&t).contains(&format!("gateway(\"{platform}\"")),
+        "{}",
+        learned(&t)
+    );
+
     // A test in another language.
     let t = TmpDir::new("first-redis");
     t.write("app/redis_store.py", "import redis\nX = redis.X\n");

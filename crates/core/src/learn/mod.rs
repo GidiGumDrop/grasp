@@ -106,14 +106,14 @@ pub fn learn(root: &Path, exclude: &[String]) -> Result<Learned, String> {
         ("outside", 2),
         ("derived", 4),
         ("does", 2),
-        ("local", 3),
+        ("go_import", 3),
         ("go_file", 2),
     ];
     let tables = ask(&rules::validate(text)?, &request, &asked)?;
-    let [modules, inside, outside, derived, does, local, files] = tables
+    let [modules, inside, outside, derived, does, imports, files] = tables
         .try_into()
         .map_err(|_| "a question was not answered".to_string())?;
-    let outside = packages::from_outside(outside, &local, &files);
+    let outside = packages::from_outside(outside, &imports, &files);
     let code = Code::new(&modules, &inside);
     Ok(Learned {
         layers: code.layers(),
