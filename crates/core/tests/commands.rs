@@ -360,7 +360,7 @@ fn what_did_not_change_is_not_new_whatever_the_rules_ask_of_one_revision() {
     run_git(t.path(), &["init", "-q"]);
     run_git(t.path(), &["add", "-A"]);
     run_git(t.path(), &["commit", "-qm", "Start"]);
-    for fact in ["call(At, F, _, _)", "element(At, F, _)"] {
+    for fact in ["call(At, F, C, N)", "element(At, F, S)"] {
         for asked in [
             "arg(At, _, str(\"none\")), call(At, F, _, _)",
             "flow(input(\"none\", _), _, _), def(F, _, _, At)",
