@@ -148,4 +148,5 @@ A useful first contribution is a small example where a rule gets the answer wron
 <p align="center">
   <a href="LICENSE">Apache 2.0</a> · <a href="NOTICE">Notices</a><br><br>
   <a href="https://www.tensorblock.co/mcp/servers/github-gidigumdrop-grasp-5aea3a9e"><img alt="Indexed on TensorBlock MCP Index" src="https://mcp-index.tensorblock.co/v1/servers/github-gidigumdrop-grasp-5aea3a9e/badge.svg"></a>
+  <a href="https://m8ven.ai/mcp/gidigumdrop-grasp-9fyx2g?s=readme"><img alt="M8ven Score" src="https://m8ven.ai/badge/mcp/gidigumdrop-grasp-9fyx2g?v=aac7c0e152866d3e4d42c496548904af"></a>
 </p>
