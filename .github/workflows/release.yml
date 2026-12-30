@@ -157,17 +157,19 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
-      - name: Publish @grasp-rules/cli
+      - name: Publish @grasp-code/cli
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TOKEN_SECRET: ${{ secrets.NPM_TOKEN }}
         run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "::notice::NPM_TOKEN is not configured; skipping npm publish of @grasp-rules/cli"
-            exit 0
-          fi
           cp LICENSE NOTICE packaging/npm/
           cd packaging/npm
-          npm publish --access public --provenance
+          if [ -n "$NPM_TOKEN_SECRET" ]; then
+            NODE_AUTH_TOKEN="$NPM_TOKEN_SECRET" npm publish --access public --provenance
+          else
+            # Uses npm OIDC Trusted Publishing once configured for release.yml on npmjs.com.
+            rm -f ~/.npmrc "${NPM_CONFIG_USERCONFIG:-}"
+            npm publish --access public --provenance
+          fi

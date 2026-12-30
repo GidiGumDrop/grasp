@@ -1,4 +1,4 @@
-"""Offline tests for Homebrew formula rendering and the @grasp-rules/cli npm wrapper."""
+"""Offline tests for Homebrew formula rendering and the @grasp-code/cli npm wrapper."""
 
 from __future__ import annotations
 

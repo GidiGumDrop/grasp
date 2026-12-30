@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Downloads and verifies the matching grasp release binary, caches it locally,
-// and forwards all CLI arguments. Intended for zero-install trials via `npx @grasp-rules/cli`.
+// and forwards all CLI arguments. Intended for zero-install trials via `npx @grasp-code/cli`.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";

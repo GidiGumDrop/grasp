@@ -18,13 +18,15 @@ automatically, enabling:
 brew install GidiGumDrop/tap/grasp
 ```
 
-## Zero-install npm wrapper (`@grasp-rules/cli`)
+## Zero-install npm wrapper (`@grasp-code/cli`)
 
-[packaging/npm/](npm/) holds the zero-dependency `@grasp-rules/cli` package so developers can run
-`npx @grasp-rules/cli scan` without installing into `~/.local/bin`. On first run, the wrapper
+[packaging/npm/](npm/) holds the zero-dependency `@grasp-code/cli` package so developers can run
+`npx @grasp-code/cli scan` without installing into `~/.local/bin`. On first run, the wrapper
 downloads the matching release tarball, verifies its SHA-256 against `SHA256SUMS.txt`, caches the
 binary under `~/.cache/grasp-cli`, and forwards all arguments and exit codes.
 
-When `NPM_TOKEN` is configured, the `publish-npm` job publishes `@grasp-rules/cli` with provenance
-after the GitHub Release succeeds. Keep `packaging/npm/package.json`'s `version` equal to
-`Cargo.toml` (enforced by CI and the `verify` release job).
+The `publish-npm` job publishes `@grasp-code/cli` with provenance after the GitHub Release
+succeeds. It uses `NPM_TOKEN` when configured (for the initial publish), and falls back to npm
+**Trusted Publishing (OIDC)** once `NPM_TOKEN` is removed and `GidiGumDrop/grasp` (`release.yml`)
+is added as a Trusted Publisher in the package's npm settings. Keep `packaging/npm/package.json`'s
+`version` equal to `Cargo.toml` (enforced by CI and the `verify` release job).

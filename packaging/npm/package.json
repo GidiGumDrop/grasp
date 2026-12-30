@@ -1,5 +1,5 @@
 {
-  "name": "@grasp-rules/cli",
+  "name": "@grasp-code/cli",
   "version": "0.8.1",
   "description": "Find repository conventions and enforce them as tested rules for coding agents and CI",
   "license": "Apache-2.0",
@@ -38,7 +38,7 @@
   "homepage": "https://github.com/GidiGumDrop/grasp#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/GidiGumDrop/grasp.git",
+    "url": "git+https://github.com/GidiGumDrop/grasp.git",
     "directory": "packaging/npm"
   },
   "bugs": {
