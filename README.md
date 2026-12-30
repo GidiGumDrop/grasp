@@ -48,16 +48,20 @@
 
 ## <img src="docs/brand/icons/terminal.svg" width="22" alt="">&nbsp;Try it in a repository
 
-On macOS or Linux (there is no Windows build), install with Homebrew or the release script, then
-preview what `grasp` discovers in your codebase without changing a single file:
+On macOS or Linux (there is no Windows build), preview what `grasp` discovers in your codebase
+without changing a single file:
 
 ```sh
-brew install GidiGumDrop/tap/grasp
-# or install to ~/.local/bin:
-# curl -fsSL https://raw.githubusercontent.com/GidiGumDrop/grasp/main/install.sh | sh
-
+# Zero-install trial via npm
 cd /path/to/your/project
+npx @grasp-code/cli scan
+
+# Or install permanently with Homebrew (macOS & Linux)
+brew install GidiGumDrop/tap/grasp
 grasp scan
+
+# Or install to ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/GidiGumDrop/grasp/main/install.sh | sh
 ```
 
 Running `grasp scan` on a repository (here, [hono](https://github.com/honojs/hono)) installs
