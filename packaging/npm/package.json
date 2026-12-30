@@ -1,6 +1,6 @@
 {
   "name": "@grasp-code/cli",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "Find repository conventions and enforce them as tested rules for coding agents and CI",
   "license": "Apache-2.0",
   "type": "module",

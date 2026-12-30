@@ -12,7 +12,7 @@ See [releases](https://github.com/GidiGumDrop/grasp/releases) for published buil
 | 0.6 · Claude Code plugin | First-class [Claude Code plugin](../plugin/) (`/grasp:setup`, `/grasp:rule`) plus the [directory variant](../plugin-directory/), keeping hooks scoped to the agent's own edits. |
 | 0.7 · Bash & first-run precision | [Bash extractor and built-in pack](bash.md) (unread downloads, unquoted `rm -r`, `local x=$(cmd)` masking failures), plus cleaner first-run convention discovery. |
 | 0.8 · Private-repo CI & JSX | Rich `$GITHUB_STEP_SUMMARY` reports and inline PR diff annotations in [action.yml](../action.yml) with only `contents: read` (no GHAS required); `base_branch` support and hooks that report only what the agent's branch broke, errors first; non-destructive JSON editing for `.claude/settings.json`; `grasp connect gitlab`; and TypeScript/JS JSX `element/3` + `attribute/3` facts. |
-| Next · Broad agent & framework reach | `grasp connect` for Cursor, Codex, Copilot and `.mcp.json`; Homebrew tap and `@grasp-code/cli` release automation; mainstream community packs (`nextjs`, `react`, `prisma`, `sqlalchemy`, `pytest`, `tokio`). |
+| 0.9 · Broad agent & framework reach | `grasp connect` for Cursor, Codex, Copilot and `.mcp.json`; Homebrew tap and `@grasp-code/cli` release automation; mainstream community packs (`nextjs`, `react`, `prisma`, `sqlalchemy`, `pytest`, `tokio`). |
 
 ## Good first contributions
 

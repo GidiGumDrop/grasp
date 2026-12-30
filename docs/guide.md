@@ -264,9 +264,9 @@ private repositories and fork pull requests without GitHub Advanced Security. SA
 is optional (`sarif-file`). Use a published tag for both the action and the binary.
 
 ```yaml
-- uses: GidiGumDrop/grasp@v0.8.1
+- uses: GidiGumDrop/grasp@v0.9.0
   with:
-    version: v0.8.1
+    version: v0.9.0
     base: origin/main
     sarif-file: grasp.sarif
 ```
