@@ -52,8 +52,9 @@ On macOS or Linux (there is no Windows build), preview what `grasp` discovers in
 without changing a single file:
 
 ```sh
-# Zero-install trial via npm
 cd /path/to/your/project
+
+# Zero-install trial via npm
 npx @grasp-code/cli scan
 
 # Or install permanently with Homebrew (macOS & Linux)
@@ -62,6 +63,7 @@ grasp scan
 
 # Or install to ~/.local/bin
 curl -fsSL https://raw.githubusercontent.com/GidiGumDrop/grasp/main/install.sh | sh
+grasp scan
 ```
 
 Running `grasp scan` on a repository (here, [hono](https://github.com/honojs/hono)) installs
