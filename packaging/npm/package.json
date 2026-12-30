@@ -5,7 +5,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "bin": {
-    "grasp": "./bin/grasp.mjs"
+    "grasp": "bin/grasp.mjs"
   },
   "files": [
     "bin/grasp.mjs",

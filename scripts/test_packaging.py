@@ -92,6 +92,7 @@ class NpmWrapperTests(unittest.TestCase):
         self.assertIsNotNone(match)
         pkg = json.loads((ROOT / "packaging/npm/package.json").read_text(encoding="utf-8"))
         self.assertEqual(pkg["version"], match.group(1))
+        self.assertEqual(pkg["bin"]["grasp"], "bin/grasp.mjs")
 
     def test_npm_wrapper_verifies_caches_and_forwards_args(self):
         if shutil.which("node") is None:
