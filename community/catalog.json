@@ -32,7 +32,7 @@
       ],
       "git": "https://github.com/GidiGumDrop/grasp",
       "dir": "community/packs/nextjs",
-      "sha256": "ba2e645a551adece7fec466796f93002886885eda3783b317a055362d434961b"
+      "sha256": "7ea3b2df0b00ad12fa6af55eb85f2b14cce3c4b65fa62f537e5eb3e4c8ea04f3"
     },
     {
       "name": "prisma",
@@ -43,7 +43,7 @@
       ],
       "git": "https://github.com/GidiGumDrop/grasp",
       "dir": "community/packs/prisma",
-      "sha256": "73106cb68f41365459cf3163cc1856f32b627dc9270e5e52e4e0f32377737c45"
+      "sha256": "ac42934c01b26fb11ebf8516509e2ecfe61c3ab97ebf4f56734a049eaa661a89"
     },
     {
       "name": "pytest",
@@ -54,7 +54,7 @@
       ],
       "git": "https://github.com/GidiGumDrop/grasp",
       "dir": "community/packs/pytest",
-      "sha256": "55240fd672454d87c786e8f46f8117ade1a0902b0ae1f89d06ee27278ea09c2c"
+      "sha256": "ce0ed31cb683c3f84c5a1badc73f4ac1e4cc00f7e8fe6d228a592dde657ed29e"
     },
     {
       "name": "react",
@@ -109,7 +109,7 @@
       ],
       "git": "https://github.com/GidiGumDrop/grasp",
       "dir": "community/packs/tokio",
-      "sha256": "f085acb833563043d3dd4da0a605bb12576948e425a9bfd7873299721d297622"
+      "sha256": "10b7c8529257fa9bd8392a69f6a055c9db4492921370ac74b455a8d0e4eff7e2"
     }
   ]
 }

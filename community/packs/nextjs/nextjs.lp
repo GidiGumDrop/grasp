@@ -26,9 +26,11 @@ applies("nextjs-no-head-in-app-router", "*.tsx").
 applies("nextjs-no-head-in-app-router", "*.js").
 applies("nextjs-no-head-in-app-router", "*.jsx").
 
+nextjs_app_dir(M) :- within(M, "app"), M != "app".
+nextjs_app_dir(M) :- within(M, "src/app"), M != "src/app".
 scope("nextjs-no-head-in-app-router", M) :- module(M, _, _).
 violation("nextjs-no-head-in-app-router", M, at(P,L,N)) :-
-    module(M, P, typescript), segment(M, "app"), nextjs_code(P),
+    module(M, P, typescript), nextjs_app_dir(M), nextjs_code(P),
     import_source(M, ("next/head";"next/document"), at(P,L,N)).
 
 rule("nextjs-no-img-element", warn).

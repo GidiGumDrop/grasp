@@ -2,6 +2,7 @@
 //! what it did.
 
 mod ci;
+mod editors;
 
 pub use ci::main_branch;
 
@@ -34,8 +35,8 @@ fn does(target: &str) -> &'static str {
     }
 }
 
-const MARK: &str = "<!-- grasp -->";
-const SECTION: &str = "\
+pub(super) const MARK: &str = "<!-- grasp -->";
+pub(super) const SECTION: &str = "\
 <!-- grasp -->
 ## Code rules
 
@@ -45,30 +46,6 @@ The rules for this codebase are in `.grasp/`, and grasp checks them.
 - After you edit, run `grasp check --base auto`. Fix the code, not the rules.
 - Leave `.grasp/baseline.lp` alone: a human decides what is accepted. If a rule is wrong, change
   it together with an example that shows the case, and say so.
-";
-
-const CURSOR_RULE: &str = "\
----
-description: Enforce repository code rules checked by grasp
-alwaysApply: true
----
-
-<!-- grasp -->
-## Code rules
-
-The rules for this codebase are in `.grasp/`, and grasp checks them.
-
-- Before you edit a file, read its rules with `grasp spec --path FILE --compact` (or the `grasp_spec` MCP tool)
-- After you edit, run `grasp check --base auto` (or the `grasp_check` MCP tool). Fix the code, not the rules.
-- Leave `.grasp/baseline.lp` alone: a human decides what is accepted. If a rule is wrong, change
-  it together with an example that shows the case, and say so.
-";
-
-const CODEX_MCP_HEADER: &str = "[mcp_servers.grasp]";
-const CODEX_MCP: &str = "\
-[mcp_servers.grasp]
-command = \"grasp\"
-args = [\"mcp\"]
 ";
 
 /// What came of connecting something.
@@ -104,11 +81,11 @@ pub fn run(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
     for t in &a.names {
         let done = match t.as_str() {
             "claude" => claude(root)?,
-            "cursor" => cursor(root)?,
-            "codex" => codex(root)?,
-            "copilot" => copilot(root)?,
+            "cursor" => editors::cursor(root)?,
+            "codex" => editors::codex(root)?,
+            "copilot" => editors::copilot(root)?,
             "agents" => agents(agents_file(root))?,
-            "mcp" => mcp(root)?,
+            "mcp" => editors::mcp(root)?,
             "git" => ci::git(root)?,
             "github" => ci::github(a, root)?,
             _ => ci::gitlab(a, root)?,
@@ -134,7 +111,7 @@ pub(super) fn read(path: &Path) -> String {
 
 /// The text of a file that is to be written anew, or nothing when there is none. One that cannot
 /// be read is left alone: it would lose what is in it.
-fn text_of(path: &Path) -> Result<String, Failure> {
+pub(super) fn text_of(path: &Path) -> Result<String, Failure> {
     match std::fs::read_to_string(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             let e = format!("cannot read {}: {e}", short(path));
@@ -174,26 +151,6 @@ fn agents_file(root: &Path) -> PathBuf {
     }
 }
 
-fn cursor_rule_file(root: &Path) -> PathBuf {
-    root.join(".cursor/rules/grasp.mdc")
-}
-
-fn cursor_mcp_file(root: &Path) -> PathBuf {
-    root.join(".cursor/mcp.json")
-}
-
-fn codex_config_file(root: &Path) -> PathBuf {
-    root.join(".codex/config.toml")
-}
-
-fn copilot_file(root: &Path) -> PathBuf {
-    top(root).0.join(".github/copilot-instructions.md")
-}
-
-fn mcp_file(root: &Path) -> PathBuf {
-    root.join(".mcp.json")
-}
-
 /// The repository `root` is in, and where in it that is.
 pub(super) fn top(root: &Path) -> (PathBuf, String) {
     let within = source::git(root, &["rev-parse", "--show-prefix"]).unwrap_or_default();
@@ -213,26 +170,14 @@ pub fn on(root: &Path) -> impl Iterator<Item = &'static str> {
     TARGETS.into_iter().filter(|t| connected(root, t))
 }
 
-fn has_mcp_server(path: &Path) -> bool {
-    json_parse::parse(&read(path))
-        .ok()
-        .and_then(|v| v.get("mcpServers")?.get("grasp").cloned())
-        .is_some()
-}
-
 fn connected(root: &Path, target: &str) -> bool {
     match target {
         "claude" => read(&settings(root)).contains("grasp hook"),
-        "cursor" => {
-            read(&cursor_rule_file(root)).contains(MARK) && has_mcp_server(&cursor_mcp_file(root))
-        }
-        "codex" => {
-            read(&root.join("AGENTS.md")).contains(MARK)
-                && read(&codex_config_file(root)).contains(CODEX_MCP_HEADER)
-        }
-        "copilot" => read(&copilot_file(root)).contains(MARK),
+        "cursor" => editors::cursor_connected(root),
+        "codex" => editors::codex_connected(root),
+        "copilot" => editors::copilot_connected(root),
         "agents" => read(&agents_file(root)).contains(MARK),
-        "mcp" => has_mcp_server(&mcp_file(root)),
+        "mcp" => editors::mcp_connected(root),
         "git" => ci::git_connected(root),
         "gitlab" => ci::gitlab_connected(root),
         _ => ci::github_connected(root),
@@ -240,7 +185,7 @@ fn connected(root: &Path, target: &str) -> bool {
 }
 
 /// Append `section` to `file` when `mark` is not there yet.
-fn append_section(file: PathBuf, mark: &str, section: &str) -> Result<Done, Failure> {
+pub(super) fn append_section(file: PathBuf, mark: &str, section: &str) -> Result<Done, Failure> {
     let old = text_of(&file)?;
     if old.contains(mark) {
         return Ok(Done::Already);
@@ -255,39 +200,12 @@ fn append_section(file: PathBuf, mark: &str, section: &str) -> Result<Done, Fail
 }
 
 /// Tell agents about the rules in `file`.
-fn agents(file: PathBuf) -> Result<Done, Failure> {
+pub(super) fn agents(file: PathBuf) -> Result<Done, Failure> {
     append_section(file, MARK, SECTION)
 }
 
-fn object(items: Vec<(&str, Value)>) -> Value {
+pub(super) fn object(items: Vec<(&str, Value)>) -> Value {
     Value::Obj(items.into_iter().map(|(k, v)| (k.into(), v)).collect())
-}
-
-fn mcp_server_value() -> Value {
-    object(vec![
-        ("command", Value::Str("grasp".into())),
-        ("args", Value::Arr(vec![Value::Str("mcp".into())])),
-    ])
-}
-
-/// Add `"grasp": {"command": "grasp", "args": ["mcp"]}` under `mcpServers` in `file`.
-fn add_mcp_server(file: PathBuf) -> Result<Done, Failure> {
-    if has_mcp_server(&file) {
-        return Ok(Done::Already);
-    }
-    let old = text_of(&file)?;
-    let seed = match old.trim() {
-        "" => "{}\n",
-        _ => &old,
-    };
-    let Some(text) = json_edit::set(seed, &["mcpServers"], "grasp", mcp_server_value()) else {
-        return Ok(Done::ByHand(format!(
-            "cannot make sense of {}",
-            short(&file)
-        )));
-    };
-    write(&file, &text)?;
-    Ok(Done::Wrote(vec![file]))
 }
 
 /// What runs grasp where it is installed. The settings are shared, so elsewhere it does nothing.
@@ -370,53 +288,6 @@ fn claude(root: &Path) -> Result<Done, Failure> {
         true => Done::Already,
         false => Done::Wrote(wrote),
     })
-}
-
-fn cursor(root: &Path) -> Result<Done, Failure> {
-    let mut wrote = vec![];
-    match add_mcp_server(cursor_mcp_file(root))? {
-        Done::ByHand(msg) => return Ok(Done::ByHand(msg)),
-        Done::Wrote(files) => wrote.extend(files),
-        Done::Already => {}
-    }
-    let rule = cursor_rule_file(root);
-    if !read(&rule).contains(MARK) {
-        let old = text_of(&rule)?;
-        if old.is_empty() {
-            write(&rule, CURSOR_RULE)?;
-            wrote.push(rule);
-        } else if let Done::Wrote(files) = append_section(rule, MARK, SECTION)? {
-            wrote.extend(files);
-        }
-    }
-    Ok(match wrote.is_empty() {
-        true => Done::Already,
-        false => Done::Wrote(wrote),
-    })
-}
-
-fn codex(root: &Path) -> Result<Done, Failure> {
-    let mut wrote = vec![];
-    if let Done::Wrote(files) = agents(root.join("AGENTS.md"))? {
-        wrote.extend(files);
-    }
-    if let Done::Wrote(files) =
-        append_section(codex_config_file(root), CODEX_MCP_HEADER, CODEX_MCP)?
-    {
-        wrote.extend(files);
-    }
-    Ok(match wrote.is_empty() {
-        true => Done::Already,
-        false => Done::Wrote(wrote),
-    })
-}
-
-fn copilot(root: &Path) -> Result<Done, Failure> {
-    agents(copilot_file(root))
-}
-
-fn mcp(root: &Path) -> Result<Done, Failure> {
-    add_mcp_server(mcp_file(root))
 }
 
 #[cfg(test)]

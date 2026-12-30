@@ -2,7 +2,7 @@
 // Downloads and verifies the matching grasp release binary, caches it locally,
 // and forwards all CLI arguments. Intended for zero-install trials via `npx @grasp-code/cli`.
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -137,15 +137,30 @@ async function main() {
   const tag = resolveTag();
   const target = resolveTarget();
   const binPath = await ensureBinary(tag, target);
-  const child = spawnSync(binPath, process.argv.slice(2), { stdio: "inherit" });
-  if (child.error) {
-    throw child.error;
+  const child = spawn(binPath, process.argv.slice(2), { stdio: "inherit" });
+  const forward = (sig) => {
+    if (!child.killed) {
+      child.kill(sig);
+    }
+  };
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    process.on(sig, forward);
   }
-  if (child.signal) {
-    process.kill(process.pid, child.signal);
-    return;
-  }
-  process.exit(child.status ?? 1);
+  await new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("exit", (code, signal) => {
+      for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+        process.off(sig, forward);
+      }
+      if (signal) {
+        process.kill(process.pid, signal);
+        resolve();
+        return;
+      }
+      process.exitCode = code ?? 1;
+      resolve();
+    });
+  });
 }
 
 main().catch((err) => {

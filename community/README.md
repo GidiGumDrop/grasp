@@ -35,7 +35,7 @@ Each pack was run on open source projects, and every finding was read. These are
 | `django` | [bakerydemo](https://github.com/wagtail/bakerydemo/tree/b9db42707b62473786a4583d491ecb36aa327972) | none |
 | `go-http` | [hugo](https://github.com/gohugoio/hugo/tree/9d04fd0d58665d06511cdae29a53a075de33d32f) | 2: `commands/server.go:493` and `livereload/gen/main.go:26` |
 | `go-http` | [alertmanager](https://github.com/prometheus/alertmanager/tree/448acfea2e7a9ac15e4b2d678a7e5e6e552e1700), [whoami](https://github.com/traefik/whoami/tree/1ce75d01b6978863647da42557a707a479da3a51) | none |
-| `nextjs` | [taxonomy](https://github.com/shadcn-ui/taxonomy/tree/298a8857c7128a0d121e7f699dfd729f23b3966d) | 2: unawaited `headers().get(...)` in `app/api/webhooks/stripe/route.ts:10`, and raw `<img>` in `components/mdx-components.tsx:100` |
+| `nextjs` | [taxonomy](https://github.com/shadcn-ui/taxonomy/tree/298a8857c7128a0d121e7f699dfd729f23b3966d) | 2: synchronous `headers().get(...)` (Next.js 13 codebase; breaks on Next.js 15+) in `app/api/webhooks/stripe/route.ts:10`, and raw `<img>` in `components/mdx-components.tsx:100` |
 | `nextjs` | [commerce](https://github.com/vercel/commerce/tree/f7521d57d29f0eb3d23c1399cf9bb299d61fcd21) | none |
 | `prisma` | [prisma-examples](https://github.com/prisma/prisma-examples/tree/a39404ce1913bd81f99e1629f561343487743aeb) | 2: interpolated `$executeRawUnsafe` in `orm/postgis-express/prisma/test-environment.js:34` and `:66` |
 | `prisma` | [taxonomy](https://github.com/shadcn-ui/taxonomy/tree/298a8857c7128a0d121e7f699dfd729f23b3966d) | none |

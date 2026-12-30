@@ -956,4 +956,30 @@ fn connecting_cursor_codex_copilot_and_mcp_preserves_existing_files() {
     assert_eq!(code, 0, "{bad}");
     assert!(bad.contains("Not done mcp"), "{bad}");
     assert_eq!(read(".mcp.json"), "// comment\n{}");
+
+    // Wrong-typed MCP entry is not treated as connected.
+    t.write(".mcp.json", "{\"mcpServers\": {\"grasp\": null}}\n");
+    let (code, bad_type) = run_lib(&["connect", "mcp"]);
+    assert_eq!(code, 0, "{bad_type}");
+    assert!(bad_type.contains("Not done mcp"), "{bad_type}");
+
+    // Codex ignores commented headers, recognizes quoted table keys, and leaves inline tables alone.
+    t.write(".codex/config.toml", "# [mcp_servers.grasp]\n");
+    let (code, added_codex) = run_lib(&["connect", "codex"]);
+    assert_eq!(code, 0, "{added_codex}");
+    assert!(added_codex.contains("Connected codex"), "{added_codex}");
+    t.write(
+        ".codex/config.toml",
+        "[mcp_servers.\"grasp\"]\ncommand = \"grasp\"\n",
+    );
+    let (code, quoted_codex) = run_lib(&["connect", "codex"]);
+    assert_eq!(code, 0, "{quoted_codex}");
+    assert!(quoted_codex.contains("connected already"), "{quoted_codex}");
+    t.write(
+        ".codex/config.toml",
+        "mcp_servers = { other = { command = \"x\" } }\n",
+    );
+    let (code, inline_codex) = run_lib(&["connect", "codex"]);
+    assert_eq!(code, 0, "{inline_codex}");
+    assert!(inline_codex.contains("Not done codex"), "{inline_codex}");
 }
