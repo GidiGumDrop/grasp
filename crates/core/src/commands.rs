@@ -160,7 +160,7 @@ const START: [Command; 6] = [
     ),
     command(
         "connect",
-        "[claude] [git] [github] [gitlab] [agents]",
+        "[claude] [cursor] [codex] [copilot] [agents] [mcp] [git] [github] [gitlab]",
         "have your coding agent, git and CI run grasp",
         "Without a name it shows what is connected and changes nothing.",
         &[],

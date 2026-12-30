@@ -24,6 +24,50 @@
       "sha256": "047f1a6e193942dcf0201e9445b757bab6d4e4af7729ea4aadda03c74a674ab8"
     },
     {
+      "name": "nextjs",
+      "version": "1.0.0",
+      "summary": "Unawaited Next.js dynamic APIs, Pages Router imports in App Router, and raw img tags",
+      "languages": [
+        "typescript"
+      ],
+      "git": "https://github.com/GidiGumDrop/grasp",
+      "dir": "community/packs/nextjs",
+      "sha256": "7ea3b2df0b00ad12fa6af55eb85f2b14cce3c4b65fa62f537e5eb3e4c8ea04f3"
+    },
+    {
+      "name": "prisma",
+      "version": "1.0.0",
+      "summary": "Unsafe raw SQL from values and PrismaClient created inside functions",
+      "languages": [
+        "typescript"
+      ],
+      "git": "https://github.com/GidiGumDrop/grasp",
+      "dir": "community/packs/prisma",
+      "sha256": "ac42934c01b26fb11ebf8516509e2ecfe61c3ab97ebf4f56734a049eaa661a89"
+    },
+    {
+      "name": "pytest",
+      "version": "1.0.0",
+      "summary": "Overly broad pytest.raises(Exception) and real time.sleep calls in tests",
+      "languages": [
+        "python"
+      ],
+      "git": "https://github.com/GidiGumDrop/grasp",
+      "dir": "community/packs/pytest",
+      "sha256": "ce0ed31cb683c3f84c5a1badc73f4ac1e4cc00f7e8fe6d228a592dde657ed29e"
+    },
+    {
+      "name": "react",
+      "version": "1.0.0",
+      "summary": "Raw HTML injection in JSX and blank-target links without rel",
+      "languages": [
+        "typescript"
+      ],
+      "git": "https://github.com/GidiGumDrop/grasp",
+      "dir": "community/packs/react",
+      "sha256": "c2b01b569785c419097712423f239ca3c4ae3958264e5415e305ba65d697ea48"
+    },
+    {
       "name": "react-19",
       "version": "1.0.0",
       "summary": "calls that React 19 removed",
@@ -44,6 +88,28 @@
       "git": "https://github.com/GidiGumDrop/grasp",
       "dir": "community/packs/requests",
       "sha256": "e829398347b6ac1aa2eb2abb782a2b077ad92e56ff2c8bc94106c4e5fa67684d"
+    },
+    {
+      "name": "sqlalchemy",
+      "version": "1.0.0",
+      "summary": "SQLAlchemy text() built from values and echo=True left enabled on engines",
+      "languages": [
+        "python"
+      ],
+      "git": "https://github.com/GidiGumDrop/grasp",
+      "dir": "community/packs/sqlalchemy",
+      "sha256": "4e826574443d717a94e3287f6f3b11446706f051722194300ffb2d40168693aa"
+    },
+    {
+      "name": "tokio",
+      "version": "1.0.0",
+      "summary": "Runtime block_on inside async functions and unbounded mpsc channels",
+      "languages": [
+        "rust"
+      ],
+      "git": "https://github.com/GidiGumDrop/grasp",
+      "dir": "community/packs/tokio",
+      "sha256": "10b7c8529257fa9bd8392a69f6a055c9db4492921370ac74b455a8d0e4eff7e2"
     }
   ]
 }

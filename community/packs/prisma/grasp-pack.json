@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "prisma",
+  "version": "1.0.0",
+  "summary": "Unsafe raw SQL from values and PrismaClient created inside functions",
+  "license": "Apache-2.0",
+  "languages": ["typescript"],
+  "grasp": ">=0.5.0"
+}

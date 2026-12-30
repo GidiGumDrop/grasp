@@ -46,10 +46,107 @@
   <a href="docs/demo/grasp.mp4">Watch in 1080p with sound</a> · <a href="docs/demo/">Reproduce the example</a>
 </p>
 
+## <img src="docs/brand/icons/terminal.svg" width="22" alt="">&nbsp;Try it in a repository
+
+On macOS or Linux (there is no Windows build), install with Homebrew or the release script, then
+preview what `grasp` discovers in your codebase without changing a single file:
+
+```sh
+brew install GidiGumDrop/tap/grasp
+# or install to ~/.local/bin:
+# curl -fsSL https://raw.githubusercontent.com/GidiGumDrop/grasp/main/install.sh | sh
+
+cd /path/to/your/project
+grasp scan
+```
+
+Running `grasp scan` on a repository (here, [hono](https://github.com/honojs/hono)) installs
+language-appropriate checks, discovers conventions the codebase already follows, and replays
+recent Git history to show which past commits the rules would have caught:
+
+```text
+Read 429 files of TypeScript
+
+Rules that hold anywhere
+  tests         deleted, skipped, weakened and empty tests
+  errors        errors that disappear
+  security      shell injection, eval, unsafe pickles, guessable tokens
+  async         missing await, blocking calls in async code
+  cleanup       unused and duplicated functions, breakpoints, todo!()
+
+Learned from this code, which already does it
+  layers        src/router imports nothing built on it
+  processes     only in build/release-adapter
+  prints        only in build/release-adapter, src/helper/dev, src/jsx/streaming and 2 more
+
+Found today
+  error    no-shell-injection       2  build/release-adapter.ts:22
+  error    no-missing-await         4  src/helper/streaming/sse.ts:98
+  error    no-swallowed-errors      6  adapters/ant/src/serve-static.ts:23
+  warning  no-unused-functions      1  src/jsx/jsx-runtime.ts:47
+  warning  tests-assert             1  src/hono.test.ts:579
+  warning  no-duplicate-functions   2  adapters/lambda-edge/src/handler.ts:247
+
+What these rules would have flagged
+  2 of the last 59 commits
+  ade16fe Merge pull request #5708 from honojs/v5 2 weeks ago
+    no-deleted-tests src/adapter/cloudflare-pages/conninfo.test.ts:5  it('Should return the client IP from cf-connecting-ip...
+    and 40 more
+  5704c75 fix(mount): keep the malformed path guard in the built output (#5675) 4 weeks ago
+    no-swallowed-errors src/utils/mount.ts:97  } catch {}
+```
+
+**You rarely need to write rules by hand.** `grasp init` generates rules from conventions your
+code already follows, `grasp learn --history` suggests rules from mistakes commits kept fixing,
+`grasp rule new` builds tested rules from templates, and coding agents can write rules for you
+via `/grasp:rule` or `grasp facts`.
+
+You can also [download a release](https://github.com/GidiGumDrop/grasp/releases) or build a checkout with
+`cargo install --locked --path crates/core`. Don't install by name from a registry: `grasp`, `grasp-core` and
+`grasp-cli` on crates.io and unscoped `grasp` on npm are other projects.
+
+## <img src="docs/brand/icons/keep.svg" width="22" alt="">&nbsp;Keep the rules you want
+
+```sh
+grasp init                         # create .grasp/ and baseline existing findings
+grasp rules                        # review what will run
+grasp spec --path app/cart.py      # see the guidance an agent gets
+grasp check --base auto            # include changes such as a deleted test
+```
+
+Review the generated files before committing them. Edit any rule, or disable one with `off("rule-id").`
+in `.grasp/settings.lp`. Then connect your editor, coding agent, git and CI:
+
+```sh
+grasp connect claude git github    # Claude Code hooks, pre-commit, GitHub Actions
+grasp connect cursor               # .cursor/rules/grasp.mdc + .cursor/mcp.json
+grasp connect codex                # AGENTS.md + .codex/config.toml MCP server
+grasp connect copilot              # .github/copilot-instructions.md
+grasp connect mcp                  # .mcp.json stdio MCP server
+grasp connect agents gitlab        # AGENTS.md and a GitLab CI merge-request job
+```
+
+In Claude Code, hooks report only what the agent's own branch broke, errors first, without
+rewriting existing `.claude/settings.json` formatting. In GitHub Actions, [action.yml](action.yml)
+writes a Markdown step summary and inline PR annotations with only `contents: read` (works on
+private repositories and forks without GitHub Advanced Security; SARIF is optional).
+[How each target works](docs/guide.md#agents-git-and-ci).
+
+The [Claude Code plugin](plugin/) sets this up from inside a session:
+
+```
+/plugin install grasp --marketplace GidiGumDrop/grasp
+/grasp:setup
+```
+
+Add library-specific [community packs](community/README.md) (`nextjs`, `react`, `react-19`,
+`prisma`, `django`, `sqlalchemy`, `requests`, `pytest`, `go-http`, `tokio`) with `grasp pack add NAME`.
+
 ## <img src="docs/brand/icons/rule.svg" width="22" alt="">&nbsp;What a rule looks like
 
-In the demo, three modules use Redis through `app.redis_store`, and only that module imports `redis`.
-From that, `grasp init` writes this rule to `.grasp/learned.lp`:
+Under the hood, `grasp init` writes plain `.lp` files that both your coding agent and the checker
+read. In the demo above, three modules use Redis through `app.redis_store`, and only that module
+imports `redis`. From that, `grasp init` writes this rule to `.grasp/learned.lp`:
 
 ```prolog
 gateway("redis", "app.redis_store").  % 3 other modules go through it
@@ -76,51 +173,14 @@ error[gateways]: A package with a part of its own is used only through that part
   fix: Here, import redis only in app.redis_store. Call the part that wraps the package, and add there what is missing.
 ```
 
-## <img src="docs/brand/icons/terminal.svg" width="22" alt="">&nbsp;Try it in a repository
-
-On Linux or macOS, install the latest release to `~/.local/bin`. There is no Windows build.
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/GidiGumDrop/grasp/main/install.sh | sh
-cd /path/to/your/project
-grasp scan
-```
-
-`scan` previews the rules, shows what they find and replays recent commits. It leaves your working tree alone.
-
-You can also [download a release](https://github.com/GidiGumDrop/grasp/releases) or build a checkout with
-`cargo install --locked --path crates/core`. Don't install by name from a registry: `grasp`, `grasp-core` and
-`grasp-cli` on crates.io and `grasp` on npm are other projects.
-
-## <img src="docs/brand/icons/keep.svg" width="22" alt="">&nbsp;Keep the rules you want
-
-```sh
-grasp init                         # create .grasp/ and baseline existing findings
-grasp rules                        # review what will run
-grasp spec --path app/cart.py      # see the guidance an agent gets
-grasp check --base auto            # include changes such as a deleted test
-```
-
-Review the generated files before committing them. Edit any rule, or disable one with `off("rule-id").`
-in `.grasp/settings.lp`. Then `grasp connect claude git github` checks edits in Claude Code, commits and pull
-requests, `grasp connect gitlab` prints a job for merge requests, and `grasp connect agents` tells other
-agents about the rules. [How each one works](docs/guide.md#agents-git-and-ci).
-
-The [Claude Code plugin](plugin/) sets this up from inside a session:
-
-```
-/plugin install grasp --marketplace GidiGumDrop/grasp
-/grasp:setup
-```
-
 To write your own, run `grasp rule new` or see the [authoring guide](docs/authoring.md), [20 recipes](docs/cookbook.md),
 [playground](playground/), [community packs](docs/packs.md), [rules from Git history](docs/learning.md),
 [how shell scripts are read](docs/bash.md) and [fact reference](FACTS.md).
 
 ## <img src="docs/brand/icons/compare.svg" width="22" alt="">&nbsp;How is this different?
 
-grasp writes the first rules for you, and a rule can follow imports and calls from file to file.
-Often another tool is the better choice:
+grasp writes the first rules for you, and a rule can follow imports, calls, data flow and JSX
+elements from file to file. Often another tool is the better choice:
 
 - **An ordinary linter**, such as Ruff or ESLint, for common mistakes and style. It has many ready-made
   rules and can fix some problems itself. grasp does not replace it.

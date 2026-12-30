@@ -1,0 +1,47 @@
+{
+  "name": "@grasp-code/cli",
+  "version": "0.8.1",
+  "description": "Find repository conventions and enforce them as tested rules for coding agents and CI",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "grasp": "./bin/grasp.mjs"
+  },
+  "files": [
+    "bin/grasp.mjs",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "cpu": [
+    "arm64",
+    "x64"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "grasp",
+    "static-analysis",
+    "linter",
+    "coding-agents",
+    "claude-code",
+    "cursor",
+    "codex",
+    "mcp",
+    "conventions"
+  ],
+  "homepage": "https://github.com/GidiGumDrop/grasp#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GidiGumDrop/grasp.git",
+    "directory": "packaging/npm"
+  },
+  "bugs": {
+    "url": "https://github.com/GidiGumDrop/grasp/issues"
+  }
+}

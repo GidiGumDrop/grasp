@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "pytest",
+  "version": "1.0.0",
+  "summary": "Overly broad pytest.raises(Exception) and real time.sleep calls in tests",
+  "license": "Apache-2.0",
+  "languages": ["python"],
+  "grasp": ">=0.8.1"
+}

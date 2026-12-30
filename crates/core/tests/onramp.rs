@@ -315,7 +315,7 @@ fn connecting_adds_to_what_is_there() {
     let off = run_in(t.path(), &["connect"], "", 0);
     assert_eq!(
         off.lines().filter(|l| l.starts_with("off")).count(),
-        5,
+        9,
         "{off}"
     );
 
@@ -890,4 +890,96 @@ fn a_job_for_gitlab_is_printed() {
     t.write(".gitlab-ci.yml", job);
     let said = run_in(t.path(), &["connect", "gitlab"], "", 0);
     assert!(said.contains("connected already"), "{said}");
+}
+
+#[test]
+fn connecting_cursor_codex_copilot_and_mcp_preserves_existing_files() {
+    let t = project("connect-editors");
+    run_in(t.path(), &["init"], "", 0);
+    t.write(
+        ".cursor/mcp.json",
+        "{\n    \"mcpServers\": {\n        \"other\": {\"command\": \"x\"}\n    }\n}\n",
+    );
+    t.write(".codex/config.toml", "model = \"o3\"\n");
+    t.write(".github/copilot-instructions.md", "# Existing\n");
+    t.write(
+        ".mcp.json",
+        "{\n  \"mcpServers\": {\n    \"fs\": {\"command\": \"fs\"}\n  }\n}\n",
+    );
+
+    let run_lib = |args: &[&str]| {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let mut a = grasp_core::options::parse(&argv).ok().unwrap();
+        a.root = t.path().to_path_buf();
+        let mut out = vec![];
+        let code = grasp_core::connect::run(&a, &mut out).ok().unwrap();
+        (code, String::from_utf8(out).unwrap())
+    };
+    let (code, connected) = run_lib(&["connect", "cursor", "codex", "copilot", "mcp"]);
+    assert_eq!(code, 0, "{connected}");
+    assert!(connected.contains("Connected cursor"), "{connected}");
+    assert!(connected.contains("Connected codex"), "{connected}");
+    assert!(connected.contains("Connected copilot"), "{connected}");
+    assert!(connected.contains("Connected mcp"), "{connected}");
+
+    let read = |p: &str| std::fs::read_to_string(t.path().join(p)).unwrap();
+    let cursor_rule = read(".cursor/rules/grasp.mdc");
+    assert!(cursor_rule.contains("alwaysApply: true") && cursor_rule.contains("<!-- grasp -->"));
+    let cursor_mcp = read(".cursor/mcp.json");
+    assert!(cursor_mcp.contains("\"other\"") && cursor_mcp.contains("\"grasp\""));
+    let codex_cfg = read(".codex/config.toml");
+    assert!(codex_cfg.starts_with("model = \"o3\"\n\n[mcp_servers.grasp]"));
+    assert!(read("AGENTS.md").contains("<!-- grasp -->"));
+    let copilot = read(".github/copilot-instructions.md");
+    assert!(copilot.starts_with("# Existing\n\n<!-- grasp -->"));
+    let root_mcp = read(".mcp.json");
+    assert!(root_mcp.contains("\"fs\"") && root_mcp.contains("\"grasp\""));
+
+    let (code, again) = run_lib(&["connect", "cursor", "codex", "copilot", "mcp"]);
+    assert_eq!(code, 0, "{again}");
+    assert_eq!(again.matches("connected already").count(), 4, "{again}");
+
+    let (code, status) = run_lib(&["connect"]);
+    assert_eq!(code, 0, "{status}");
+    for name in ["cursor", "codex", "copilot", "agents", "mcp"] {
+        assert!(
+            status
+                .lines()
+                .any(|l| l.starts_with("on") && l.contains(name)),
+            "expected {name} on in\n{status}"
+        );
+    }
+
+    // Malformed MCP JSON is left alone instead of overwritten.
+    t.write(".mcp.json", "// comment\n{}");
+    let (code, bad) = run_lib(&["connect", "mcp"]);
+    assert_eq!(code, 0, "{bad}");
+    assert!(bad.contains("Not done mcp"), "{bad}");
+    assert_eq!(read(".mcp.json"), "// comment\n{}");
+
+    // Wrong-typed MCP entry is not treated as connected.
+    t.write(".mcp.json", "{\"mcpServers\": {\"grasp\": null}}\n");
+    let (code, bad_type) = run_lib(&["connect", "mcp"]);
+    assert_eq!(code, 0, "{bad_type}");
+    assert!(bad_type.contains("Not done mcp"), "{bad_type}");
+
+    // Codex ignores commented headers, recognizes quoted table keys, and leaves inline tables alone.
+    t.write(".codex/config.toml", "# [mcp_servers.grasp]\n");
+    let (code, added_codex) = run_lib(&["connect", "codex"]);
+    assert_eq!(code, 0, "{added_codex}");
+    assert!(added_codex.contains("Connected codex"), "{added_codex}");
+    t.write(
+        ".codex/config.toml",
+        "[mcp_servers.\"grasp\"]\ncommand = \"grasp\"\n",
+    );
+    let (code, quoted_codex) = run_lib(&["connect", "codex"]);
+    assert_eq!(code, 0, "{quoted_codex}");
+    assert!(quoted_codex.contains("connected already"), "{quoted_codex}");
+    t.write(
+        ".codex/config.toml",
+        "mcp_servers = { other = { command = \"x\" } }\n",
+    );
+    let (code, inline_codex) = run_lib(&["connect", "codex"]);
+    assert_eq!(code, 0, "{inline_codex}");
+    assert!(inline_codex.contains("Not done codex"), "{inline_codex}");
 }
