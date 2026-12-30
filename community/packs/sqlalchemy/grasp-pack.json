@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "sqlalchemy",
+  "version": "1.0.0",
+  "summary": "SQLAlchemy text() built from values and echo=True left enabled on engines",
+  "license": "Apache-2.0",
+  "languages": ["python"],
+  "grasp": ">=0.5.0"
+}

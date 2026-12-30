@@ -112,6 +112,26 @@ pub fn add(text: &str, path: &[&str], new: Vec<Value>) -> Option<String> {
         .then(|| append(text, at, &items))
 }
 
+/// `text` with `"key": value` added to the object that `path` leads to. What is missing on the
+/// way there is added. None when `text` is not JSON, or has something else in that place.
+pub fn set(text: &str, path: &[&str], key: &str, value: Value) -> Option<String> {
+    let there = |n: usize| span(text, &path[..n]);
+    let deep = (0..=path.len()).rev().find(|&n| there(n).is_some())?;
+    let at = there(deep)?;
+    let items = match path[deep..].split_first() {
+        None => vec![Item::Entry(key.to_string(), value)],
+        Some((next, below)) => {
+            let leaf = Value::Obj(vec![(key.to_string(), value)]);
+            let nest = |v, k: &&str| Value::Obj(vec![(k.to_string(), v)]);
+            let nested = below.iter().rev().fold(leaf, nest);
+            vec![Item::Entry(next.to_string(), nested)]
+        }
+    };
+    text[at.0..]
+        .starts_with('{')
+        .then(|| append(text, at, &items))
+}
+
 /// `text` with `new` wherever `path` leads to the text `old`. In `path`, `*` is every item of a list.
 pub fn replace(text: &str, path: &[&str], old: &str, new: &str) -> String {
     let mut out = text.to_string();
@@ -198,5 +218,26 @@ mod tests {
         // What is not JSON stays as it is.
         let commented = "{\n  // \"b\": \"old\"\n  \"a\": [{\"b\": \"old\"}]\n}\n";
         assert_eq!(put(commented), commented);
+    }
+
+    #[test]
+    fn entries_are_added_to_objects_without_rewriting_them() {
+        let server = parse(r#"{"command": "grasp", "args": ["mcp"]}"#).unwrap();
+        let added = set("{}\n", &["mcpServers"], "grasp", server.clone()).unwrap();
+        let parsed = parse(&added).unwrap();
+        let grasp = parsed.get("mcpServers").and_then(|m| m.get("grasp"));
+        assert_eq!(
+            grasp.and_then(|g| g.get("command")).and_then(Value::as_str),
+            Some("grasp")
+        );
+        let existing = "{\n    \"mcpServers\": {\n        \"other\": {\"command\": \"x\"}\n    },\n    \"n\": 1.50\n}\n";
+        let merged = set(existing, &["mcpServers"], "grasp", server.clone()).unwrap();
+        assert!(merged.contains("\"other\": {\"command\": \"x\"}"));
+        assert!(merged.contains("\"n\": 1.50"));
+        assert!(merged.contains("\"grasp\": {"));
+        assert_eq!(
+            set("{\"mcpServers\": 1}", &["mcpServers"], "grasp", server),
+            None
+        );
     }
 }

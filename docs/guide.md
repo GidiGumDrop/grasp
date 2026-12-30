@@ -236,15 +236,20 @@ files that are there and lists what it changed:
 | Name | What it does |
 |---|---|
 | `claude` | hooks in `.claude/settings.json`: Claude Code hears of a broken rule right after the edit, cannot finish while one is broken, and cannot edit the baseline. It hears only of what its branch broke, not of what `main` has already |
+| `cursor` | `.cursor/rules/grasp.mdc` (`alwaysApply: true`) and a `grasp` stdio MCP server entry in `.cursor/mcp.json` |
+| `codex` | a section in `AGENTS.md` and a `[mcp_servers.grasp]` entry in `.codex/config.toml` |
+| `copilot` | a section in `.github/copilot-instructions.md` telling GitHub Copilot to read and check `.grasp/` rules |
 | `agents` | a section in `AGENTS.md` that tells every agent to read the rules before an edit and check after it |
+| `mcp` | adds a `grasp` stdio MCP server entry to `.mcp.json` without rewriting existing servers or formatting |
 | `git` | a pre-commit hook, or the lines to add where Husky, pre-commit or a hook of your own is there already |
-| `github` | a workflow that checks each pull request against its base |
+| `github` | a workflow that checks each pull request against its base, writing a step summary and inline PR annotations |
 | `gitlab` | prints a job for you to add to `.gitlab-ci.yml`, which checks each merge request against its base |
 
 `.claude/settings.json` is shared, so the hooks do nothing for someone who has not installed grasp. If
 grasp 0.8.0 or older wrote yours, run `grasp connect claude` once more to replace them.
 
-Run `grasp mcp` as a stdio server in an MCP client. Each tool accepts a JSON object.
+Run `grasp mcp` as a stdio server in an MCP client (or let `grasp connect mcp`, `cursor`, or `codex`
+register it for you). Each tool accepts a JSON object.
 
 | Tool | Example arguments | Result |
 | --- | --- | --- |
@@ -253,8 +258,10 @@ Run `grasp mcp` as a stdio server in an MCP client. Each tool accepts a JSON obj
 | `grasp_explain` | `{"rule":"gateways"}` | The rule, its examples and findings |
 | `grasp_test` | `{"rule":"gateways"}` | Fixture results for this rule |
 
-The [GitHub action](github.md) can also write SARIF. Use a published tag for both
-the action and the binary.
+The [GitHub action](github.md) writes a rich Markdown check summary (`$GITHUB_STEP_SUMMARY`) and
+safe inline PR annotations (`::error` / `::warning`) with only `contents: read`, so it works on
+private repositories and fork pull requests without GitHub Advanced Security. SARIF 2.1.0 upload
+is optional (`sarif-file`). Use a published tag for both the action and the binary.
 
 ```yaml
 - uses: GidiGumDrop/grasp@v0.8.1

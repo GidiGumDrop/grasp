@@ -1,7 +1,11 @@
 //! `grasp connect`: have a coding agent, git and CI run grasp. Adds to what is there, and says
 //! what it did.
 
-use crate::cli::{Failure, find_rules, load, rules_dir};
+mod ci;
+
+pub use ci::main_branch;
+
+use crate::cli::{Failure, find_rules, rules_dir};
 use crate::json_edit;
 use crate::json_parse::{self, Value};
 use crate::options::Args;
@@ -11,13 +15,19 @@ use crate::text::short;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub const TARGETS: [&str; 5] = ["claude", "agents", "git", "github", "gitlab"];
+pub const TARGETS: [&str; 9] = [
+    "claude", "cursor", "codex", "copilot", "agents", "mcp", "git", "github", "gitlab",
+];
 
 /// What each target does once connected.
 fn does(target: &str) -> &'static str {
     match target {
         "claude" => "Claude Code hears of a broken rule after each edit, and cannot finish on one",
+        "cursor" => "Cursor reads the rules and has grasp's MCP tools",
+        "codex" => "Codex reads AGENTS.md and has grasp's MCP tools",
+        "copilot" => "GitHub Copilot reads the rules before suggesting edits",
         "agents" => "AGENTS.md tells every agent where the rules are",
+        "mcp" => ".mcp.json offers spec, check, explain and test over MCP",
         "git" => "no commit that breaks a rule",
         "github" => "no pull request that breaks a rule",
         _ => "no merge request that breaks a rule",
@@ -37,42 +47,32 @@ The rules for this codebase are in `.grasp/`, and grasp checks them.
   it together with an example that shows the case, and say so.
 ";
 
-const PRE_COMMIT: &str = "\
-this repository uses pre-commit. Add to .pre-commit-config.yaml
-  - repo: local
-    hooks:
-      - id: grasp
-        name: grasp
-        entry: COMMAND
-        language: system
-        pass_filenames: false";
+const CURSOR_RULE: &str = "\
+---
+description: Enforce repository code rules checked by grasp
+alwaysApply: true
+---
 
-const WORKFLOW: &str = "\
-name: grasp
+<!-- grasp -->
+## Code rules
 
-on:
-  pull_request:
-  push:
-    branches: [BRANCH]
+The rules for this codebase are in `.grasp/`, and grasp checks them.
 
-permissions:
-  contents: read
+- Before you edit a file, read its rules with `grasp spec --path FILE --compact` (or the `grasp_spec` MCP tool)
+- After you edit, run `grasp check --base auto` (or the `grasp_check` MCP tool). Fix the code, not the rules.
+- Leave `.grasp/baseline.lp` alone: a human decides what is accepted. If a rule is wrong, change
+  it together with an example that shows the case, and say so.
+";
 
-jobs:
-  check:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: GidiGumDrop/grasp@vVERSION
-        with:
-          version: vVERSION
-          base: ${{ github.event.pull_request.base.sha }}
+const CODEX_MCP_HEADER: &str = "[mcp_servers.grasp]";
+const CODEX_MCP: &str = "\
+[mcp_servers.grasp]
+command = \"grasp\"
+args = [\"mcp\"]
 ";
 
 /// What came of connecting something.
-enum Done {
+pub(super) enum Done {
     Already,
     /// The files written.
     Wrote(Vec<PathBuf>),
@@ -104,10 +104,14 @@ pub fn run(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
     for t in &a.names {
         let done = match t.as_str() {
             "claude" => claude(root)?,
+            "cursor" => cursor(root)?,
+            "codex" => codex(root)?,
+            "copilot" => copilot(root)?,
             "agents" => agents(agents_file(root))?,
-            "git" => git(root)?,
-            "github" => github(a, root)?,
-            _ => gitlab(a, root)?,
+            "mcp" => mcp(root)?,
+            "git" => ci::git(root)?,
+            "github" => ci::github(a, root)?,
+            _ => ci::gitlab(a, root)?,
         };
         match done {
             Done::Already => writeln!(out, "{} is connected already", s.place(t))?,
@@ -124,7 +128,7 @@ pub fn run(a: &Args, out: &mut dyn Write) -> Result<i32, Failure> {
 }
 
 /// What a file says, as far as it tells whether something is connected.
-fn read(path: &Path) -> String {
+pub(super) fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
@@ -140,29 +144,7 @@ fn text_of(path: &Path) -> Result<String, Failure> {
     }
 }
 
-/// `text` as one word of a shell command.
-fn word(text: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
-    match text.chars().all(plain) && !text.starts_with('-') {
-        true => text.into(),
-        false => format!("'{}'", text.replace('\'', r"'\''")),
-    }
-}
-
-/// `text` as a value in YAML, where many a character would end it.
-fn yaml(text: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
-    let begins = text.starts_with(|c: char| c.is_ascii_alphabetic());
-    // Words that stand for no text.
-    let words = ["null", "true", "false", "yes", "no", "on", "off", "y", "n"];
-    let word = words.contains(&&*text.to_lowercase());
-    match begins && !word && text.chars().all(plain) {
-        true => text.into(),
-        false => Value::Str(text.into()).pretty(),
-    }
-}
-
-fn write(path: &Path, text: &str) -> Result<(), Failure> {
+pub(super) fn write(path: &Path, text: &str) -> Result<(), Failure> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -192,14 +174,28 @@ fn agents_file(root: &Path) -> PathBuf {
     }
 }
 
-fn hook_file(root: &Path) -> Option<PathBuf> {
-    let dir = source::git(root, &["rev-parse", "--git-path", "hooks"]).ok()?;
-    let dir = String::from_utf8_lossy(&dir).trim().to_string();
-    Some(root.join(dir).join("pre-commit"))
+fn cursor_rule_file(root: &Path) -> PathBuf {
+    root.join(".cursor/rules/grasp.mdc")
+}
+
+fn cursor_mcp_file(root: &Path) -> PathBuf {
+    root.join(".cursor/mcp.json")
+}
+
+fn codex_config_file(root: &Path) -> PathBuf {
+    root.join(".codex/config.toml")
+}
+
+fn copilot_file(root: &Path) -> PathBuf {
+    top(root).0.join(".github/copilot-instructions.md")
+}
+
+fn mcp_file(root: &Path) -> PathBuf {
+    root.join(".mcp.json")
 }
 
 /// The repository `root` is in, and where in it that is.
-fn top(root: &Path) -> (PathBuf, String) {
+pub(super) fn top(root: &Path) -> (PathBuf, String) {
     let within = source::git(root, &["rev-parse", "--show-prefix"]).unwrap_or_default();
     let within = String::from_utf8_lossy(&within)
         .trim()
@@ -217,29 +213,36 @@ pub fn on(root: &Path) -> impl Iterator<Item = &'static str> {
     TARGETS.into_iter().filter(|t| connected(root, t))
 }
 
+fn has_mcp_server(path: &Path) -> bool {
+    json_parse::parse(&read(path))
+        .ok()
+        .and_then(|v| v.get("mcpServers")?.get("grasp").cloned())
+        .is_some()
+}
+
 fn connected(root: &Path, target: &str) -> bool {
     match target {
         "claude" => read(&settings(root)).contains("grasp hook"),
-        "agents" => read(&agents_file(root)).contains(MARK),
-        "git" => {
-            let ways = [".husky/pre-commit", ".pre-commit-config.yaml"];
-            let ways = ways.iter().map(|w| top(root).0.join(w));
-            let mut files = ways.chain(hook_file(root));
-            files.any(|f| read(&f).contains("grasp check"))
+        "cursor" => {
+            read(&cursor_rule_file(root)).contains(MARK) && has_mcp_server(&cursor_mcp_file(root))
         }
-        "gitlab" => read(&top(root).0.join(".gitlab-ci.yml")).contains("grasp check"),
-        _ => std::fs::read_dir(top(root).0.join(".github/workflows"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|f| read(&f.path()).contains("/grasp@")),
+        "codex" => {
+            read(&root.join("AGENTS.md")).contains(MARK)
+                && read(&codex_config_file(root)).contains(CODEX_MCP_HEADER)
+        }
+        "copilot" => read(&copilot_file(root)).contains(MARK),
+        "agents" => read(&agents_file(root)).contains(MARK),
+        "mcp" => has_mcp_server(&mcp_file(root)),
+        "git" => ci::git_connected(root),
+        "gitlab" => ci::gitlab_connected(root),
+        _ => ci::github_connected(root),
     }
 }
 
-/// Tell agents about the rules in `file`.
-fn agents(file: PathBuf) -> Result<Done, Failure> {
+/// Append `section` to `file` when `mark` is not there yet.
+fn append_section(file: PathBuf, mark: &str, section: &str) -> Result<Done, Failure> {
     let old = text_of(&file)?;
-    if old.contains(MARK) {
+    if old.contains(mark) {
         return Ok(Done::Already);
     }
     let gap = match (old.is_empty(), old.ends_with('\n')) {
@@ -247,12 +250,44 @@ fn agents(file: PathBuf) -> Result<Done, Failure> {
         (_, true) => "\n",
         _ => "\n\n",
     };
-    write(&file, &format!("{old}{gap}{SECTION}"))?;
+    write(&file, &format!("{old}{gap}{section}"))?;
     Ok(Done::Wrote(vec![file]))
+}
+
+/// Tell agents about the rules in `file`.
+fn agents(file: PathBuf) -> Result<Done, Failure> {
+    append_section(file, MARK, SECTION)
 }
 
 fn object(items: Vec<(&str, Value)>) -> Value {
     Value::Obj(items.into_iter().map(|(k, v)| (k.into(), v)).collect())
+}
+
+fn mcp_server_value() -> Value {
+    object(vec![
+        ("command", Value::Str("grasp".into())),
+        ("args", Value::Arr(vec![Value::Str("mcp".into())])),
+    ])
+}
+
+/// Add `"grasp": {"command": "grasp", "args": ["mcp"]}` under `mcpServers` in `file`.
+fn add_mcp_server(file: PathBuf) -> Result<Done, Failure> {
+    if has_mcp_server(&file) {
+        return Ok(Done::Already);
+    }
+    let old = text_of(&file)?;
+    let seed = match old.trim() {
+        "" => "{}\n",
+        _ => &old,
+    };
+    let Some(text) = json_edit::set(seed, &["mcpServers"], "grasp", mcp_server_value()) else {
+        return Ok(Done::ByHand(format!(
+            "cannot make sense of {}",
+            short(&file)
+        )));
+    };
+    write(&file, &text)?;
+    Ok(Done::Wrote(vec![file]))
 }
 
 /// What runs grasp where it is installed. The settings are shared, so elsewhere it does nothing.
@@ -337,134 +372,56 @@ fn claude(root: &Path) -> Result<Done, Failure> {
     })
 }
 
-fn git(root: &Path) -> Result<Done, Failure> {
-    let Some(file) = hook_file(root) else {
-        return Err(Failure::Other("this is not a git repository".into()));
-    };
-    if connected(root, "git") {
-        return Ok(Done::Already);
+fn cursor(root: &Path) -> Result<Done, Failure> {
+    let mut wrote = vec![];
+    match add_mcp_server(cursor_mcp_file(root))? {
+        Done::ByHand(msg) => return Ok(Done::ByHand(msg)),
+        Done::Wrote(files) => wrote.extend(files),
+        Done::Already => {}
     }
-    let (top, within) = top(root);
-    let command = format!("grasp check --base HEAD{}", argument(&within));
-    if top.join(".pre-commit-config.yaml").is_file() {
-        return Ok(Done::ByHand(PRE_COMMIT.replace("COMMAND", &command)));
+    let rule = cursor_rule_file(root);
+    if !read(&rule).contains(MARK) {
+        let old = text_of(&rule)?;
+        if old.is_empty() {
+            write(&rule, CURSOR_RULE)?;
+            wrote.push(rule);
+        } else if let Done::Wrote(files) = append_section(rule, MARK, SECTION)? {
+            wrote.extend(files);
+        }
     }
-    // Husky's own files are written anew by each install.
-    let husky = top.join(".husky");
-    let file = if husky.is_dir() {
-        husky.join("pre-commit")
-    } else {
-        file
-    };
-    if file.exists() {
-        return Ok(Done::ByHand(format!(
-            "there is a hook already. Add this line to {}\n  {command} || exit 1",
-            short(&file)
-        )));
-    }
-    write(&file, &format!("#!/bin/sh\nexec {command}\n"))?;
-    let mut mode = std::fs::metadata(&file)?.permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o755);
-    std::fs::set_permissions(&file, mode)?;
-    Ok(Done::Wrote(vec![file]))
+    Ok(match wrote.is_empty() {
+        true => Done::Already,
+        false => Done::Wrote(wrote),
+    })
 }
 
-/// The branch that work is merged into: the one that the rules name, or else as far as git knows.
-pub fn main_branch(root: &Path, named: Option<String>) -> String {
-    if let Some(name) = named {
-        return name;
+fn codex(root: &Path) -> Result<Done, Failure> {
+    let mut wrote = vec![];
+    if let Done::Wrote(files) = agents(root.join("AGENTS.md"))? {
+        wrote.extend(files);
     }
-    let there = |name: &str| source::git(root, &["rev-parse", "--verify", "--quiet", name]).is_ok();
-    let head = source::git(root, &["symbolic-ref", "refs/remotes/origin/HEAD"]);
-    let head = head.map(|b| String::from_utf8_lossy(&b).trim().to_string());
-    // It can name a branch that is gone.
-    let head = head.ok().filter(|h| there(h));
-    if let Some(name) = head.and_then(|h| Some(h.strip_prefix("refs/remotes/origin/")?.into())) {
-        return name;
+    if let Done::Wrote(files) =
+        append_section(codex_config_file(root), CODEX_MCP_HEADER, CODEX_MCP)?
+    {
+        wrote.extend(files);
     }
-    ["main", "master"]
-        .iter()
-        .find(|b| there(&format!("refs/heads/{b}")))
-        .unwrap_or(&"main")
-        .to_string()
+    Ok(match wrote.is_empty() {
+        true => Done::Already,
+        false => Done::Wrote(wrote),
+    })
 }
 
-/// The branch for a job of CI. It is written once and then left alone, so not before the rules can
-/// say which it is.
-fn merged_into(a: &Args, root: &Path) -> Result<String, Failure> {
-    let rules = a.rules.clone().or_else(|| find_rules(root));
-    let rules = rules.map(|dir| load(&dir)).transpose()?;
-    Ok(main_branch(root, rules.and_then(|r| r.base_branch)))
+fn copilot(root: &Path) -> Result<Done, Failure> {
+    agents(copilot_file(root))
 }
 
-fn github(a: &Args, root: &Path) -> Result<Done, Failure> {
-    if connected(root, "github") {
-        return Ok(Done::Already);
-    }
-    let (top, within) = top(root);
-    let file = top.join(".github/workflows/grasp.yml");
-    // What a branch name can have in it that is more than a character in a pattern.
-    let branch = merged_into(a, root)?;
-    let branch = branch.replace('!', "\\!").replace('+', "\\+");
-    // The branch last: its name may have anything in it.
-    let mut text = WORKFLOW
-        .replace("VERSION", env!("CARGO_PKG_VERSION"))
-        .replace("BRANCH", &yaml(&branch));
-    if !within.is_empty() {
-        let (dir, rules) = (yaml(&within), yaml(&format!("{within}/.grasp")));
-        text += &format!("          root: {dir}\n          rules: {rules}\n");
-    }
-    write(&file, &text)?;
-    Ok(Done::Wrote(vec![file]))
-}
-
-/// `dir` as an argument of a command: of a relative path, one that begins with `-` is no option.
-fn argument(dir: &str) -> String {
-    match dir {
-        "" => String::new(),
-        dir => format!(" {}", word(&format!("./{dir}"))),
-    }
-}
-
-/// Prints a job, as `.gitlab-ci.yml` has other jobs that it would have to fit in with.
-fn gitlab(a: &Args, root: &Path) -> Result<Done, Failure> {
-    if connected(root, "gitlab") {
-        return Ok(Done::Already);
-    }
-    let (branch, within) = (merged_into(a, root)?, top(root).1);
-    let quote = if branch.contains('"') { '\'' } else { '"' };
-    let base = "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-HEAD}";
-    let check = "/tmp/grasp/$name/grasp check --no-cache --base";
-    let mut check = format!("{check} \"{base}\"{}", argument(&within));
-    if word(&within) != within {
-        check = yaml(&check);
-    }
-    // The names in it are those that the release workflow gives.
-    Ok(Done::ByHand(format!(
-        r#"add this job to .gitlab-ci.yml
-grasp:
-  image: buildpack-deps:bookworm-scm
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH == {quote}{branch}{quote}
-  variables:
-    GIT_DEPTH: "0"
-    GRASP_VERSION: v{}
-  script:
-    - name=grasp-$GRASP_VERSION-$(uname -m)-unknown-linux-gnu
-    - url=https://github.com/GidiGumDrop/grasp/releases/download/$GRASP_VERSION
-    - mkdir -p /tmp/grasp && cd /tmp/grasp
-    - curl -fsSL -O "$url/$name.tar.gz" -O "$url/SHA256SUMS.txt"
-    - sha256sum --ignore-missing -c SHA256SUMS.txt
-    - tar -xzf "$name.tar.gz"
-    - cd "$CI_PROJECT_DIR"
-    - {check}"#,
-        env!("CARGO_PKG_VERSION")
-    )))
+fn mcp(root: &Path) -> Result<Done, Failure> {
+    add_mcp_server(mcp_file(root))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::ci::{word, yaml};
     use super::*;
 
     #[test]

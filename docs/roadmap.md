@@ -1,12 +1,18 @@
 # Roadmap
 
-These milestones shipped together in v0.5.0. See [releases](https://github.com/GidiGumDrop/grasp/releases) for published builds.
+See [releases](https://github.com/GidiGumDrop/grasp/releases) for published builds.
 
-| Milestone | What to try |
+## Shipped milestones
+
+| Release | What shipped and where it helps |
 | --- | --- |
-| 0.3 · Adoption | Preview with `grasp scan`, inspect compact guidance, and compare against an automatic Git base. |
-| 0.4 · Writing and sharing rules | Create a rule, test it in isolation, install a community pack, or adapt one of the [20 recipes](cookbook.md). |
-| 0.5 · Review | Look for repeated corrections in Git history, inspect PR findings, jump to [editor diagnostics](guide.md#editor-diagnostics) and experiment in the [playground](../playground/). |
+| 0.3 · Adoption | Preview with `grasp scan`, compact budgeted guidance (`--compact`, `--budget`), and `--base auto`. |
+| 0.4 · Writing and sharing rules | Create tested rules with `grasp rule new`, test one rule with `grasp test --rule ID`, install pinned [community packs](packs.md), or adapt one of the [20 recipes](cookbook.md). |
+| 0.5 · Review | Mine repeated corrections with `grasp learn --history`, jump to [editor diagnostics](guide.md#editor-diagnostics) (`--format gcc`), and experiment in the [playground](../playground/). |
+| 0.6 · Claude Code plugin | First-class [Claude Code plugin](../plugin/) (`/grasp:setup`, `/grasp:rule`) plus the [directory variant](../plugin-directory/), keeping hooks scoped to the agent's own edits. |
+| 0.7 · Bash & first-run precision | [Bash extractor and built-in pack](bash.md) (unread downloads, unquoted `rm -r`, `local x=$(cmd)` masking failures), plus cleaner first-run convention discovery. |
+| 0.8 · Private-repo CI & JSX | Rich `$GITHUB_STEP_SUMMARY` reports and inline PR diff annotations in [action.yml](../action.yml) with only `contents: read` (no GHAS required); `base_branch` support and hooks that report only what the agent's branch broke, errors first; non-destructive JSON editing for `.claude/settings.json`; `grasp connect gitlab`; and TypeScript/JS JSX `element/3` + `attribute/3` facts. |
+| Next · Broad agent & framework reach | `grasp connect` for Cursor, Codex, Copilot and `.mcp.json`; Homebrew tap and `@grasp-rules/cli` release automation; mainstream community packs (`nextjs`, `react`, `prisma`, `sqlalchemy`, `pytest`, `tokio`). |
 
 ## Good first contributions
 
@@ -32,3 +38,4 @@ and check [open issues](https://github.com/GidiGumDrop/grasp/issues) before work
   and document what should remain unknown.
 - Publish a repeatable evaluation of learned rules on held-out commits, with false positives
   counted separately from genuine regressions.
+- Add an optional `grasp lsp` server and Windows release target once core distribution channels settle.

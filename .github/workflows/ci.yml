@@ -45,7 +45,7 @@ jobs:
         run: |
           docs/demo/replay.sh target/release/grasp
           python3 -m unittest discover -s playground -p 'smoke_test.py'
-          python3 -m unittest scripts/test_github_summary.py scripts/test_docs.py
+          python3 -m unittest scripts/test_github_summary.py scripts/test_docs.py scripts/test_packaging.py
 
   # Releases have macOS builds, so the tests run there too.
   macos:
